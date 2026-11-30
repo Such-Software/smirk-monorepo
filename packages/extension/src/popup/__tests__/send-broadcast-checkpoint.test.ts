@@ -1,13 +1,16 @@
 import {controlledFeePlanDigest} from '../send-broadcast-checkpoint';
-import '../../../../core/src/__tests__/closed-native-source-fixture.mjs';
+import {keepUtxoInstallationForSendTests} from '../../../../core/src/__tests__/closed-native-source-fixture.mjs';
 import './_chrome-stub';
 import {installFeeConsentDom} from './fee-consent-dom';
-import {Transaction,Address,OutScript} from '@scure/btc-signer';
+import {Transaction,p2wpkh} from '@scure/btc-signer';
+import {HDKey} from '@scure/bip32';
+import type {BtcBuildPsbtParams} from '@smirk/wasm';
 import {base64,hex} from '@scure/base';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { test, beforeEach, afterEach, mock } from 'node:test';
 import type {UnlockedWallet,UtxoChainProvider,LwsChainProvider} from '@smirk/core';
+keepUtxoInstallationForSendTests();
 const {generateMnemonicPhrase,WalletKeystore,UTXO_RELAY_NOTICE,api,chainProviders,SmirkApi,SmirkUtxoProvider,SmirkLwsProvider} = await import('@smirk/core');
 const {bitcoin,monero} = await import('@smirk/wasm');
 const {walletKeystore} = await import('../singletons');
@@ -17,6 +20,60 @@ import type {ControlledSend,DurableSendSink,PreparedSend} from '../send-broadcas
 const {utxoTransactionId} = await import('../send-broadcast-checkpoint');
 const {prepareSyntheticWowSpendFixture} = await import('./_wow-spend-fixture');
 const feeUi=installFeeConsentDom();
+// Synthetic IDB for these UI tests. The two-tab qualification uses a real browser.
+function installUtxoIndexedDbFixture() {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB')!;
+    const privacy = globalThis.indexedDB;
+    const records = new Map<string, Map<string, unknown>>();
+    const open = (name: string) => {
+        if (!/^smirk-wallet-(btc|ltc)-/.test(name)) return privacy.open(name);
+        if (!records.has(name)) records.set(name, new Map());
+        const data = records.get(name)!;
+        const database = {version: 1, objectStoreNames: {length: 1, contains: (key: string) => key === 'wallets'}, close() {},
+            transaction(_store: string, _mode: string, options?: {durability: string}) {
+                let aborted = false;
+                const tx = {durability: options?.durability, oncomplete() {}, onabort() {},
+                    abort() { aborted = true; queueMicrotask(() => tx.onabort()); },
+                    objectStore: () => ({
+                        get(key: string) {
+                            const request = {result: structuredClone(data.get(key)), onsuccess() {}};
+                            queueMicrotask(() => {
+                                request.onsuccess();
+                                if (!aborted) queueMicrotask(() => { if (!aborted) tx.oncomplete(); });
+                            });
+                            return request;
+                        },
+                        put(value: unknown, key: string) { data.set(key, structuredClone(value)); return {}; },
+                    }),
+                };
+                return tx;
+            },
+        };
+        const request = {result: database, onsuccess() {}};
+        queueMicrotask(() => request.onsuccess());
+        return request;
+    };
+    const adapted = {open};
+    Object.defineProperty(globalThis, 'indexedDB', {configurable: true, value: adapted});
+    return () => { if (globalThis.indexedDB === (adapted as unknown)) Object.defineProperty(globalThis, 'indexedDB', previous); };
+}
+function syntheticSignedUtxo(wallet: UnlockedWallet, asset: 'btc' | 'ltc', params: BtcBuildPsbtParams, altered = false) {
+    const network = asset === 'ltc' ? {bech32: 'ltc', pubKeyHash: 0x30, scriptHash: 0x32, wif: 0xb0} : undefined;
+    const key = HDKey.fromMasterSeed(wallet.seed!).derive(asset === 'ltc' ? "m/84'/2'/0'/0/0" : "m/84'/0'/0'/0/0");
+    const sender = p2wpkh(key.publicKey!, network);
+    assert.equal(sender.address, wallet.addresses[asset]);
+    const tx = new Transaction({version: 2});
+    for (const input of params.inputs) tx.addInput({txid: input.txid, index: input.vout, sequence: 0xfffffffd,
+        witnessUtxo: {script: sender.script, amount: BigInt(input.valueSat)}});
+    tx.addOutputAddress(params.recipientAddress, BigInt(params.recipientSat), network);
+    if (params.changeSat) tx.addOutputAddress(params.changeAddress!, BigInt(params.changeSat), network);
+    const unsigned = base64.encode(tx.toPSBT());
+    if (altered) tx.updateOutput(0, {amount: BigInt(params.recipientSat) - 1n});
+    tx.sign(key.privateKey!);
+    tx.finalize();
+    return {unsigned, wire: hex.encode(tx.extract())};
+}
+
 // Public inert serialization, not a valid spend. Signer and network calls are mocks.
 const UTXO_WIRE = '02000000011111111111111111111111111111111111111111111111111111111111111111000000000100ffffffff01e803000000000000015100000000';
 const WOW_WIRE = 'deadbeef';
@@ -29,6 +86,8 @@ let historyWrites: string[];
 beforeEach(async (t) => {
     historyWrites = [];
     await prepareSyntheticWowSpendFixture(t);
+    const restore = installUtxoIndexedDbFixture();
+    t.after(restore);
     mock.method(walletKeystore, 'assertUnlockedWallet', (wallet: UnlockedWallet) => {
         if (wallet !== active) throw new Error('locked');
         WalletKeystore.prototype.assertUnlockedWallet.call(walletKeystore, wallet);
@@ -74,9 +133,11 @@ async function harness(asset: 'ltc' | 'wow') {
     mock.method(lws, 'broadcast', broadcast as never);
     chainProviders.setUtxo('ltc', utxo);
     chainProviders.setLws('wow', lws);
-    mock.method(bitcoin, 'buildPsbt', params => {const tx=new Transaction(),network={bech32:'ltc',pubKeyHash:0x30,scriptHash:0x32,wif:0xb0};
-      for(const input of params.inputs)tx.addInput({txid:input.txid,index:input.vout,witnessUtxo:{script:OutScript.encode(Address(network).decode(wallet.addresses.ltc)),amount:BigInt(input.valueSat)}});
-      tx.addOutputAddress(params.recipientAddress,BigInt(params.recipientSat),network);if(params.changeSat)tx.addOutputAddress(params.changeAddress!,BigInt(params.changeSat),network);const encoded=base64.encode(tx.toPSBT());for(let index=0;index<tx.inputsLength;index++)tx.updateInput(index,{finalScriptSig:Uint8Array.of(0)});wire=hex.encode(tx.extract());return encoded;});
+    mock.method(bitcoin, 'buildPsbt', params => {
+        const signed = syntheticSignedUtxo(wallet, 'ltc', params);
+        wire = signed.wire;
+        return signed.unsigned;
+    });
     mock.method(bitcoin, 'signPsbt', () => { signs++; events.push('sign'); return JSON.stringify({ psbt: 'PUBLIC-PSBT', inputs_total: 1, inputs_signed: 1 }); });
     mock.method(bitcoin, 'extractTx', () => wire);
     mock.method(monero, 'computeKeyImage', () => JSON.stringify({ success: true, data: '55'.repeat(32) }));
@@ -282,8 +343,9 @@ for (const asset of ['ltc', 'wow'] as const) {
             active = {} as UnlockedWallet;
         });
         const result = await h.invoke();
-        assert.equal(result.ok, true);
-        assert.deepEqual(h.outcomes, ['submitted']);
+        // The protected UTXO owner cannot commit success after its wallet session ends.
+        assert.equal(result.ok, asset === 'wow');
+        assert.deepEqual(h.outcomes, [asset === 'ltc' ? 'unknown' : 'submitted']);
         assert.deepEqual(h.counts(), { signs: 1, broadcasts: 1 });
     });
     test(`${asset}: outcome sink failure holds uncertainty and cannot record success`, async () => {
@@ -325,10 +387,13 @@ for(const mode of ['matching','altered','warning','foreign-id','network-error'] 
   posts++;
   if(mode==='network-error') throw Error('PRIVATE_RELAY_WARNING');
   const txid = mode==='warning' ? '<br/>A relay warning<br/>' : mode==='foreign-id' ? 'ab'.repeat(32) : utxoTransactionId(wire);
-  return {data:{txid},status:200};
+  return {data:{txid},status:200,...(mode==='warning'?{relayWarning:UTXO_RELAY_NOTICE}:{})};
  });chainProviders.setUtxo('btc',provider);
- mock.method(bitcoin,'buildPsbt',params=>{const tx=new Transaction();for(const input of params.inputs)tx.addInput({txid:input.txid,index:input.vout,witnessUtxo:{script:OutScript.encode(Address().decode(h.wallet.addresses.btc)),amount:BigInt(input.valueSat)}});
-  tx.addOutputAddress(params.recipientAddress,BigInt(params.recipientSat));if(params.changeSat)tx.addOutputAddress(params.changeAddress!,BigInt(params.changeSat));const psbt=base64.encode(tx.toPSBT());if(altered)tx.updateOutput(0,{amount:BigInt(params.recipientSat)-1n});for(let index=0;index<tx.inputsLength;index++)tx.updateInput(index,{finalScriptSig:Uint8Array.of(0)});wire=hex.encode(tx.extract());return psbt;});
+ mock.method(bitcoin,'buildPsbt',params=>{
+  const signed=syntheticSignedUtxo(h.wallet,'btc',params,altered);
+  wire=signed.wire;
+  return signed.unsigned;
+ });
  mock.method(bitcoin,'extractTx',()=>wire);
  try{const result=await send(h.wallet,{fromAssetId:'btc',amountAtomic:1000n,toAddress:h.wallet.addresses.btc,feeRateSatPerVb:1,sweep:false});assert.equal(result.ok,mode==='matching');assert.equal(h.counts().signs,1);assert.equal(posts,altered?0:1);
  if (!result.ok) {

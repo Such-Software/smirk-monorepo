@@ -17,6 +17,13 @@ for (const [path, names] of Object.entries(groups)) {
  fixed.set(new URL('../../dist/'+path+'.js',import.meta.url).href,bindings);
 }
 export const closedNativeSourceObservations = () => [...observations.values()];
+export function keepUtxoInstallationForSendTests() {
+ for (const url of [new URL('../payments/utxo-spend-ledger.ts',import.meta.url).href,
+                    new URL('../../dist/payments/utxo-spend-ledger.js',import.meta.url).href]) {
+  assert(!observations.has(url), 'The UTXO fixture must be selected before importing the ledger');
+  fixed.delete(url);
+ }
+}
 export function closeNativeSourceData(source, bindings) {
  const tree = ts.createSourceFile('closed-data.ts',source,ts.ScriptTarget.Latest,true), replacements = [];
  for (const [name,value] of Object.entries(bindings)) {

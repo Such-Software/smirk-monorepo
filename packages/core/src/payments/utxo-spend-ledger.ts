@@ -1249,7 +1249,7 @@ class Session {
         }
         catch { /* Retain the exact intent. */ }
         const unverified = {
-          ok: false, txid: actual.txid, error: 'LTC submission outcome unknown; retained intent requires reconciliation.',
+          ok: false, txid: actual.txid, error: 'Payment submission outcome unknown; retained intent requires reconciliation.',
           ...(relayWarning ? { relayWarning } : {}),
         };
         try {
@@ -1990,7 +1990,30 @@ export class WalletLtcSpendGate {
       throw e;
     }
   }
-  async install(wallet: UnlockedWallet): Promise<void> {
+  /** Wallet sends require durable input holds. Swap and read-only callers keep their existing admission. */
+  async enterForSend(wallet: UnlockedWallet, cancelSignal?: AbortSignal): Promise<LtcSpendLease> {
+    const lease = await this.enter(wallet, cancelSignal);
+    if (lease.mode === 'ledger') return lease;
+    try {
+      lease.assertCurrent();
+      const binding = smirkBackendBinding(lease.provider);
+      if (binding?.asset !== this.asset || binding.client !== api || !safeBackend(api.getBaseUrl()))
+        return fail('reviewed_provider_required');
+    } finally {
+      await lease.close();
+    }
+    try {
+      await this.install(wallet, cancelSignal);
+    } catch (error) {
+      // Another wallet window may have installed while this one retired its legacy lease.
+      if (!(error instanceof LtcLedgerRefusal) || error.cause !== 'enrollment_already_required') throw error;
+    }
+    const protectedLease = await this.enter(wallet, cancelSignal);
+    if (protectedLease.mode === 'ledger') return protectedLease;
+    await protectedLease.close();
+    return fail('ledger_not_enrolled');
+  }
+  async install(wallet: UnlockedWallet, cancelSignal?: AbortSignal): Promise<void> {
     if (WalletKeystore.isPortableFollowerOnly(wallet)) return fail('follower_recovery_only');
     const firstCase=WalletKeystore.firstNativeLeaderRequiresLedger(wallet);
     const campaign=this.asset==='ltc'&&!firstCase&&WalletKeystore.consumeForwardCampaignInstallation(wallet,this.owner,this.storage,'ltc');
@@ -1998,7 +2021,7 @@ export class WalletLtcSpendGate {
     if(firstCase)WalletKeystore.consumeFirstNativeLeaderInstallation(wallet,this.owner,this.storage);
     else if(synthetic){try{WalletKeystore.consumeSyntheticLeaderInstallation(wallet,this.owner,this.storage);}catch{return fail('installation_closed');}}
     try{
-      await this.installOwned(wallet,firstCase,campaign);
+      await this.installOwned(wallet,firstCase,campaign,cancelSignal);
       if(firstCase)WalletKeystore.completeFirstNativeLeaderInstallation(wallet,this.owner,this.storage);
     }catch(error){
       if(firstCase)WalletKeystore.revokeFirstNativeLeaderWallet(wallet);
@@ -2006,18 +2029,20 @@ export class WalletLtcSpendGate {
       throw error;
     }
   }
-  private async installOwned(wallet:UnlockedWallet,firstCase=false,campaign=false):Promise<void> {
+  private async installOwned(wallet:UnlockedWallet,firstCase=false,campaign=false,cancelSignal?:AbortSignal):Promise<void> {
     const checkEnrollment=()=>{if(firstCase)WalletKeystore.assertFirstNativeLeaderInstallation(wallet,this.owner,this.storage);
       if(campaign)WalletKeystore.assertForwardCampaignInstallation(wallet,this.owner,this.storage,'ltc');};checkEnrollment();
     if (storageAuthority(this.storage) !== 'persistent') return fail('persistent_storage_required');
     if (!wallet.mnemonic && !wallet.seed)
       return fail('enrollment_password_unlock_required');
     const codec = await this.owner.captureUtxoLedgerCodec(wallet,this.asset);checkEnrollment();
-    const current=()=>{codec.assertCurrent();checkEnrollment();};
-    const signal=firstCase?WalletKeystore.firstNativeLeaderInstallationSignal(wallet,this.owner,this.storage):campaign?WalletKeystore.forwardCampaignInstallationSignal(wallet,this.owner,this.storage,'ltc'):this.owner.captureSessionSignal(wallet);
+    const parentSignal=firstCase?WalletKeystore.firstNativeLeaderInstallationSignal(wallet,this.owner,this.storage):campaign?WalletKeystore.forwardCampaignInstallationSignal(wallet,this.owner,this.storage,'ltc'):this.owner.captureSessionSignal(wallet);
+    const signal = cancelSignal ? AbortSignal.any([parentSignal, cancelSignal]) : parentSignal;
+    const current = () => { parentSignal.throwIfAborted(); codec.assertCurrent(); checkEnrollment(); };
     const transition = await lock(PROFILE_LOCK, 'exclusive', signal, true);
     let database: Database | undefined, bookPermit: object | undefined,primary:unknown,caught=false;
     try {
+      signal.throwIfAborted();
       current();
       if (WalletKeystore.utxoSpendGateFor(wallet,this.asset) !== this) return fail('custodian_admission_required');
       const key = utxoLedgerLatchKey(codec.fingerprint,this.asset), prior = await presence(this.storage, key);
@@ -2027,6 +2052,10 @@ export class WalletLtcSpendGate {
       const marker: Latch = {
         schema: 1, fingerprint: codec.fingerprint, namespace: codec.namespace, genesis: randomID(), state: 'Installing'
       };
+      database = await Database.open(signal, false, false, this.asset);
+      current();
+      if (await database.read(codec.namespace)) return fail('unexpected_ledger');
+      current();
       bookPermit = Object.freeze({});
       bookInstallationGrants.set(bookPermit, {
         asset:this.asset, storage: this.storage, fingerprint: codec.fingerprint, owner: this.owner, wallet, transition,
@@ -2036,17 +2065,17 @@ export class WalletLtcSpendGate {
         },
       });
       await prepareLtcBookInstallation(this.storage, codec.fingerprint, bookPermit,this.asset);
+      signal.throwIfAborted();
       current();
+      // Once the Installing marker is written, finish under the wallet's existing custody.
+      // Leaving the Send screen cannot strand the migration between durable writes.
       requiredProfiles.add(key);
       current();await this.storage.set(key, marker);
       current();
       const written = await presence(this.storage, key);current();
       if (!written.present || !sameNativeBackupStorageRecord(written.value, {...marker}))
         return fail('enrollment_readback');
-      current();database = await Database.open(signal,false,false,this.asset);
       current();
-      const existing=await database.read(codec.namespace);current();
-      if (existing) return fail('unexpected_ledger');
       const state: WalletLtcLedgerSnapshot = {
         ...utxoAssetHeader(this.asset), schema: 1, namespace: codec.namespace, genesis: marker.genesis, revision: 0, fence: randomID(), operations: []
       };

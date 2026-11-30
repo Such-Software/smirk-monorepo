@@ -149,7 +149,7 @@ test('desktop LTC effect waits for password and refuses before lease on navigati
  const body=ts.transpileModule(fn.getText(tree).replace(/^export /,'')+'\nreturn send',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const events:string[]=[];let resume!:()=>void;class Refusal extends Error{}
  const send=new Function('utxoRecipientOutputBytes','utxoSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightWowBackendSelection','authorizeOperation','assertOperationSession','captureSendFeeScope','PaymentFeeRefusal',body)(
-  ()=>1,{async begin(){events.push('lease');return {close:async()=>{}};}},async()=>{events.push('send');return {ok:true};},Refusal,Refusal,async()=>{},async()=>{events.push('password');await new Promise<void>(r=>{resume=r;});},()=>events.push('session'),()=>({current(){}}),class extends Error{});
+  ()=>1,{async beginForSend(){events.push('lease');return {close:async()=>{}};}},async()=>{events.push('send');return {ok:true};},Refusal,Refusal,async()=>{},async()=>{events.push('password');await new Promise<void>(r=>{resume=r;});},()=>events.push('session'),()=>({current(){}}),class extends Error{});
  const pending=send({}, {fromAssetId:'ltc',amountAtomic:1n,toAddress:'fictional',feeRateSatPerVb:1,sweep:false},new Set(),undefined,{signal:new AbortController().signal,async commit(){events.push('commit');throw Error('navigation');}});
  await Promise.resolve();assert.deepEqual(events,['password']);resume();const result=await pending;assert.equal(result.ok,false);assert.deepEqual(events,['password','session','commit']);
 });
@@ -168,7 +168,7 @@ test('both UTXO dispatches acquire and retire the selected asset lease',async()=
  const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='send');assert.ok(fn);
  const body=ts.transpileModule(fn.getText(tree).replace(/^export /,'')+';return send',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  for(const asset of ['btc','ltc'] as const){const wallet={},events:string[]=[],lease={async close(){events.push('close');}};
- const send=new Function('utxoRecipientOutputBytes','utxoSpendLedger','sendAuthorized','captureSendFeeScope','PaymentFeeRefusal',body)(()=>1,{async begin(owner:unknown,selected:string){assert.equal(owner,wallet);assert.equal(selected,asset);events.push('lease');return lease;}},async(owner:unknown,fields:{fromAssetId:string},_exclude:unknown,_control:unknown,received:unknown)=>{assert.equal(owner,wallet);assert.equal(fields.fromAssetId,asset);assert.equal(received,lease);events.push('send');return {ok:true};},()=>({current(){}}),class extends Error{});
+ const send=new Function('utxoRecipientOutputBytes','utxoSpendLedger','sendAuthorized','captureSendFeeScope','PaymentFeeRefusal',body)(()=>1,{async beginForSend(owner:unknown,selected:string){assert.equal(owner,wallet);assert.equal(selected,asset);events.push('lease');return lease;}},async(owner:unknown,fields:{fromAssetId:string},_exclude:unknown,_control:unknown,received:unknown)=>{assert.equal(owner,wallet);assert.equal(fields.fromAssetId,asset);assert.equal(received,lease);events.push('send');return {ok:true};},()=>({current(){}}),class extends Error{});
  assert.equal((await send(wallet,{fromAssetId:asset,amountAtomic:1n,toAddress:'synthetic',feeRateSatPerVb:1,sweep:false})).ok,true);assert.deepEqual(events,['lease','send','close']);}
 });
 

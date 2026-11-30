@@ -46,4 +46,8 @@ export const ltcSpendLedger = Object.freeze({
 /** The selected asset fixes the wallet custodian; sends cannot replace its sink. */
 export const utxoSpendLedger=Object.freeze({
  begin:(wallet:Parameters<WalletKeystore['beginUtxoSpend']>[0],asset:'btc'|'ltc',signal?:AbortSignal)=>walletKeystore.beginUtxoSpend(wallet,asset,signal),
+ beginForSend(wallet: Parameters<WalletKeystore['beginUtxoSpend']>[0], asset: 'btc' | 'ltc', signal?: AbortSignal) {
+   walletKeystore.assertUnlockedWallet(wallet);
+   return WalletKeystore.utxoSpendGateFor(wallet, asset).enterForSend(wallet, signal);
+ },
 });

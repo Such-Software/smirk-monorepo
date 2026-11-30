@@ -37,7 +37,6 @@ import {
   estimateP2wpkhVsize,
   LtcLedgerRefusal,
   type LtcSpendLease,
-  type LtcSpendOperation,
   chainProviders,
   api,
   readBackendConfig,
@@ -292,7 +291,8 @@ async function sendBtcLtc(
 ): Promise<SendSubmitResult> {
   if (!feeScope) throw Error('Exact fee consent scope is required.');
   feeScope.current();
-  assertUtxoSpendLease(ltcLease,wallet,asset);
+  const lease = assertUtxoSpendLease(ltcLease, wallet, asset);
+  if (lease.mode !== 'ledger') throw new LtcLedgerRefusal('ledger_not_enrolled');
   const recipientBytes = utxoRecipientOutputBytes(asset, toAddress);
   if (recipientBytes === null) return { ok: false, error: `Not a valid ${asset.toUpperCase()} address` };
   if (memo !== undefined && sweep) {
@@ -307,9 +307,9 @@ async function sendBtcLtc(
     return { ok: false, error: `No ${asset.toUpperCase()} address in wallet` };
   }
 
-  const provider = ltcLease?.provider ?? chainProviders.utxo(asset);
-  ltcLease?.assertCurrent();
-  const scan = await readUtxoScan(wallet, asset, ltcLease);
+  const provider = lease.provider;
+  lease.assertCurrent();
+  const scan = await readUtxoScan(wallet, asset, lease);
   const refs = scan?.refs;
   const coin = asset === 'btc' ? 0 : 2;
   const singlePath = `m/84'/${coin}'/0'/0/0`;
@@ -347,9 +347,9 @@ async function sendBtcLtc(
     fetchedUtxos = utxosResp.data.utxos;
   }
 
-  if (ltcLease?.mode === 'ledger') await scan?.book.read();
-  ltcLease?.assertCurrent();
-  const held = ltcLease?.excludedInputs() ?? new Set<string>();
+  await scan?.book.read();
+  lease.assertCurrent();
+  const held = lease.excludedInputs();
   const utxos = fetchedUtxos.filter((u) => !excludeInputs.has(`${u.txid}:${u.vout}`) && !held.has(`${u.txid}:${u.vout}`));
   if (utxos.length === 0) {
     if (fetchedUtxos.length > 0) {
@@ -407,17 +407,14 @@ async function sendBtcLtc(
     try { controlled.assertCurrent(); } catch (error) { return controlledFailure(error); }
   }
   assertOperationSession(wallet);
-  ltcLease?.assertCurrent();
-  let operation: LtcSpendOperation | undefined;
-  if (ltcLease?.mode === 'ledger') {
-    operation = await ltcLease.reserve(createUtxoSpendPlan(asset,{
-      inputs: selection.inputs.map(input => ({ ...input, ownerAddress: tagByOutpoint.get(`${input.txid}:${input.vout}`)?.ownerAddress ?? fromAddress })),
-      destination: toAddress, amount: selection.recipientSat,
-      changeAddress, change: selection.changeSat, fee: selection.feeSat, feeRate: feeRateSatPerVb,
-      ...(memo !== undefined ? { memo } : {}),
-    }));
-    ltcLease.assertCurrent();
-  }
+  lease.assertCurrent();
+  const operation = await lease.reserve(createUtxoSpendPlan(asset, {
+    inputs: selection.inputs.map(input => ({ ...input, ownerAddress: tagByOutpoint.get(`${input.txid}:${input.vout}`)?.ownerAddress ?? fromAddress })),
+    destination: toAddress, amount: selection.recipientSat,
+    changeAddress, change: selection.changeSat, fee: selection.feeSat, feeRate: feeRateSatPerVb,
+    ...(memo !== undefined ? { memo } : {}),
+  }));
+  lease.assertCurrent();
   // An unsigned failure retains its hold until explicit pre-intent release.
   let txHex: string;
   if (wallet.sessionSecrets?.[asset]) {
@@ -515,7 +512,7 @@ async function sendBtcLtc(
   const commitChange = async () => {
     const current = () => {
       feeApproval.assertCurrent(exactPlan);
-      ltcLease?.assertCurrent();
+      lease.assertCurrent();
       controlled?.assertCurrent();
     };
     current();
@@ -535,13 +532,11 @@ async function sendBtcLtc(
       });
       const result = await submitControlled(controlled, statement, async () => {
         await commitChange();
-        if (operation) return (await operation.submit(txHex)).ok;
-        const response = await provider.broadcast(txHex);
-        return !response.error && response.data?.txid === txid;
+        return (await operation.submit(txHex)).ok;
       });
       if (!result.ok) return result;
     } catch (error) { return controlledFailure(error); }
-  } else if (operation) {
+  } else {
     await commitChange();
     const result = await operation.submit(txHex);
     if (!result.ok) {
@@ -549,33 +544,11 @@ async function sendBtcLtc(
       return {
         ok: false,
         submissionUnknown: true,
-        error: result.error ?? 'LTC submission outcome unknown; intent retained.',
+        error: result.error ?? 'Payment submission outcome unknown; intent retained.',
         ...(relayWarning ? { relayWarning } : {}),
       };
     }
     txid = result.txid;
-  } else {
-    // An Electrum-backed endpoint can return text in place of its transaction ID.
-    const expectedTxid = utxoTransactionId(txHex);
-    const unverified: SendSubmitResult = {
-      ok: false,
-      submissionUnknown: true,
-      error: 'The broadcast reply could not be verified. Check Activity before trying again.',
-    };
-    assertOperationSession(wallet);
-    await commitChange();
-    try {
-      const broadcast = await provider.broadcast(txHex);
-      const reported = broadcast.data?.txid;
-      if (broadcast.error || typeof reported !== 'string' || reported.length !== 64 ||
-          reported.toLowerCase() !== expectedTxid) {
-        const relayWarning = utxoRelayWarning(broadcast.relayWarning ?? (broadcast.error ? undefined : reported));
-        return { ...unverified, ...(relayWarning ? { relayWarning } : {}) };
-      }
-    } catch {
-      return unverified;
-    }
-    txid = expectedTxid;
   }
 
   // Record the destination. It is recoverable from the chain for a UTXO send,
@@ -1167,7 +1140,7 @@ export async function send(
       ? captureSendFeeScope(wallet, fields.fromAssetId as FeeAsset, signal) : undefined;
     if (fields.fromAssetId === 'wow'||fields.fromAssetId === 'xmr') await preflightWowBackendSelection(wallet);
     if (beforeEffect) { await authorizeOperation('send',wallet,`Send ${fields.fromAssetId.toUpperCase()} to ${fields.toAddress}`); assertOperationSession(wallet); await beforeEffect.commit(); feeScope?.current(); assertOperationSession(wallet); }
-    if (fields.fromAssetId === 'btc'||fields.fromAssetId === 'ltc') lease = await utxoSpendLedger.begin(wallet,fields.fromAssetId,beforeEffect?.signal);
+    if (fields.fromAssetId === 'btc'||fields.fromAssetId === 'ltc') lease = await utxoSpendLedger.beginForSend(wallet, fields.fromAssetId, signal);
     return await sendAuthorized(wallet, fields, excludeInputs, control, lease, !!beforeEffect, feeScope);
   } catch (error) {
     if (error instanceof PaymentFeeRefusal) return control?controlledFailure(error):{ok:false,error:error.message};
@@ -1179,6 +1152,8 @@ export async function send(
       ? `Saved ${symbol} payment history has reached its limit. New payments are unavailable; unfinished saved payments can still be reviewed.`
       : error instanceof WowLedgerRefusal || error instanceof WowEnrollmentConfirmationRefusal ? error.message : `${symbol} payment unavailable: unlock the wallet and check its saved payment records.` };}
     if (fields.fromAssetId !== 'ltc'&&fields.fromAssetId!=='btc') throw error;
+    if (error instanceof LtcLedgerRefusal && error.cause === 'enrollment_password_unlock_required')
+      return { ok: false, error: 'Unlock the wallet with its password to set up payment protection for this asset.' };
     return { ok: false, error: error instanceof LtcLedgerRefusal ? error.message : `${fields.fromAssetId.toUpperCase()} payment unavailable: unlock the wallet and check its saved payment records.` };
   } finally { await lease?.close(); }
 }
