@@ -36,12 +36,14 @@ export interface RestorePlanResponse {
 export interface RestoreMethods {
   getRestoreLimits(asset: RestoreAsset): Promise<ApiResponse<RestoreLimits>>;
   planWalletRestore(params: { selections: Array<{
-    asset: RestoreAsset; mode: 'resume' | 'height'; scan_key: string; start_height?: number;
+    asset: RestoreAsset; mode: 'resume' | 'height'; scan_key: string; start_height?: number; view_key?: string;
   }> }): Promise<ApiResponse<RestorePlanResponse>>;
 }
 export function createRestoreMethods(client: ApiClient): RestoreMethods {
   return {
     getRestoreLimits: (asset) => client.request(`/wallet/restore/limits?asset=${encodeURIComponent(asset)}`, { method: 'GET' }),
-    planWalletRestore: (params) => client.request('/wallet/restore/plan', { method: 'POST', body: JSON.stringify(params) }),
+    planWalletRestore: (params) => client.request('/wallet/restore/plan', {
+      method: 'POST', redirect: 'error', cache: 'no-store', body: JSON.stringify(params),
+    }),
   };
 }

@@ -239,7 +239,11 @@ export async function planImportRestore(api: SmirkApi, wallet: UnlockedWallet, i
       const s = intent.assets[asset];
       if (s.kind === 'skip') throw new Error('Skipped asset entered restore planning.');
       digest(asset, scanKey(asset));
-      return { asset, mode: s.kind, scan_key: scanKey(asset), ...(s.kind === 'height' ? { start_height: s.startHeight } : {}) };
+      const viewKey = caps.restore?.planning?.privacy_view_key === true && asset !== 'grin'
+        ? bytesToHex(wallet.keys[asset].privateViewKey) : undefined;
+      return { asset, mode: s.kind, scan_key: scanKey(asset),
+        ...(viewKey !== undefined ? { view_key: viewKey } : {}),
+        ...(s.kind === 'height' ? { start_height: s.startHeight } : {}) };
     });
     if (selections.length) {
       const result = await api.planWalletRestore({ selections }); pin.assertCurrent();

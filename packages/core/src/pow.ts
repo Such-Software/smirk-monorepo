@@ -222,7 +222,7 @@ const BLOCKS_PER_DAY: Record<string, number> = {
 
 /** Pricing knobs from `GET /capabilities` → `restore`. */
 export interface RestorePowPolicy {
-  planning?: { version: 1; deferred_import: true; date_selection: false };
+  planning?: { version: 1; deferred_import: true; date_selection: false; privacy_view_key?: true };
   policy?: 'existing-only' | 'create-only' | 'bounded' | 'unlimited';
   pow_free_days?: number | undefined;
   pow_days_per_bit?: number | undefined;

@@ -10,7 +10,7 @@
 export type RestorePolicyName = 'existing-only' | 'create-only' | 'bounded' | 'unlimited';
 
 export interface RestoreCapability {
-  planning?: { version: 1; deferred_import: true; date_selection: false };
+  planning?: { version: 1; deferred_import: true; date_selection: false; privacy_view_key?: true };
   assets?: Partial<Record<'xmr' | 'wow' | 'grin', {
     policy: RestorePolicyName; max_depth_days: number | null;
   }>>;

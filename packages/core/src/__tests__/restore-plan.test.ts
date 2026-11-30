@@ -78,6 +78,19 @@ test('a public plan is not admission; all exact scan acknowledgements are requir
   assert.throws(() => assertRestoreContext(ctx, f.api, { ...wallet, fingerprint: 'other' }, rewind), /wallet/);
   assert.throws(() => grinRestoreSelection(ctx, f.api, 'other-public-marker'), /wallet/);
 });
+test('privacy planning supplies view credentials only to a server that declares the contract', async () => {
+  for (const advertised of [false, true]) {
+    const { api, caps } = fixture();
+    if (advertised) caps.restore!.planning!.privacy_view_key = true;
+    const plan = api.planWalletRestore;
+    api.planWalletRestore = async request => {
+      assert.deepEqual(request.selections.map(selection => Object.hasOwn(selection, 'view_key')),
+        [advertised, advertised, false]);
+      return plan(request);
+    };
+    await planImportRestore(api, wallet, explicit(), { grinRewindHash: rewind });
+  }
+});
 test('partial registration or a mismatched ACK never allows normal scans', async () => {
   for (const ack of [undefined, 1]) {
     const f = fixture();
