@@ -228,6 +228,11 @@ export function deriveBip84AccountXpub(masterSeed: Uint8Array, coinType: number)
   return account.publicExtendedKey;
 }
 
+/** Expose the external receive branch while keeping the sibling change branch private. */
+export function deriveBip84ReceiveXpub(accountXpub: string): string {
+  return HDKey.fromExtendedKey(accountXpub).deriveChild(0).publicExtendedKey;
+}
+
 /**
  * Derive the BIP84 key at `.../change/index` under a given account.
  *

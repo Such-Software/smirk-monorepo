@@ -76,8 +76,8 @@ test('funds received on an issued subaddress can be spent again', async ({
   };
   test.skip(!caps.chains.wow?.enabled, 'wow disabled on this backend');
   test.skip(
-    !caps.receive?.['wow'],
-    'backend does not advertise indexed receive for this asset',
+    caps.receive?.['wow']?.allocation_version !== 1 || !caps.receive?.['wow']?.allocation_scope,
+    'backend does not advertise coordinated receive for this asset',
   );
 
   const page = await context.newPage();

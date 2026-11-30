@@ -83,3 +83,5 @@ export { currentForwardFollowerCampaign, type ForwardFollowerCampaign } from './
 
 export {readLeaderPriorBackupCases,requestsCreatedArchiveFile,leaderCreatedRecoveryRequest,claimLeaderCreatedContinuity,beginLeaderCreatedFundingWatch,type LeaderCreatedContinuityData,prepareLeaderCreatedArchiveFile,verifyLeaderCreatedArchiveFile,captureLeaderReadyMultiBackupExport,consumeLeaderReadyMultiBackupArchive,discardLeaderReadyMultiBackupExport,prepareLeaderReadyMultiBackupFile,verifyLeaderReadyMultiBackupFile,beginLeaderMultiFundingWatch,observeHistoricalSettledSources,observeNativeRetainedHistory,inspectNativeRetainedHistoryHolds,closeNativeSettledSourceProof} from '../swaps/basicswap/protocol-bridge-host';
 export type {LeaderReadyMultiBackupExport,LeaderReadyMultiBackupVerifiedData,NativeSettledSourceProof,NativeRetainedHistoryProof,NativeRetainedHistoryRow,NativePriorCaseProof} from '../swaps/basicswap/protocol-bridge-host';
+
+export { WALLET_SPEND_PROFILE_LOCK } from '../payments/utxo-spend-ledger';

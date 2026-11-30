@@ -41,8 +41,8 @@ test('a migrated v0.2.4 wallet can issue per-payment subaddresses', async ({
   const caps = await getCapabilities();
   test.skip(!caps.chains.wow?.enabled, 'wow disabled on this backend');
   test.skip(
-    !caps.receive?.['wow'],
-    'backend does not advertise indexed WOW receive',
+    caps.receive?.['wow']?.allocation_version !== 1 || !caps.receive?.['wow']?.allocation_scope,
+    'backend does not advertise coordinated WOW receive',
   );
 
 

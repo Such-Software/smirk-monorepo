@@ -1,10 +1,11 @@
 import {
-  api, buildUtxoScanRefs, chainProviders, discoverUtxoAddresses, loadCapabilities,
+  api, buildUtxoScanRefs, chainProviders, deriveBip84ReceiveXpub, discoverUtxoAddresses, loadCapabilities,
   UtxoAddressBook, utxoAddressAt, type BackendCapabilities, type LtcSpendLease,
   type UnlockedWallet, type UtxoBookAsset,
 } from '@smirk/core';
 import { backendScope } from './backend-generation';
 import { storage, walletKeystore } from './singletons';
+import { CoordinatedReceiveIndex, receiveAllocationPolicy, requestCoordinatedReceive } from './receive-coordination';
 
 export function utxoReceiveLimit(caps: BackendCapabilities | null | undefined, asset: UtxoBookAsset): number | undefined {
   const capability = caps?.receive?.[asset];
@@ -60,7 +61,7 @@ export async function readUtxoScan(wallet: UnlockedWallet, asset: UtxoBookAsset,
       }
     }
     return { data: { addresses: rows } };
-  }, assertCurrent, lease !== undefined);
+  }, assertCurrent, lease !== undefined, { advanceReceiveDisplay: false });
   return { refs, book, xpub, freshChange };
 }
 
@@ -68,19 +69,33 @@ export async function currentUtxoReceiveAddress(wallet: UnlockedWallet, asset: U
   const xpub = wallet.keys[asset]?.accountXpub;
   if (typeof xpub !== 'string') return wallet.addresses[asset];
   const book = new UtxoAddressBook(storage, wallet.fingerprint, asset);
-  const index = await book.currentReceiveIndex();
+  const index = await new CoordinatedReceiveIndex(storage, wallet.fingerprint, asset).current(() => book.currentReceiveIndex());
   return index === 0 ? wallet.addresses[asset] : utxoAddressAt(asset, xpub, 0, index);
 }
 
 export async function issueUtxoReceiveAddress(wallet: UnlockedWallet, asset: UtxoBookAsset): Promise<string> {
   const assertCurrent = scanGuard();
+  const backendUrl = api.getBaseUrl();
   const xpub = wallet.keys[asset]?.accountXpub;
-  const limit = utxoReceiveLimit(await loadCapabilities(api, { force: true }), asset);
+  const caps = await loadCapabilities(api, { force: true });
+  const limit = utxoReceiveLimit(caps, asset);
+  const policy = receiveAllocationPolicy(caps, asset);
   assertCurrent();
-  if (typeof xpub !== 'string' || !limit) throw new Error('This backend does not advertise fresh addresses for this asset.');
+  if (typeof xpub !== 'string' || !limit || !policy || api.getWalletApiStyle() !== 'namespaced')
+    throw new Error('The selected server does not coordinate fresh addresses for this asset.');
   const book = new UtxoAddressBook(storage, wallet.fingerprint, asset);
-  await discoverUtxoAddresses(book, asset, xpub, (addresses) => api.getUtxoActivityMulti(asset, addresses, limit), assertCurrent, true);
-  const index = await book.advanceReceive(assertCurrent);
+  const index = await new CoordinatedReceiveIndex(storage, wallet.fingerprint, asset).allocate({
+    backendUrl, ...policy, assertCurrent,
+    readLegacy: () => book.currentReceiveIndex(),
+    reserve: (pending) => requestCoordinatedReceive({ asset, address: wallet.addresses[asset], receive_xpub: deriveBip84ReceiveXpub(xpub) }, pending),
+    registerLocally: async (reserved) => {
+      // Verify the allocator's absolute cap against the wallet's independent
+      // live BIP84 discovery window before exposing a farther receive address.
+      await discoverUtxoAddresses(book, asset, xpub, (addresses) => api.getUtxoActivityMulti(asset, addresses, limit),
+        assertCurrent, true, { advanceReceiveDisplay: false });
+      await book.recordAllocatedReceive(reserved, assertCurrent);
+    },
+  });
   assertCurrent();
   return utxoAddressAt(asset, xpub, 0, index);
 }

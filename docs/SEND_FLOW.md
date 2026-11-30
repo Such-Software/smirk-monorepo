@@ -28,18 +28,32 @@ broadcast. See [the session contract](ARCHITECTURE.md#wallet-unlock-lifetime).
 
 ## Receive and change addresses
 
-Bitcoin and Litecoin start on the primary address. When the selected backend
-advertises `receive.btc` or `receive.ltc`, **New address** checks address
-history before advancing to the next receive index. The wallet scans receive
-and change paths within its gap limit and signs spends from discovered paths
-locally. A supported batch activity read allows the wallet to send change to a
-fresh change address. If the activity endpoint is missing, the wallet can
-check history by address and uses the primary address for change.
+Bitcoin, Litecoin, Monero and Wownero start on the primary address. **New address**
+requires the selected server to advertise an allocator for the coin. The server
+reserves the address before the wallet displays it. A wallet can retry an
+unconfirmed request on its original server and allocator without reserving
+another address. Opening Receive and refreshing balances do not reserve a new
+address.
 
-Monero and Wownero use the primary receive address by default. Issuing fresh
-subaddresses requires `ENABLE_SUBADDRESS_RECEIVE` and a backend advertising
-`features.xmr_subaddr_provisioning`. The backend's light-wallet scanner must
-support and provision the subaddress before the wallet hands it out.
+For Bitcoin and Litecoin the server receives the public key for the external
+receive branch. The wallet also checks the reservation against its own BIP84
+discovery window of 20 addresses and scans known receive and change paths for
+spending. A supported batch activity read allows fresh change. If the activity
+endpoint is missing, the wallet can check history by address and uses the
+primary address for change.
+
+For Monero and Wownero the server's light-wallet scanner must provision the
+subaddress before the wallet displays it. The qualified range ends at index
+199 and can be narrower on a particular server.
+
+Previously issued addresses remain valid after a server switch. Use the
+primary address until the new server can scan previously issued Monero or
+Wownero subaddresses. A server without a shared allocator disables issuance.
+A migrated profile carries forward its own saved receive index. Separate
+allocator databases and older independently issued unpaid addresses can still
+overlap. Use the same server across devices for coordinated issuance. A seed
+restore can discover historical payments within supported scan coverage.
+It cannot infer a previously shared unpaid address from chain data alone.
 
 The v3 leaf paths are fixed:
 

@@ -84,6 +84,8 @@ export interface ReceiveScreenProps {
    * no derivation work on a screen that re-renders often).
    */
   resolvePrimaryAddress?: (assetId: string) => Promise<string | null> | string | null;
+  /** Explains the selected asset's fresh-address availability. */
+  freshAddressNotice?: (assetId: string) => string | undefined;
   class?: string;
 }
 
@@ -148,6 +150,9 @@ export function ReceiveScreen(props: ReceiveScreenProps) {
           {...(props.canIssueNewAddress
             ? { canIssueNewAddress: props.canIssueNewAddress }
             : {})}
+          {...(props.freshAddressNotice
+            ? { freshAddressNotice: props.freshAddressNotice(pickedAssetId) }
+            : {})}
           {...(props.onNewAddress ? { onNewAddress: props.onNewAddress } : {})}
           {...(props.resolvePrimaryAddress
             ? { resolvePrimaryAddress: props.resolvePrimaryAddress }
@@ -200,6 +205,7 @@ function ShowAddress({
   onRequestInvoice,
   canIssueNewAddress,
   onNewAddress,
+  freshAddressNotice,
   resolvePrimaryAddress,
 }: {
   assetId: string;
@@ -210,6 +216,7 @@ function ShowAddress({
   resolveIcon?: (iconKey: string) => string | undefined;
   canIssueNewAddress?: (assetId: string) => boolean;
   onNewAddress?: (assetId: string) => Promise<string>;
+  freshAddressNotice?: string | undefined;
   resolvePrimaryAddress?: (assetId: string) => Promise<string | null> | string | null;
 }) {
   const asset = mustGetAsset(assetId);
@@ -357,6 +364,12 @@ function ShowAddress({
               icon="🔄"
               onClick={handleNewAddress}
             />
+          )}
+
+          {freshAddressNotice && (
+            <p data-testid="receive-allocator-notice" style={{ fontSize: 12, textAlign: 'center', margin: 0 }}>
+              {freshAddressNotice}
+            </p>
           )}
 
           {issueError && (

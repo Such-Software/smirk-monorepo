@@ -1,5 +1,6 @@
-import { api, ChromeLocalStorage, chainProviders, xmrSubaddress, wowSubaddress,
+import { api, ChromeLocalStorage, chainProviders, loadCapabilities, xmrSubaddress, wowSubaddress,
   bytesToHex, type BackendCapabilities, type PlatformStorage, type UnlockedWallet } from '@smirk/core';
+import { CoordinatedReceiveIndex, receiveAllocationPolicy, requestCoordinatedReceive } from './receive-coordination';
 import { smirkBackendBinding } from '../../../core/dist/chain/smirk-backend.js';
 
 export type SubaddrAsset = 'xmr' | 'wow';
@@ -88,13 +89,17 @@ export class ReceiveSubaddressIndex {
 }
 
 let storage: PlatformStorage | undefined;
-function receiveSubaddrIndexFor(fingerprint: string, asset: SubaddrAsset): ReceiveSubaddressIndex {
+function receiveIndexes(fingerprint: string, asset: SubaddrAsset) {
   storage ??= new ChromeLocalStorage();
-  return new ReceiveSubaddressIndex(storage, fingerprint, asset, readOldCounters);
+  return {
+    legacy: new ReceiveSubaddressIndex(storage, fingerprint, asset, readOldCounters),
+    coordinated: new CoordinatedReceiveIndex(storage, fingerprint, asset),
+  };
 }
 
 export async function currentPrivacyReceiveAddress(wallet: UnlockedWallet, asset: SubaddrAsset): Promise<string> {
-  const issued = await receiveSubaddrIndexFor(wallet.fingerprint, asset).currentIssued();
+  const { legacy, coordinated } = receiveIndexes(wallet.fingerprint, asset);
+  const issued = await coordinated.current(() => legacy.currentIssued());
   return issued ? subaddressAt(wallet, asset, issued) : wallet.addresses[asset];
 }
 
@@ -111,16 +116,20 @@ export async function issueNewReceiveAddress(
       api.getWalletApiStyle() !== 'namespaced') throw new Error('The selected scanner changed. Review Receive and try again.');
   };
   assertSelected();
-  const issued = await receiveSubaddrIndexFor(wallet.fingerprint, asset).advance(async () => {
-    assertSelected();
-    const r = await api.request<ReceiveGrant>('/wallet/lws/receive_admission', {
-      method: 'POST', redirect: 'error', cache: 'no-store',
-      body: JSON.stringify({ asset, address: wallet.addresses[asset], view_key: bytesToHex(wallet.keys[asset].privateViewKey) }),
-    });
-    assertSelected();
-    if (r.error || !r.data) throw new Error(r.error ?? 'The selected scanner did not confirm receive coverage.');
-    return r.data;
-  }, assertSelected);
+  const backendUrl = api.getBaseUrl();
+  const caps = await loadCapabilities(api, { force: true });
+  assertSelected();
+  const policy = receiveAllocationPolicy(caps, asset);
+  if (!policy || !privacyReceiveEnabled(caps, asset))
+    throw new Error('The selected server does not coordinate fresh addresses for this asset.');
+  const { coordinated, legacy } = receiveIndexes(wallet.fingerprint, asset);
+  const issued = await coordinated.allocate({
+    backendUrl, ...policy, assertCurrent: assertSelected,
+    readLegacy: () => legacy.currentIssued(),
+    reserve: (pending) => requestCoordinatedReceive({
+      asset, address: wallet.addresses[asset], view_key: bytesToHex(wallet.keys[asset].privateViewKey),
+    }, pending),
+  });
   assertSelected();
   return subaddressAt(wallet, asset, issued);
 }

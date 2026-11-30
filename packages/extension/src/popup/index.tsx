@@ -189,6 +189,7 @@ import {
 } from '@smirk/ui';
 import { listAssets, mustGetAsset } from '@smirk/assets';
 import { resolveTipRecipient, shortNpubFromHex } from './tip-recipient';
+import { receiveAllocationPolicy } from './receive-coordination';
 import { currentUtxoReceiveAddress, issueUtxoReceiveAddress, readUtxoScan, utxoReceiveLimit } from './receive-utxo';
 import { readPendingUtxoHistory } from './pending-utxo-history';
 import { send } from './send-handler';
@@ -3681,10 +3682,18 @@ function HomeRouter({
         canIssueNewAddress={(assetId) =>
           !!session?.bootstrap?.userId && (
             assetId === 'btc' || assetId === 'ltc'
-              ? !!utxoReceiveLimit(caps, assetId) && !!wallet.keys[assetId]?.accountXpub
-              : (assetId === 'xmr' || assetId === 'wow') && privacyReceiveEnabled(caps, assetId)
+              ? !!receiveAllocationPolicy(caps, assetId) && !!utxoReceiveLimit(caps, assetId) && !!wallet.keys[assetId]?.accountXpub
+              : (assetId === 'xmr' || assetId === 'wow') && !!receiveAllocationPolicy(caps, assetId) && privacyReceiveEnabled(caps, assetId)
           )
         }
+        freshAddressNotice={(assetId) => {
+          if (assetId !== 'btc' && assetId !== 'ltc' && assetId !== 'xmr' && assetId !== 'wow') return undefined;
+          if (!caps) return undefined;
+          if (!receiveAllocationPolicy(caps, assetId)) return 'New addresses require a server that coordinates them across your devices. Use the primary address if the current server cannot scan a previously issued address.';
+          return assetId === 'btc' || assetId === 'ltc'
+            ? 'The selected server uses your receive public key to coordinate addresses across devices using that server.'
+            : 'The selected server coordinates new addresses across devices using that server.';
+        }}
         onNewAddress={async (assetId) => {
           if (restoreContext) assertRestoreAssetReady(restoreContext, api, assetId);
           // Defence in depth: the button is hidden without a userId, but a

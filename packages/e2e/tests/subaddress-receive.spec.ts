@@ -41,8 +41,8 @@ for (const asset of ['wow', 'xmr'] as const) {
       `${asset} disabled on this backend (/capabilities chains.${asset})`,
     );
     test.skip(
-      !caps.receive?.[asset],
-      'backend does not advertise indexed receive for this asset',
+      caps.receive?.[asset]?.allocation_version !== 1 || !caps.receive?.[asset]?.allocation_scope,
+      'backend does not advertise coordinated receive for this asset',
     );
 
       const page = await context.newPage();

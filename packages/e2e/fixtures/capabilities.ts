@@ -22,7 +22,7 @@ export interface Capabilities {
     pow_days_per_bit: number;
     pow_max_bits: number;
   };
-  receive?: Partial<Record<'xmr' | 'wow', { version: number; max_minor: number }>>;
+  receive?: Partial<Record<'xmr' | 'wow', { version: number; max_minor: number; allocation_version?: number; allocation_scope?: string }>>;
   registration: {
     invite_required: boolean;
     pow_required: boolean;

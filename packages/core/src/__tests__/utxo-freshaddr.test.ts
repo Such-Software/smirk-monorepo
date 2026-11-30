@@ -417,3 +417,15 @@ test('recovery-only profiles can read the receive book and refuse activity write
     assert.equal(await book.currentReceiveIndex(), 0);
   }
 });
+
+
+test('allocator reservations must fit independent BIP84 history and do not auto-advance the display', async () => {
+  const book = new UtxoAddressBook(new InMemoryStorage(), 'fixture-wallet', 'btc');
+  await book.markReceiveUsed(0, undefined, false, false);
+  assert.equal(await book.currentReceiveIndex(), 0);
+  await assert.rejects(() => book.recordAllocatedReceive(GAP_LIMIT + 1, () => undefined), GapLimitError);
+  assert.equal(await book.currentReceiveIndex(), 0);
+  await book.recordAllocatedReceive(GAP_LIMIT, () => undefined);
+  await book.markReceiveUsed(GAP_LIMIT, undefined, false, false);
+  assert.equal(await book.currentReceiveIndex(), GAP_LIMIT);
+});

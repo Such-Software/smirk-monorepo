@@ -288,20 +288,31 @@ export class UtxoAddressBook {
     });
   }
 
+  /** Preserve a server-reserved receive leaf in the ordinary wallet scan set. */
+  async recordAllocatedReceive(index: number, assertCurrent: () => void): Promise<void> {
+    await this.runExclusive((state) => {
+      assertCurrent();
+      if (!Number.isSafeInteger(index) || index <= state.usedReceiveHigh || index < state.receiveHigh ||
+          index >= 0x80000000 || index > state.usedReceiveHigh + GAP_LIMIT)
+        throw new GapLimitError(index, state.usedReceiveHigh);
+      return { next: index === state.receiveHigh ? state : { ...state, receiveHigh: index }, result: undefined };
+    });
+  }
+
   /**
    * Record that a receive index was observed with on-chain activity (funds
    * or history). Raises `usedReceiveHigh` monotonically; a lower or equal
    * index is a no-op. This is what unlocks further {@link advanceReceive}
    * calls (the gap window slides forward as real funds land).
    */
-  async markReceiveUsed(index: number, assertCurrent?: () => void, defer = false): Promise<void> {
+  async markReceiveUsed(index: number, assertCurrent?: () => void, defer = false, advanceDisplay = true): Promise<void> {
     if (!Number.isInteger(index) || index < 0) return;
     await this.runExclusive((s) => {
       assertCurrent?.();
       if (index <= s.usedReceiveHigh) return { next: s, result: undefined };
       // Keep the visible receive pointer at/ahead of the highest used index so
       // the user is never shown an address that already received funds.
-      const receiveHigh = Math.max(s.receiveHigh, index + 1);
+      const receiveHigh = Math.max(s.receiveHigh, advanceDisplay ? index + 1 : index);
       return { next: { ...s, usedReceiveHigh: index, receiveHigh }, result: undefined };
     }, defer);
   }
@@ -492,6 +503,7 @@ export async function recordUtxoActivity(
   activeAddresses: Iterable<string>,
   assertCurrent?: () => void,
   defer = false,
+  advanceReceiveDisplay = true,
 ): Promise<void> {
   const pathByAddress = new Map(refs.map((r) => [r.address, r.masterPath]));
   let receiveHigh = -1;
@@ -506,7 +518,7 @@ export async function recordUtxoActivity(
   }
   // One write per chain rather than one per address: both marks are monotonic,
   // so only the highest matters.
-  if (receiveHigh >= 0) await book.markReceiveUsed(receiveHigh, assertCurrent, defer);
+  if (receiveHigh >= 0) await book.markReceiveUsed(receiveHigh, assertCurrent, defer, advanceReceiveDisplay);
   if (changeHigh >= 0) await book.markChangeUsed(changeHigh, assertCurrent, defer);
 }
 
@@ -518,6 +530,7 @@ export async function discoverUtxoAddresses(
   readActivity: (addresses: string[]) => Promise<ApiResponse<{ addresses: UtxoAddressActivity[] }>>,
   assertCurrent: () => void,
   requirePersistence = false,
+  { advanceReceiveDisplay = true }: { advanceReceiveDisplay?: boolean } = {},
 ): Promise<UtxoAddressRef[]> {
   const state = await book.read();
   let receiveUsed = state.usedReceiveHigh;
@@ -539,7 +552,7 @@ export async function discoverUtxoAddresses(
     if (!page.length) {
       assertCurrent();
       if (receiveUsed > state.usedReceiveHigh || changeUsed > state.changeUsedHigh) {
-        const persist = recordUtxoActivity(book, [...receive, ...change], active, assertCurrent, !requirePersistence);
+        const persist = recordUtxoActivity(book, [...receive, ...change], active, assertCurrent, !requirePersistence, advanceReceiveDisplay);
         if (requirePersistence) await persist;
         else await persist.catch(() => undefined);
       }
