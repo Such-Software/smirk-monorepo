@@ -1158,6 +1158,12 @@ export async function send(
       return { ok: false, refusalCode: error.cause,
         error: `The wallet could not finish this ${symbol} payment in the original signing session. Check Activity for the payment before trying again.` };
     }
+    if ((fields.fromAssetId === 'xmr' || fields.fromAssetId === 'wow') &&
+        error instanceof WowLedgerRefusal && error.cause === 'ordinary_operation_unresolved') {
+      const symbol = fields.fromAssetId.toUpperCase();
+      return { ok: false, refusalCode: error.cause,
+        error: `Another ${symbol} payment is still open. Choose “Review saved ${symbol} payments” to check its status.` };
+    }
     if (error instanceof WowLedgerRefusal && error.cause === 'ordinary_fee_plan_changed')
       return { ok: false, error: 'The payment amount, fee, or selected funds changed while you reviewed. Review the updated payment before sending.' };
     if (error instanceof WowLedgerRefusal && error.cause === 'ordinary_fee_review_source_changed')

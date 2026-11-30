@@ -152,6 +152,15 @@ test('privacy spend errors describe the selected coin and how to check its payme
     assert.match(failed.error,/Check Activity/);
     assert.doesNotMatch(failed.error,/operation_lifetime_or_module_changed/);
   }
+  refusal = 'ordinary_operation_unresolved';
+  for (const asset of ['xmr', 'wow']) {
+    const failed = await send({}, {fromAssetId:asset,amountAtomic:1n,toAddress:'recipient',feeRateSatPerVb:1,sweep:false});
+    assert.equal(failed.ok, false);
+    assert.equal(failed.refusalCode, refusal);
+    assert.ok(failed.error.includes('Review saved ' + asset.toUpperCase() + ' payments'));
+    assert.doesNotMatch(failed.error, /ordinary_operation_unresolved/);
+    if (asset === 'xmr') assert.doesNotMatch(failed.error, /WOW/);
+  }
 });
 test('desktop LTC effect waits for password and refuses before lease on navigation',async()=>{
  const source=await readFile(new URL('../send-handler.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('send-handler.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
