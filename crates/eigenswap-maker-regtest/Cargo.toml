@@ -11,6 +11,7 @@ license = "MIT"
 [dependencies]
 eigenswap-core = { path = "../eigenswap-core" }
 eigenswap-regtest = { path = "../eigenswap-regtest" }
+rand_core = { version = "0.6", features = ["getrandom"] }
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"

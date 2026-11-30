@@ -447,6 +447,22 @@ impl TransactionGraph {
         Ok(signature)
     }
 
+    /// Signs the maker's full-refund template, encrypted to the taker's
+    /// declared spend share. A different signer or an absent template fails.
+    pub fn encrypted_sign_full_refund_as_maker(
+        &self,
+        key: &BitcoinSecretKey,
+        taker_share: &SecpPublicKey,
+    ) -> Result<EncryptedSignature, GraphError> {
+        let digest = &self.template(TxKind::FullRefund)?.digest;
+        if &key.public_key() != self.shared.maker_key() {
+            return Err(GraphError::InvalidMakerSignature(TxKind::FullRefund));
+        }
+        let signature = adaptor::encrypted_sign(key, taker_share, digest);
+        adaptor::verify_encrypted(self.shared.maker_key(), taker_share, digest, &signature)?;
+        Ok(signature)
+    }
+
     /// Verifies the maker's adaptor signature on a refund template: signer
     /// `A`, encryption key the taker's own `S_b^P`, the locally built digest
     /// (XMR-50, BTC-36, SET-53).
