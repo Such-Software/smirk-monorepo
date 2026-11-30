@@ -9,9 +9,9 @@ export interface EigenOrderReport {
   funding_address?: string;
   address?: string;
   confirmed_sat?: number;
-  price_sat_per_xmr?: number;
-  min_quantity_sat?: number;
-  max_quantity_sat?: number;
+  price_sat_per_xmr?: string;
+  min_quantity_sat?: string;
+  max_quantity_sat?: string;
   refund_policy?: string;
   anti_spam_deposit_ratio?: string;
   waiting_for?: string;

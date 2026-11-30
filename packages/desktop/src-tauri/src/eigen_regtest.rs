@@ -143,6 +143,9 @@ async fn order(
                     .ok_or("Restart to review a new quote.")?;
                 approved.terms = Some((Instant::now(), terms));
                 result["quoteId"] = json!(approved.id);
+                for field in ["price_sat_per_xmr", "min_quantity_sat", "max_quantity_sat"] {
+                    result[field] = Value::String(result[field].to_string());
+                }
             }
             Ok(result)
         }
