@@ -304,3 +304,15 @@ select option {
   padding-block: 12px;
   border-block: 1px solid var(--smirk-border);
 }
+
+.smirk-feed :is(button, input, select) {
+  min-height: 44px;
+  font: inherit;
+}
+.smirk-feed label { display: grid; gap: 4px; }
+.smirk-feed :is(button, input, select):focus-visible,
+.smirk-bottom-nav button:focus-visible,
+[data-testid='native-swap-progress'] :is(summary, button, a):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}

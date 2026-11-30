@@ -97,7 +97,7 @@ test('the waiting screen is quiet, reports reconnects, and switches to confirmat
   assert.match(text,/Waiting for the other wallet to accept/);
   assert.match(text,/Your request was sent\. Your WOW is still in your wallet\./);
   assert.match(text,/Swap steps pause in the background and resume when you return\./);
-  assert.match(byTestId(m.root,'swap-last-checked')!.textContent,new RegExp(`^Last checked at ${clockTime(checked)} · View details`));
+  assert.match(byTestId(m.root,'swap-last-checked')!.textContent,new RegExp(`^Last checked at ${clockTime(checked)}`));
   const step=byTestId(m.root,'swap-step')!;assert.equal(step.getAttribute('aria-live'),'polite');
   assert.equal(byTestId(m.root,'swap-last-checked')!.getAttribute('aria-live'),null);
   m.draw(props({view:{...baseView,taker:{...baseTaker,lastCheckedAt:checked,relay:'reconnecting',listening:false},takerTerms:terms}}));

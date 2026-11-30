@@ -57,12 +57,12 @@ export function FeedNote({ note, nowMs }: { note: DisplayNote; nowMs: number }) 
         gap: 4,
       }}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, opacity: 0.6 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem', color: 'var(--smirk-fg-muted)' }}>
         <span style={{ fontFamily: 'var(--smirk-font-family-mono, monospace)' }}>{who}</span>
         <span>{feedTimeAgo(note.createdAt, nowMs)}</span>
       </div>
       <div
-        style={{ fontSize: 13, lineHeight: 1.4, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
+        style={{ fontSize: '1rem', lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}
       >
         {note.content}
       </div>
@@ -127,7 +127,7 @@ function FeedHome({ wallet, caps, preferenceKey }: FeedProps & { preferenceKey: 
   const source = prefs?.sources.find((entry) => sourceId(entry) === prefs.selected);
   if (room) return <PublicRoom wallet={wallet} caps={caps} onBack={() => setRoom(false)} />;
   return (
-    <section style={{ display: 'grid', gap: 12, padding: 12, minWidth: 0 }}>
+    <section class="smirk-feed" style={{ display: 'grid', gap: 12, padding: 12, minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <h2 style={{ margin: 0 }}>Feed</h2>
         <button type="button" onClick={() => setRoom(true)}>
@@ -184,7 +184,7 @@ function FeedHome({ wallet, caps, preferenceKey }: FeedProps & { preferenceKey: 
                   onInput={(e) => setFilter(e.currentTarget.value)}
                 />
               </label>
-              <p style={{ margin: 0, fontSize: 12 }}>
+              <p style={{ margin: 0, fontSize: '0.875rem' }}>
                 Adding a feed connects this device to that relay to read public notes.
               </p>
               <button
@@ -496,7 +496,7 @@ function CommunityFeed({ wallet, caps }: FeedProps) {
     }
   };
 
-  const muted = { fontSize: 12, opacity: 0.65, lineHeight: 1.5 } as const;
+  const muted = { fontSize: '0.875rem', color: 'var(--smirk-fg-muted)', lineHeight: 1.5 } as const;
 
   return (
     <div
