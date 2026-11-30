@@ -5,9 +5,9 @@ use std::{fs::File, io::Read};
 use eigenswap_core::{
     bitcoin::{
         graph::GraphError,
-        tx::{OutPoint, Transaction},
+        tx::{OutPoint, Transaction, Txid},
     },
-    keys::{JointMoneroKeys, KeyError, MoneroPublicShare},
+    keys::{JointMoneroKeys, KeyError, MoneroPublicShare, SwapId},
     monero::{self, LockEvidence, LockTransactionBytes, MoneroLockRefusal},
     params::{BITCOIN_FINALITY_CONFIRMATIONS, MONERO_RELEASE_CONFIRMATIONS},
     wire::{
@@ -26,7 +26,7 @@ use libp2p::PeerId;
 
 use super::SignedSetup;
 use crate::{
-    checkpoint::{self, ArchiveError, MoneroEffect},
+    checkpoint::{self, ArchiveError, BitcoinEffect, MoneroEffect},
     inventory::{Inventory, InventoryError, ReservationStage, SWEEP_RESERVE_PICONERO},
 };
 
@@ -151,16 +151,7 @@ impl LiveMakerOrder {
         })
     }
 
-    /// Prepare a lock with wallet relay disabled, save and authenticate the
-    /// exact signed bytes, then hand those same bytes to the private daemon.
-    /// A retry checks the chain for the saved transaction before resubmission.
-    pub async fn advance_monero_lock(
-        &self,
-        env: &mut Environment,
-        inventory: &mut Inventory,
-        key: &[u8; 32],
-        wallet: &WalletObserver,
-    ) -> Result<TransferProofRequest, SettlementError> {
+    fn require_reservation(&self, inventory: &Inventory) -> Result<SwapId, SettlementError> {
         let intake = &self.signed.setup.intake;
         let id = intake.message0.swap_id;
         let reservation = inventory
@@ -175,6 +166,20 @@ impl LiveMakerOrder {
         {
             return Err(SettlementError::WrongOrder);
         }
+        Ok(id)
+    }
+
+    /// Prepare a lock with wallet relay disabled, save and authenticate the
+    /// exact signed bytes, then hand those same bytes to the private daemon.
+    /// A retry checks the chain for the saved transaction before resubmission.
+    pub async fn advance_monero_lock(
+        &self,
+        env: &mut Environment,
+        inventory: &mut Inventory,
+        key: &[u8; 32],
+        wallet: &WalletObserver,
+    ) -> Result<TransferProofRequest, SettlementError> {
+        let id = self.require_reservation(inventory)?;
         let plan = self.plan_monero_lock(env).await?;
         let (joint, taker) = self.joint_keys()?;
         let info = env.monerod.info().await?;
@@ -202,17 +207,6 @@ impl LiveMakerOrder {
             )?;
             Ok(())
         };
-        let read = || -> Result<MoneroEffect, SettlementError> {
-            let mut bytes = Vec::new();
-            File::open(&path)
-                .map_err(InventoryError::Io)?
-                .take((checkpoint::MAX_ARCHIVE + 1) as u64)
-                .read_to_end(&mut bytes)
-                .map_err(InventoryError::Io)?;
-            let effect = checkpoint::open_monero(inventory.wallet_id(), &id, key, &bytes)?;
-            check(&effect)?;
-            Ok(effect)
-        };
         if !path.try_exists().map_err(InventoryError::Io)? {
             let draft = wallet
                 .prepare_unrelayed(
@@ -233,7 +227,9 @@ impl LiveMakerOrder {
             let archive = checkpoint::seal_monero(inventory.wallet_id(), &id, key, &effect)?;
             store::write_atomic(&path, &archive).map_err(InventoryError::Store)?;
         }
-        let effect = read()?;
+        let bytes = read_archive(&path)?;
+        let effect = checkpoint::open_monero(inventory.wallet_id(), &id, key, &bytes)?;
+        check(&effect)?;
         match env.monerod.transaction(&effect.txid).await? {
             Some(observed) if observed.raw == effect.transaction && !observed.untrusted => {}
             Some(_) => return Err(SettlementError::LockSubmission),
@@ -258,6 +254,77 @@ impl LiveMakerOrder {
                 tx_key: effect.tx_key,
             },
         })
+    }
+
+    /// Write and authenticate the exact Bitcoin redeem before broadcast.
+    /// After interruption, the maker can resume with the stored signature
+    /// request. A retry never constructs an alternate transaction.
+    pub async fn advance_bitcoin_redeem(
+        &self,
+        env: &mut Environment,
+        inventory: &mut Inventory,
+        key: &[u8; 32],
+        incoming: Option<(&PeerId, &[u8])>,
+    ) -> Result<Txid, SettlementError> {
+        let id = self.require_reservation(inventory)?;
+        let peer = self
+            .signed
+            .setup
+            .intake
+            .reservation
+            .peer
+            .parse()
+            .map_err(|_| SettlementError::WrongOrder)?;
+        if incoming.is_some_and(|(supplied, _)| supplied != &peer) {
+            return Err(SettlementError::WrongOrder);
+        }
+        let lock_archive = read_archive(&inventory.monero_effect_path(&id))?;
+        let lock = checkpoint::open_monero(inventory.wallet_id(), &id, key, &lock_archive)?;
+        let path = inventory.bitcoin_effect_path(&id);
+        if !path.try_exists().map_err(InventoryError::Io)? {
+            let (_, payload) = incoming.ok_or(SettlementError::WrongOrder)?;
+            let redeem = self.prepare_redeem(env, &peer, &lock.txid, payload).await?;
+            let effect = BitcoinEffect {
+                signature_request: payload.to_vec(),
+                transaction: redeem.serialize(),
+            };
+            let archive = checkpoint::seal_bitcoin(inventory.wallet_id(), &id, key, &effect)?;
+            store::write_atomic(&path, &archive).map_err(InventoryError::Store)?;
+        }
+        let archive = read_archive(&path)?;
+        let effect = checkpoint::open_bitcoin(inventory.wallet_id(), &id, key, &archive)?;
+        if incoming.is_some_and(|(_, payload)| payload != effect.signature_request) {
+            return Err(SettlementError::WrongOrder);
+        }
+        let stored =
+            Transaction::deserialize(&effect.transaction).map_err(|_| ArchiveError::Format)?;
+        let expected = self
+            .signed
+            .graph
+            .template(eigenswap_core::bitcoin::graph::TxKind::Redeem)?
+            .txid();
+        if stored.txid() != expected {
+            return Err(ArchiveError::Format.into());
+        }
+        let payouts = env
+            .electrum
+            .history(self.signed.setup.redeem_script.as_bytes())
+            .await?;
+        if payouts.iter().any(|payout| payout.txid == expected) {
+            let observed = env.electrum.transaction(&expected).await?;
+            if observed.serialize() != effect.transaction {
+                return Err(ArchiveError::Format.into());
+            }
+            return Ok(expected);
+        }
+        let redeem = self
+            .prepare_redeem(env, &peer, &lock.txid, &effect.signature_request)
+            .await?;
+        if redeem.serialize() != effect.transaction {
+            return Err(ArchiveError::Format.into());
+        }
+        env.electrum.broadcast(&redeem).await?;
+        Ok(expected)
     }
 
     /// Verify a peer-bound adaptor signature and a mined Monero lock
@@ -317,4 +384,12 @@ impl LiveMakerOrder {
             .complete_redeem_as_maker(&setup.keys.bitcoin, &setup.keys.spend, &encsig)
             .map_err(Into::into)
     }
+}
+
+fn read_archive(path: &std::path::Path) -> Result<Vec<u8>, InventoryError> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take((checkpoint::MAX_ARCHIVE + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }

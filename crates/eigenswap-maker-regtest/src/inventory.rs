@@ -378,6 +378,11 @@ impl Inventory {
             .with_file_name(format!("lock-{}.smo", id_text(id)))
     }
 
+    pub(crate) fn bitcoin_effect_path(&self, id: &SwapId) -> PathBuf {
+        self.book
+            .with_file_name(format!("redeem-{}.smo", id_text(id)))
+    }
+
     pub(crate) fn wallet_id(&self) -> &str {
         &self.wallet_id
     }

@@ -149,3 +149,30 @@ pub(crate) fn open_monero(
 ) -> Result<MoneroEffect, ArchiveError> {
     open_record(LOCK_EFFECT, wallet, id, key, archive)
 }
+
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BitcoinEffect {
+    pub signature_request: Vec<u8>,
+    pub transaction: Vec<u8>,
+}
+
+const REDEEM_EFFECT: &[u8; 8] = b"SMIRKER1";
+
+pub(crate) fn seal_bitcoin(
+    wallet: &str,
+    id: &SwapId,
+    key: &[u8; 32],
+    record: &BitcoinEffect,
+) -> Result<Vec<u8>, ArchiveError> {
+    seal_record(REDEEM_EFFECT, wallet, id, key, record)
+}
+
+pub(crate) fn open_bitcoin(
+    wallet: &str,
+    id: &SwapId,
+    key: &[u8; 32],
+    archive: &[u8],
+) -> Result<BitcoinEffect, ArchiveError> {
+    open_record(REDEEM_EFFECT, wallet, id, key, archive)
+}
