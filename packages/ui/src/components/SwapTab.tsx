@@ -683,7 +683,7 @@ function SwapHeader() {
       <h2 style={{ margin: 0, fontSize: 16 }}>Swap</h2>
       <div
         style={{
-          fontSize: 11,
+          fontSize: '0.875rem',
           color: 'var(--smirk-fg-muted)',
           marginTop: 2,
           lineHeight: 1.5,
@@ -729,7 +729,7 @@ function ProviderRow({
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span
           style={{
-            fontSize: 9,
+            fontSize: '0.8125rem',
             fontWeight: 700,
             letterSpacing: '0.05em',
             padding: '2px 6px',
@@ -746,7 +746,7 @@ function ProviderRow({
           <span
             data-testid={`swap-provider-${provider.id}-badge`}
             style={{
-              fontSize: 9,
+              fontSize: '0.8125rem',
               padding: '2px 6px',
               borderRadius: 4,
               border: `1px solid ${alarming ? 'var(--smirk-negative, #ff6b6b)' : 'var(--smirk-border)'}`,
@@ -766,13 +766,13 @@ function ProviderRow({
           </span>
         )}
       </div>
-      <div style={{ fontSize: 11, color: 'var(--smirk-fg-muted)', lineHeight: 1.5 }}>
+      <div style={{ fontSize: '0.875rem', color: 'var(--smirk-fg-muted)', lineHeight: 1.5 }}>
         {provider.blurb}
       </div>
       {provider.statusNote && (
         <div
           style={{
-            fontSize: 10,
+            fontSize: '0.8125rem',
             color: 'var(--smirk-fg-muted)',
             fontStyle: 'italic',
             marginTop: 4,
@@ -872,7 +872,7 @@ function TrocadorWizard(props: TrocadorWizardProps) {
         )}
         <span
           style={{
-            fontSize: 9,
+            fontSize: '0.8125rem',
             fontWeight: 700,
             letterSpacing: '0.05em',
             padding: '2px 6px',
@@ -884,7 +884,7 @@ function TrocadorWizard(props: TrocadorWizardProps) {
           {props.provider.kind}
         </span>
         <h2 style={{ margin: 0, fontSize: 16, flex: 1 }}>{props.provider.name}</h2>
-        <span style={{ fontSize: 11, color: 'var(--smirk-fg-muted)' }} data-testid="swap-wizard-step">
+        <span style={{ fontSize: '0.875rem', color: 'var(--smirk-fg-muted)' }} data-testid="swap-wizard-step">
           {step + 1}/4
         </span>
         <button
@@ -1094,7 +1094,7 @@ function PairStep({
         {...(resolveIcon ? { resolveIcon } : {})}
       />
       <div>
-        <label style={{ fontSize: 12, color: 'var(--smirk-fg-muted)' }}>Amount</label>
+        <label style={{ fontSize: '0.875rem', color: 'var(--smirk-fg-muted)' }}>Amount</label>
         <input
           type="text"
           inputMode="decimal"
@@ -1119,7 +1119,7 @@ function PairStep({
         {balance !== null && fromAsset && (
           <div
             style={{
-              fontSize: 11,
+              fontSize: '0.875rem',
               color: insufficient ? 'var(--smirk-negative, #ff6b6b)' : 'var(--smirk-fg-muted)',
               marginTop: 4,
             }}
@@ -1139,7 +1139,7 @@ function PairStep({
       />
 
       {error && (
-        <div style={{ fontSize: 12, color: 'var(--smirk-negative, #ff6b6b)' }}>{error}</div>
+        <div style={{ fontSize: '0.875rem', color: 'var(--smirk-negative, #ff6b6b)' }}>{error}</div>
       )}
 
       <button
@@ -1175,7 +1175,7 @@ function AssetRow({
   const rowSlug = label.toLowerCase();
   return (
     <div>
-      <label style={{ fontSize: 12, color: 'var(--smirk-fg-muted)' }}>{label}</label>
+      <label style={{ fontSize: '0.875rem', color: 'var(--smirk-fg-muted)' }}>{label}</label>
       <div
         style={{
           display: 'flex',
@@ -1201,7 +1201,7 @@ function AssetRow({
                 color: isActive ? 'var(--smirk-accent-fg, #fff)' : 'inherit',
                 border: `1px solid ${isActive ? 'var(--smirk-accent)' : 'var(--smirk-border)'}`,
                 borderRadius: 'var(--smirk-radius, 8px)',
-                fontSize: 12,
+                fontSize: '0.875rem',
                 fontWeight: 600,
                 cursor: 'pointer',
                 fontFamily: 'inherit',
@@ -1380,7 +1380,7 @@ export function QuoteStep({
           background: 'var(--smirk-bg-sunken)',
           border: '1px solid var(--smirk-border)',
           borderRadius: 'var(--smirk-radius, 8px)',
-          fontSize: 12,
+          fontSize: '0.875rem',
           display: 'flex',
           flexDirection: 'column',
           gap: 4,
@@ -1415,7 +1415,7 @@ export function QuoteStep({
         <BookAnalysisPanel analysis={quote.bookAnalysis} fromTicker={from.ticker} toTicker={to.ticker} />
       )}
       {quote.notices && quote.notices.length > 0 && (
-        <ul data-testid="swap-quote-notices" style={{ margin: 0, paddingLeft: 16, fontSize: 11, color: 'var(--smirk-fg-muted)', lineHeight: 1.5 }}>
+        <ul data-testid="swap-quote-notices" style={{ margin: 0, paddingLeft: 16, fontSize: '0.875rem', color: 'var(--smirk-fg-muted)', lineHeight: 1.5 }}>
           {quote.notices.map((n, i) => (
             <li key={i}>{n}</li>
           ))}
@@ -1424,7 +1424,7 @@ export function QuoteStep({
 
       <div>
         <div style={addrLabelRowStyle()}>
-          <label style={{ fontSize: 12, color: 'var(--smirk-fg-muted)' }}>
+          <label style={{ fontSize: '0.875rem', color: 'var(--smirk-fg-muted)' }}>
             Your {to.ticker} receive address
           </label>
           {myToAddress && myToAddress !== toAddress && (
@@ -1450,7 +1450,7 @@ export function QuoteStep({
 
       <div>
         <div style={addrLabelRowStyle()}>
-          <label style={{ fontSize: 12, color: 'var(--smirk-fg-muted)' }}>
+          <label style={{ fontSize: '0.875rem', color: 'var(--smirk-fg-muted)' }}>
             {from.ticker} refund address (required)
           </label>
           {myFromAddress && myFromAddress !== refundAddress && (
@@ -1487,7 +1487,7 @@ export function QuoteStep({
       </div>
 
       {error && (
-        <div style={{ fontSize: 12, color: 'var(--smirk-negative, #ff6b6b)' }}>{error}</div>
+        <div style={{ fontSize: '0.875rem', color: 'var(--smirk-negative, #ff6b6b)' }}>{error}</div>
       )}
 
       {/*
@@ -1565,13 +1565,13 @@ export function BookAnalysisPanel({
         padding: 12,
         border: `1px solid ${tone}`,
         borderRadius: 'var(--smirk-radius, 8px)',
-        fontSize: 12,
+        fontSize: '0.875rem',
         display: 'flex',
         flexDirection: 'column',
         gap: 4,
       }}
     >
-      <div style={{ fontWeight: 600, fontSize: 12 }}>From the live order book</div>
+      <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>From the live order book</div>
       <Row label="Expected to receive">
         <span data-testid="swap-book-expected">
           {a.expectedReceive} {toTicker}
@@ -1594,7 +1594,7 @@ export function BookAnalysisPanel({
           right now. Neither is guaranteed.
         </div>
       )}
-      <div style={{ fontSize: 10, color: 'var(--smirk-fg-muted)', lineHeight: 1.5 }}>Fees included: {a.feesModelled}.</div>
+      <div style={{ fontSize: '0.8125rem', color: 'var(--smirk-fg-muted)', lineHeight: 1.5 }}>Fees included: {a.feesModelled}.</div>
     </div>
   );
 }
@@ -1648,7 +1648,7 @@ export function DepositStep({
           background: 'var(--smirk-bg-sunken)',
           border: '1px solid var(--smirk-accent)',
           borderRadius: 'var(--smirk-radius, 8px)',
-          fontSize: 12,
+          fontSize: '0.875rem',
           display: 'flex',
           flexDirection: 'column',
           gap: 6,
@@ -1678,13 +1678,13 @@ export function DepositStep({
           // and the deadline is explicit.
           <div
             data-testid="swap-deposit-memo-warning"
-            style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--smirk-fg)' }}
+            style={{ fontSize: '0.875rem', lineHeight: 1.45, color: 'var(--smirk-fg)' }}
           >
             Use the button below. This deposit carries a swap instruction that
             only Smirk adds; paying the address from another wallet loses the
             funds to the pool.
             {swap.depositBeforeMs !== undefined && (
-              <div style={{ marginTop: 6, color: 'var(--smirk-fg-muted)', fontSize: 11 }}>
+              <div style={{ marginTop: 6, color: 'var(--smirk-fg-muted)', fontSize: '0.875rem' }}>
                 Send before {new Date(swap.depositBeforeMs).toLocaleTimeString()}. After that, get a new quote.
               </div>
             )}
@@ -1706,7 +1706,7 @@ export function DepositStep({
         {!swap.memo && (
           <div
             style={{
-              fontSize: 11,
+              fontSize: '0.875rem',
               color: 'var(--smirk-fg-muted)',
               lineHeight: 1.45,
               marginTop: 4,
@@ -1731,7 +1731,7 @@ export function DepositStep({
           color: 'inherit',
           border: '1px solid var(--smirk-border)',
           borderRadius: 'var(--smirk-radius, 8px)',
-          fontSize: 12,
+          fontSize: '0.875rem',
           cursor: 'pointer',
           fontFamily: 'inherit',
         }}
@@ -1828,7 +1828,7 @@ function StatusStep({
               : 'var(--smirk-border)'
           }`,
           borderRadius: 'var(--smirk-radius, 8px)',
-          fontSize: 12,
+          fontSize: '0.875rem',
           display: 'flex',
           flexDirection: 'column',
           gap: 4,
@@ -1881,66 +1881,28 @@ function StatusStep({
         )}
       </div>
       {swap.statusUrl && (
-        <div style={{ fontSize: 10, color: 'var(--smirk-fg-muted)', lineHeight: 1.5, marginTop: -6 }}>
+        <div style={{ fontSize: '0.8125rem', color: 'var(--smirk-fg-muted)', lineHeight: 1.5, marginTop: -6 }}>
           That page is private to this swap: anyone with the link can see it, so do not share it.
         </div>
       )}
 
-      {/* Provider support panel: shown prominently on failed/refunded
-          states, and as a compact footer otherwise. Reaching the
-          provider with the trade_id in hand is the single most useful
-          thing the user can do when a swap goes sideways. */}
       {provider.support && provider.support.length > 0 && (
-        <div
-          style={{
-            padding: 12,
-            background: needsProviderHelp
-              ? 'rgba(255, 107, 107, 0.06)'
-              : 'transparent',
-            border: needsProviderHelp
-              ? '1px solid var(--smirk-negative, #ff6b6b)'
-              : '1px solid var(--smirk-border)',
-            borderRadius: 'var(--smirk-radius, 8px)',
-            fontSize: 12,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 6,
-          }}
-        >
-          <div style={{ fontSize: 12, fontWeight: 600 }}>
-            {needsProviderHelp
-              ? `Need help? Contact ${provider.name} support with the trade id above.`
-              : `${provider.name} support`}
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {provider.support.map((c, i) => (
-              <a
-                key={i}
-                href={c.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{
-                  color: 'var(--smirk-accent)',
-                  textDecoration: 'none',
-                  fontSize: 12,
-                }}
-              >
-                {c.label} ↗
-              </a>
+        <details style={{ borderTop: '1px solid var(--smirk-border)' }}>
+          <summary style={{ cursor: 'pointer', paddingBlock: 12, fontWeight: 600 }}>
+            Contact {provider.name} support
+          </summary>
+          <p style={{ margin: 0 }}>Include your trade ID when asking about this swap.</p>
+          <ul style={{ marginBlock: 8, paddingInlineStart: 20 }}>
+            {provider.support.map(contact => (
+              <li key={contact.href}>
+                <a href={contact.href} target="_blank" rel="noopener noreferrer"
+                  style={{ display: 'inline-block', paddingBlock: 8, color: 'var(--smirk-accent)' }}>
+                  {contact.label}
+                </a>
+              </li>
             ))}
-          </div>
-          <div
-            style={{
-              fontSize: 10,
-              color: 'var(--smirk-fg-muted)',
-              lineHeight: 1.5,
-            }}
-          >
-            Smirk publishes the wallet; the swap itself runs on{' '}
-            {provider.name}. We can't intervene in the swap once it's
-            in flight — the provider's team can.
-          </div>
-        </div>
+          </ul>
+        </details>
       )}
 
       {terminal && (
@@ -2059,7 +2021,7 @@ function inlineLinkBtn(): preact.JSX.CSSProperties {
     background: 'transparent',
     border: 'none',
     color: 'var(--smirk-accent)',
-    fontSize: 11,
+    fontSize: '0.875rem',
     fontWeight: 600,
     cursor: 'pointer',
     padding: '2px 0',
@@ -2074,7 +2036,7 @@ function inlineLinkBtn(): preact.JSX.CSSProperties {
  *  Workbench) don't crash into the previous line. */
 function helperTextStyle(): preact.JSX.CSSProperties {
   return {
-    fontSize: 10,
+    fontSize: '0.8125rem',
     color: 'var(--smirk-fg-muted)',
     marginTop: 6,
     lineHeight: 1.5,
@@ -2091,7 +2053,7 @@ function addrInputStyle(): preact.JSX.CSSProperties {
     border: '1px solid var(--smirk-border)',
     borderRadius: 'var(--smirk-radius, 8px)',
     color: 'inherit',
-    fontSize: 12,
+    fontSize: '0.875rem',
     fontFamily: 'var(--smirk-font-family-mono)',
     boxSizing: 'border-box',
   };
