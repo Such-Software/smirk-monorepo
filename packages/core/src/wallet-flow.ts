@@ -637,11 +637,15 @@ export async function fetchAllBalances(
         )
       : p;
 
-  const readUtxoBalance = async (asset: 'btc' | 'ltc') => {
-    const refs = options.resolveUtxoAddressRefs
-      ? await options.resolveUtxoAddressRefs(asset)
-      : btcLtcFreshAddrsEnabled() ? options.utxoAddressRefs?.[asset] : undefined;
-    return fetchUtxoBalance(providers, asset, wallet.addresses[asset], refs, options.onUtxoActivity);
+  const readUtxoBalance = async (asset: 'btc' | 'ltc'): Promise<AssetBalance> => {
+    try {
+      const refs = options.resolveUtxoAddressRefs
+        ? await options.resolveUtxoAddressRefs(asset)
+        : btcLtcFreshAddrsEnabled() ? options.utxoAddressRefs?.[asset] : undefined;
+      return await fetchUtxoBalance(providers, asset, wallet.addresses[asset], refs, options.onUtxoActivity);
+    } catch (error) {
+      return { confirmed: 0n, pending: 0n, error: error instanceof Error ? error.message : 'Address or balance scan failed.' };
+    }
   };
   const [btc, ltc, xmr, wow, grin] = await Promise.all([
     tap(

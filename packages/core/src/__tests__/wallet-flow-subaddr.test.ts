@@ -406,3 +406,21 @@ test('flag on: a failing discovery read never breaks the balance', async () => {
   assert.equal(b.btc.confirmed, 8n);
   assert.equal(b.btc.error, undefined);
 });
+
+
+test('a failed BTC scan leaves the LTC balance available without a progress callback', async () => {
+  const { providers, utxo } = makeProviders({ utxoBalance: { confirmed: 13, unconfirmed: 0 } });
+  const wallet = makeWallet();
+  const balances = await fetchAllBalances(wallet, bootstrap, {
+    providers,
+    visibleAssetIds: ['btc', 'ltc'],
+    async resolveUtxoAddressRefs(asset) {
+      if (asset === 'btc') throw new Error('BTC address activity is unavailable');
+      return [{ address: wallet.addresses.ltc, masterPath: "m/84'/2'/0'/0/0" }];
+    },
+  });
+  assert.equal(balances.btc.error, 'BTC address activity is unavailable');
+  assert.equal(balances.ltc.confirmed, 13n);
+  assert.deepEqual(utxo.getBalance, []);
+  assert.deepEqual(utxo.getBalanceMulti, [[wallet.addresses.ltc]]);
+});
