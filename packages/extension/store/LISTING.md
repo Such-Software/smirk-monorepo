@@ -52,7 +52,7 @@ longer the whole of it.
     Full Monero and Wownero light-wallet support, with history built only from your own outputs. Grin also uses our new open-source light-wallet system backend to offer seamless usage without having to wait on long wallet syncs.
 
     SWAP BETWEEN CHAINS
-    Swap between supported coins inside the wallet through Trocador or THORChain. Before you confirm you see the estimate, the provider's fees in the coin they are charged in, any Smirk swap fee as its own line (at most 1%), and any price limit the swap carries. Swap providers are third parties: none is contacted until you choose it.
+    Swap between supported coins inside the wallet through Trocador or THORChain, or trade supported pairs peer to peer with BasicSwap. Before you confirm you see the estimate, the provider's fees in the coin they are charged in, any Smirk swap fee as its own line (at most 1%), and any price limit the swap carries. Swap providers are third parties: none is contacted until you choose it.
 
     A NOSTR IDENTITY FROM THE SAME SEED
     Your Nostr key comes from your wallet seed, so your identity is restored with your backup. Use it on Nostr sites through the built-in NIP-07 signer, claim a readable name@domain handle, keep separate burner identities, or import an nsec you already have.
@@ -139,6 +139,7 @@ compare the answer against the code.
 | `alarms` | Wakes the service worker on a schedule to refresh balances and to enforce the auto-lock timeout. MV3 service workers are killed when idle, so a timer alone cannot do this. |
 | `notifications` | Notifies the user when a payment arrives or a site is waiting on an approval. |
 | `offscreen` | Keeps long-running wallet registration and proof-of-work jobs alive when Chrome suspends a popup or service worker. Sensitive signing remains in an authorized wallet context. |
+| `nativeMessaging` (optional, Chrome on macOS) | When the user asks to check Smirk Desktop, contacts the installed local host to read desktop availability or request the supported chains from its configured backend over Tor. Requests contain only a version and action. This permission gives the connector no signing authority. |
 | `clipboardRead` | Pastes an address, a Grin slatepack or a tip link, all of which are far too long to retype. |
 | `clipboardWrite` | Copies the user's receive address or slatepack to the clipboard. |
 | `<all_urls>` | See below. |
@@ -198,14 +199,19 @@ Tick these data types:
   address, and linking Telegram/Discord stores that link. The handle and the
   Nostr identity are public by design; the user chooses whether to have them.
 - **Personal communications** (Nostr features). Nostr direct messages are
-  end-to-end encrypted on the device and relayed as ciphertext; Feed posts are
-  public by design. The wallet transmits both, so declare it.
+  end-to-end encrypted on the device and relayed as ciphertext; public room messages and feed posts include the author’s public key and content.
+  Selected relays and other readers can read, retain and redistribute them. The wallet transmits both, so declare it.
 
 Swaps and tip recovery send the same kinds of data to parties other than the
 Smirk backend, each only after the user chooses it. They fall under the
 **Financial and payment information** box above; name them in the review notes
 so a reviewer watching the network sees nothing undeclared:
 
+- **BasicSwap**. Offers and bids use the selected relay. When the user approves
+  deposit monitoring, the selected backend receives the swap-specific joint private
+  view key and can recognize incoming deposits for that trade. A separate funding
+  fee check sends the wallet’s XMR or WOW address and private view key to that backend,
+  which can recognize other incoming payments to that wallet. Neither key authorizes spending.
 - **Trocador** (`packages/swap/src/trocador.ts`), client-direct to
   `api.trocador.app`: pair and amount for a quote, receive and refund addresses
   on confirm.
