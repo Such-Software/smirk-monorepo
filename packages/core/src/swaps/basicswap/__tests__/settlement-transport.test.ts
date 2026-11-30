@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
+import { BASICSWAP_DEFAULT_RELAYS } from '../relay-presets';
 import { nativePairFromAssets } from '../chain-pair';
 import { SmirkApi } from '../../../api/index';
 import type { ApiResponse, BoundedReadOptions } from '../../../api/client';
@@ -183,6 +184,27 @@ test('relay framing preserves the exact signed JSON bytes and waits for actual c
     socket.closed(); await turn(); assert.equal(terminal, true);
   } finally { globalThis.WebSocket = saved; }
 });
+test('settlement dispatch accepts all five stock relays and rejects a sixth before opening sockets', async () => {
+  const saved = globalThis.WebSocket;
+  globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+  Socket.instances = [];
+  try {
+    const f = fixture(), event = eventWire();
+    const overLimit = [...BASICSWAP_DEFAULT_RELAYS, 'wss://overflow.invalid/'];
+    assert.equal((await dispatchSettlementWire(f.scope, 'msg5', event.wire, event.id, overLimit)).outcome, 'unknown');
+    assert.equal(Socket.instances.length, 0);
+    const pending = dispatchSettlementWire(f.scope, 'msg5', event.wire, event.id, BASICSWAP_DEFAULT_RELAYS);
+    assert.deepEqual(Socket.instances.map(socket => socket.url), BASICSWAP_DEFAULT_RELAYS);
+    for (const socket of Socket.instances) {
+      socket.open();
+      socket.receive(['OK', event.id, true]);
+      socket.closed();
+    }
+    assert.equal((await pending).outcome, 'submitted');
+    await Promise.all(f.terminals);
+  } finally { globalThis.WebSocket = saved; }
+});
+
 test('relay scope loss and invalid route selection never trigger resign fallback or untracked reopen', async () => {
   const saved = globalThis.WebSocket; globalThis.WebSocket = Socket as unknown as typeof WebSocket; Socket.instances = [];
   try {

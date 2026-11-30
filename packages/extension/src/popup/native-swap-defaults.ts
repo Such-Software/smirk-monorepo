@@ -1,4 +1,5 @@
 /** Editable draft suggestions only. Exact fees and spend authority require later review. */
+import { BASICSWAP_DEFAULT_RELAYS } from '@smirk/core';
 import { nativeMakerRelaySelection } from './native-maker-relay';
 
 export const NATIVE_SWAP_DEFAULTS = Object.freeze({
@@ -8,12 +9,9 @@ export const NATIVE_SWAP_DEFAULTS = Object.freeze({
  maxWowFee: '0.02',
 });
 
-/**
- * The first three of stock BasicSwap 0.19.2's DEFAULT_NOSTR_RELAYS (basicswap/network/nostr/nostr.py), which a stock peer
- * publishes its offers to. The wallet accepts at most three relays. The list stays editable under Advanced, and a backend
- * that advertises relays still replaces it until the user edits it.
- */
-export const NATIVE_DEFAULT_RELAYS: readonly string[] = Object.freeze(nativeMakerRelaySelection(['wss://relay.primal.net', 'wss://nos.lol', 'wss://relay.damus.io']));
+// Stock BasicSwap 0.19.2 DEFAULT_NOSTR_RELAYS. A backend suggestion may override
+// these editable defaults until the user chooses their own relays.
+export const NATIVE_DEFAULT_RELAYS = BASICSWAP_DEFAULT_RELAYS;
 
 /** A messaging inbox is not evidence that a relay carries BasicSwap events. */
 export function nativeSwapBackendRelays(value: unknown): readonly string[] {

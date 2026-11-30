@@ -1,3 +1,4 @@
+import { BASICSWAP_MAX_RELAYS } from '@smirk/core';
 /** Bounded foreground relay I/O. The original wallet owner supplies authorization. */
 import { verifyEvent } from 'nostr-tools';
 import { sha256 } from '@noble/hashes/sha256';
@@ -48,7 +49,7 @@ function refuse(cause: ConstructorParameters<typeof NativeMakerRelayRefusal>[0])
   throw new NativeMakerRelayRefusal(cause);
 }
 export function nativeMakerRelaySelection(input: readonly string[]): readonly string[] {
-  if (!Array.isArray(input) || input.length < 1 || input.length > 3) return refuse('selection');
+  if (!Array.isArray(input) || input.length < 1 || input.length > BASICSWAP_MAX_RELAYS) return refuse('selection');
   const urls = Array.from(input, value => {
     if (typeof value !== 'string' || value.length > 2048 || value.includes('?') || value.includes('#')) return refuse('selection');
     let url: URL; try { url = new URL(value); } catch { return refuse('selection'); }

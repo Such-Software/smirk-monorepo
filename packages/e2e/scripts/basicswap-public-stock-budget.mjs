@@ -275,7 +275,7 @@ export function validatePublicStockPlan(selected,plan,controller,facts,now,home,
  need(facts.schema===1&&facts.kind==='native-ordinary-stock-case'&&facts.role===cell.role&&facts.direction===c.direction&&facts.financialAuthority===false&&facts.stockReceiptVerified===false,'public-stock-native-role');
  need(facts.clientSourceCommit40===selected.clientSourceCommit40&&same(facts.source,selected.source),'public-stock-native-source');
  digest(facts.backendIdentity32);need(typeof facts.walletFingerprint==='string'&&/^[0-9a-f]{64}$/.test(facts.walletFingerprint),'public-stock-native-wallet');
- need(Array.isArray(facts.relayUrls)&&facts.relayUrls.length>0&&facts.relayUrls.length<=3&&new Set(facts.relayUrls).size===facts.relayUrls.length,'public-stock-relays');
+ need(Array.isArray(facts.relayUrls)&&facts.relayUrls.length>0&&facts.relayUrls.length<=5&&new Set(facts.relayUrls).size===facts.relayUrls.length,'public-stock-relays');
  for(const value of facts.relayUrls){need(typeof value==='string'&&value.length<=2048&&!value.includes('?')&&!value.includes('#'),'public-stock-relays');let url;try{url=new URL(value);}catch{need(false,'public-stock-relays');}
   need(url.href===value&&!url.username&&!url.password&&!url.search&&!url.hash&&(url.protocol==='wss:'||url.protocol==='ws:'&&['127.0.0.1','[::1]'].includes(url.hostname)),'public-stock-relays');}
  exact(facts.economicAmounts,['ltcAtoms','wowAtoms']);need(facts.economicAmounts.ltcAtoms===c.ltc_atoms&&facts.economicAmounts.wowAtoms===c.wow_atoms,'public-stock-native-amounts');
@@ -907,7 +907,7 @@ export function verifyPublicStockInventoryResult(value,review,digest32,relays,st
  exact(value.summary,['network','network_evidence',...counters]);need(value.summary.network==='mainnet'&&value.summary.network_evidence==='engine_assertion_only'&&counters.every(k=>uint(value.summary[k])),'public-stock-inventory-summary');
  exact(value.networks,['enabled','active','key_pending_restart','restart_required','relays_receiving','relays']);
  for(const key of ['enabled','active','key_pending_restart','restart_required'])need(typeof value.networks[key]==='boolean','public-stock-inventory-network-state');
- need(Array.isArray(relays)&&relays.length>0&&relays.length<=3&&Array.isArray(value.networks.relays)&&value.networks.relays.length===relays.length&&uint(value.networks.relays_receiving),'public-stock-inventory-network-scope');
+ need(Array.isArray(relays)&&relays.length>0&&relays.length<=5&&Array.isArray(value.networks.relays)&&value.networks.relays.length===relays.length&&uint(value.networks.relays_receiving),'public-stock-inventory-network-scope');
  value.networks.relays.forEach((row,index)=>{exact(row,['url','connected','receiving']);need(row.url===relays[index]&&typeof row.connected==='boolean'&&typeof row.receiving==='boolean'&&(!row.receiving||row.connected),'public-stock-inventory-relay');});
  need(value.networks.relays_receiving===value.networks.relays.filter(r=>r.receiving).length,'public-stock-inventory-receiving-count');
  const pair=publicStockPair(review.pairId);need(!selected||(selected.pairId??'ltc-wow')===pair.pairId,'public-stock-inventory-pair');exact(value.wallets,pair.assets);

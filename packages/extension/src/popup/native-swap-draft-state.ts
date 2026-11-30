@@ -1,3 +1,4 @@
+import { BASICSWAP_MAX_RELAYS } from '@smirk/core';
 /** Public preferences and local lifetime comparisons. These records confer no authority. */
 import { emptyNativeSwapDraft, nativeDraftPair, type NativeSwapDraft, type NativeSwapIntent } from './native-swap-intent';
 
@@ -47,7 +48,7 @@ function copyPartialDraft(draft: NativeSwapDraft): NativeSwapDraft {
  if (fields.pay && (!('value' in fields.pay) || (fields.pay.value !== 'utxo' && fields.pay.value !== 'privacy'))) throw Error('Public draft direction is invalid.');
  for (const key of textFields) if (!fields[key] || !('value' in fields[key]!) || typeof fields[key]!.value !== 'string' || fields[key]!.value.length > 32) throw Error('Public draft text is too large.');
  const relays = fields.relays.value as unknown;
- if (!Array.isArray(relays) || relays.length > 3) throw Error('Public relay choices are too large.');
+ if (!Array.isArray(relays) || relays.length > BASICSWAP_MAX_RELAYS) throw Error('Public relay choices are too large.');
  const copied: string[] = [];
  for (let i = 0; i < relays.length; i++) {
   const field = Object.getOwnPropertyDescriptor(relays, String(i));

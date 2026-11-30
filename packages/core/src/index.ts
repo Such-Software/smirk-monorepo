@@ -111,6 +111,7 @@ export { currentFirstDesktopLeaderAdmission, type FirstDesktopLeaderAdmission } 
 export type { FirstOriginalLeaderAdmission } from './internal/first-original-leader-admission';
 
 export {nativeSwapDeadlineObservation,swapReminderState,changedSwapAnchor,SWAP_REMINDER_MAX_AGE_MS,nativeRefundTiming,nextAutoRecoveryAction} from "./swaps/basicswap/deadline-observation";
+export { BASICSWAP_DEFAULT_RELAYS, BASICSWAP_MAX_RELAYS } from './swaps/basicswap/relay-presets';
 export { nativePairCompletionBudgetSeconds, nativePairMinimumFundingCsvSeconds, nativeChainPair, nativePairFromAssets, nativePairFromDirection, nativePairAlgorithm, nativePairFromAlgorithm, LEGACY_NATIVE_CHAIN_PAIR, NativeChainPairRefusal } from './swaps/basicswap/chain-pair';
 export { BASICSWAP_MIN_AMOUNT_ATOMS, BASICSWAP_DECIMALS, NATIVE_MAX_UTXO_ATOMS, NATIVE_MAX_PRIVACY_ATOMS, basicSwapMinAmountAtoms, basicSwapSmallestAmountAtoms, swapAmountText, swapAmountLabel, swapMinimumHint, swapPeerMinimumHint, nativeOfferAmountIssues, nativeOfferAmountsAccepted } from './swaps/basicswap/offer-amount-limits';
 export type { BasicSwapFloorAsset, SwapAmountSide, SwapAmountIssue } from './swaps/basicswap/offer-amount-limits';

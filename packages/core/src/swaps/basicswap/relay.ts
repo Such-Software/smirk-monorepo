@@ -1,3 +1,4 @@
+import { BASICSWAP_MAX_RELAYS } from './relay-presets';
 import type { Delivery } from './session';
 
 const MAX_EVENT = 72 * 1024;
@@ -38,7 +39,7 @@ export class BasicSwapRelays {
     private readonly socketFactory: (url: string) => RelaySocket = (url) => new WebSocket(url),
     private readonly clock: () => number = Date.now) {
     if (options.enabled !== true || options.network !== 'regtest') throw new Error('BasicSwap relays require explicit regtest admission.');
-    if (!options.urls.length || options.urls.length > 3) throw new Error('Configure between one and three BasicSwap relays.');
+    if (!options.urls.length || options.urls.length > BASICSWAP_MAX_RELAYS) throw new Error(`Configure between one and ${BASICSWAP_MAX_RELAYS} BasicSwap relays.`);
     this.endpoints = options.urls.map((value) => {
       const url = new URL(value);
       const loopback = options.allowLoopback === true && url.protocol === 'ws:' && ['127.0.0.1', '[::1]'].includes(url.hostname);

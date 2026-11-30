@@ -1,5 +1,5 @@
 /** Bounded public navigation data only. This is never custody or protocol authority. */
-import { swapPeerMinimumHint, nativeOfferAmountIssues, nativePairCompletionBudgetSeconds, nativePairFromAssets, type NativeChainPair, type NativePairId, type PlatformStorage, type SwapAmountIssue } from '@smirk/core';
+import { BASICSWAP_MAX_RELAYS, swapPeerMinimumHint, nativeOfferAmountIssues, nativePairCompletionBudgetSeconds, nativePairFromAssets, type NativeChainPair, type NativePairId, type PlatformStorage, type SwapAmountIssue } from '@smirk/core';
 import type { OwnedJournalProposal } from './protocol-owner';
 import { parseAmount } from './format';
 import { nativeMakerRelaySelection } from './native-maker-relay';
@@ -48,7 +48,7 @@ export function nativeSwapDraft(value: unknown): NativeSwapDraft {
   if (typeof row[key] !== 'string' || row[key].length > 32 || !/^[0-9.]*$/.test(row[key] as string)) throw Error('Invalid public swap draft field.');
   copy[key] = row[key];
  }
- if (!Array.isArray(row.relays) || row.relays.length > 3) throw Error('Invalid public relay selection.');
+ if (!Array.isArray(row.relays) || row.relays.length > BASICSWAP_MAX_RELAYS) throw Error('Invalid public relay selection.');
  copy.relays = row.relays.length ? Object.freeze([...nativeMakerRelaySelection(row.relays)]) : Object.freeze([]);
  return Object.freeze(copy) as unknown as NativeSwapDraft;
 }

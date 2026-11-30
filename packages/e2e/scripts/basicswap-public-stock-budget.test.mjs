@@ -109,8 +109,8 @@ test('the actual six-field native artifact source cannot be omitted or weakened 
 });
 
 test('native relay facts use the actual normalized bounded public selection',()=>{
- const f=fixture();f.accept();for(const urls of [['wss://public.invalid/'],['ws://127.0.0.1:1234/','ws://[::1]:1234/']]){f.facts.relayUrls=urls;f.validate();}
- for(const urls of [[],['wss://public.invalid'],['ws://public.invalid/'],['wss://user:pass@public.invalid/'],['wss://public.invalid/?'],['wss://public.invalid/#'],['wss://public.invalid/','wss://public.invalid/'],Array.from({length:4},(_,i)=>`wss://r${i}.invalid/`),[{}]]){f.facts.relayUrls=urls;assert.throws(f.validate);}
+ const f=fixture();f.accept();for(const urls of [['wss://public.invalid/'],['ws://127.0.0.1:1234/','ws://[::1]:1234/'],Array.from({length:5},(_,i)=>`wss://r${i}.invalid/`)]){f.facts.relayUrls=urls;f.validate();}
+ for(const urls of [[],['wss://public.invalid'],['ws://public.invalid/'],['wss://user:pass@public.invalid/'],['wss://public.invalid/?'],['wss://public.invalid/#'],['wss://public.invalid/','wss://public.invalid/'],Array.from({length:6},(_,i)=>`wss://r${i}.invalid/`),[{}]]){f.facts.relayUrls=urls;assert.throws(f.validate);}
 });
 
 

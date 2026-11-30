@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { BASICSWAP_DEFAULT_RELAYS } from '@smirk/core';
 import { finalizeEvent, generateSecretKey } from 'nostr-tools';
 import { NativeMakerRelay, NativeMakerRelayRefusal, nativeMakerRelaySelection } from '../native-maker-relay';
 const encoder = new TextEncoder();
@@ -30,6 +31,19 @@ test('construction is inert; endpoint admission rejects credentials, aliases and
   for(const urls of [['ws://relay.example'],['wss://user:pass@relay.example'],['wss://relay.example?x=1'],['wss://relay.example?'],['wss://relay.example#'],Array(1),['wss://relay.example','wss://relay.example/'],['ws://localhost:1234']])assert.throws(()=>nativeMakerRelaySelection(urls),NativeMakerRelayRefusal);
   assert.deepEqual(nativeMakerRelaySelection(['ws://127.0.0.1:1234']),['ws://127.0.0.1:1234/']);await relay.close();
 });
+test('an explicit offer publication reaches all five stock relay endpoints', async t => {
+  fake(t);
+  const owner = scope();
+  const relay = new NativeMakerRelay(owner.value, BASICSWAP_DEFAULT_RELAYS);
+  assert.equal(Socket.all.length, 0);
+  const result = await relay.publish(wire(event()));
+  assert.equal(result.relayAcknowledgements, 5);
+  assert.deepEqual(Socket.all.map(socket => socket.url), BASICSWAP_DEFAULT_RELAYS);
+  assert.throws(() => nativeMakerRelaySelection([...BASICSWAP_DEFAULT_RELAYS, 'wss://overflow.example/']), NativeMakerRelayRefusal);
+  await relay.close();
+  await Promise.all(owner.terminals);
+});
+
 test('lost relay ACK requires explicit retry of the exact signed bytes',async t=>{
   fake(t);const s=scope(),relay=new NativeMakerRelay(s.value,['wss://relay.example']),input=wire(event());Socket.drop=true;
   assert.equal((await relay.publish(input)).outcome,'unknown');assert.equal(Socket.all.length,1);await tick();Socket.drop=false;

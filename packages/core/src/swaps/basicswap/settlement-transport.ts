@@ -1,3 +1,4 @@
+import { BASICSWAP_MAX_RELAYS } from './relay-presets';
 import {nativePairFromAssets,LEGACY_NATIVE_CHAIN_PAIR,type NativeChainPair} from './chain-pair';
 import { wowEvidenceResponseDiagnostic, type WowEvidenceDiagnostic } from './settlement-wow-diagnostic';
 /** Fixed I/O only. The private host owns custody, consent, native phases and proof checks. */
@@ -359,7 +360,7 @@ export async function dispatchSettlementWire(scope: SettlementTransportScope, ki
     } else if (kind === 'wow-sweep') {
       if ((await broadcastSettlementWow(scope, wire)).data) result.outcome = 'submitted';
     } else if (kind === 'msg4' || kind === 'msg5') {
-      if (!(wire instanceof Uint8Array) || wire.length === 0 || wire.length > MAX_EVENT || relayUrls.length < 1 || relayUrls.length > 3 ||
+      if (!(wire instanceof Uint8Array) || wire.length === 0 || wire.length > MAX_EVENT || relayUrls.length < 1 || relayUrls.length > BASICSWAP_MAX_RELAYS ||
           !relayUrls.every(relayUrl) || new Set(relayUrls.map(v => new URL(v).href)).size !== relayUrls.length) return result;
       const eventJson = new TextDecoder('utf-8', { fatal: true }).decode(wire);
       const event: unknown = JSON.parse(eventJson);

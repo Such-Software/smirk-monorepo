@@ -2042,7 +2042,7 @@ export function claimSettlementAction(host:NativeSettlementHost,capability:Settl
 }
 export function observeSettlementAction(grant:SettlementActionGrant) {return observeFixedSettlementAction(grant);}
 function settlementRelaySelection(input:readonly string[]):readonly string[] {
-  if(!Array.isArray(input)||input.length<1||input.length>3||new Set(input).size!==input.length)return fail('arguments');
+  if(!Array.isArray(input)||input.length<1||input.length>5||new Set(input).size!==input.length)return fail('arguments');
   const result=input.map(raw=>{
     if(typeof raw!=='string'||raw.length>2048)return fail('arguments');
     let url:URL;try{url=new URL(raw);}catch{return fail('arguments');}

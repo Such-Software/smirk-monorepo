@@ -1,4 +1,4 @@
-import {LEGACY_NATIVE_CHAIN_PAIR,nativePairCompletionBudgetSeconds,type NativeChainPair} from '@smirk/core';
+import {BASICSWAP_MAX_RELAYS,LEGACY_NATIVE_CHAIN_PAIR,nativePairCompletionBudgetSeconds,type NativeChainPair} from '@smirk/core';
 /** Taker presentation contains public progress only. All actions return to the wallet manager. */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button, NativeSwapProgress, formatDeadline } from '@smirk/ui';
@@ -118,8 +118,8 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
    {reason==='needs-persistent-window'&&<p>Find offers opens the swap window, or brings it forward if it is already open.</p>}
    <details class="native-swap-card" data-testid="native-taker-fee-settings" open={showFeeSettings} onToggle={event=>setShowFeeSettings(event.currentTarget.open)}><summary>Search settings</summary><div class="native-swap-stack">
    <label>Offer relays (one per line)
-    <textarea data-testid="native-taker-relays" maxLength={6144} value={props.relays.join('\n')} disabled={busy}
-     onInput={event=>{const lines=event.currentTarget.value.split('\n');if(!busy&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onRelays(Object.freeze(lines));}}
+    <textarea data-testid="native-taker-relays" maxLength={BASICSWAP_MAX_RELAYS * 2048 + BASICSWAP_MAX_RELAYS - 1} value={props.relays.join('\n')} disabled={busy}
+     onInput={event=>{const lines=event.currentTarget.value.split('\n');if(!busy&&lines.length<=BASICSWAP_MAX_RELAYS&&lines.every(line=>line.length<=2048))props.onRelays(Object.freeze(lines));}}
      rows={2} style={{boxSizing:'border-box',width:'100%',display:'block',minWidth:0,padding:10,marginTop:4,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',borderRadius:8,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',font:'inherit'}}/>
    </label>
    {needsFee&&<p>Enter a maximum {q} fee to review an offer.</p>}

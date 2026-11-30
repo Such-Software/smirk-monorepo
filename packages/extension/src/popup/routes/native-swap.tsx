@@ -1,5 +1,5 @@
 import { Fragment } from 'preact';
-import { nativePairCompletionBudgetSeconds, nextAutoRecoveryAction, swapMinimumHint } from '@smirk/core';
+import { BASICSWAP_MAX_RELAYS, nativePairCompletionBudgetSeconds, nextAutoRecoveryAction, swapMinimumHint } from '@smirk/core';
 import {activePrivateBrowserCandidate} from '../../../../core/dist/internal/native-private-browser-candidate.js';
 import { nativeSwapLayoutCss } from '../native-swap-layout';
 import { withAutomaticSettlement } from '../automatic-settlement';
@@ -430,7 +430,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
      {view?.offerScan==='scanning'&&<p role="status">Searching for offers…</p>}
      {view?.offerScan==='elapsed'&&!view.reverseOffers.length&&<p role="status">No matching offers found.</p>}
      <details class="native-swap-card"><summary>Search settings</summary><div class="native-swap-stack">
-     <label>Offer relays (one per line)<textarea style={relayStyle} rows={2} data-testid="reverse-browse-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label>
+     <label>Offer relays (one per line)<textarea style={relayStyle} rows={2} data-testid="reverse-browse-relays" value={props.draft.relays.join('\n')} maxLength={BASICSWAP_MAX_RELAYS * 2048 + BASICSWAP_MAX_RELAYS - 1} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=BASICSWAP_MAX_RELAYS&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label>
       {!props.draft.relays.length&&<p role="status">No compatible swap relay is selected. Enter one here before scanning.</p>}
      </div></details>
      {!props.reverseRequesterAvailable&&<p role="status">This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.</p>}
@@ -519,7 +519,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     {field('receiveWow',`${privacySymbol} to give`,'privacy')}{field('sendLtc',`${utxoSymbol} to receive`,'utxo')}{peerMinimumHint}<p data-testid="native-draft-rate">Indicative rate: {rateText}{priceText}</p>
     <details class="native-swap-card"><summary>Fees, relays and offer duration</summary><div class="native-swap-stack">
     {field('feeWow',`${privacySymbol} fee, ${privacySymbol} per 1000 bytes`)}{field('feeLtc',`${utxoSymbol} fee rate, sat/vB (up to 3 decimal places)`)}{field('offerSeconds','Public offer lifetime, seconds (at least 600)')}
-    <label>Offer relays (one per line)<textarea style={relayStyle} rows={2} data-testid="reverse-maker-relays" value={props.draft.relays.join('\n')} maxLength={6144} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=3&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label></div></details>
+    <label>Offer relays (one per line)<textarea style={relayStyle} rows={2} data-testid="reverse-maker-relays" value={props.draft.relays.join('\n')} maxLength={BASICSWAP_MAX_RELAYS * 2048 + BASICSWAP_MAX_RELAYS - 1} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=BASICSWAP_MAX_RELAYS&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label></div></details>
     {!props.reverseMakerAvailable&&<p role="status">This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.</p>}
     {props.reverseMakerAvailable&&!reverseWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than {Math.ceil(nativePairCompletionBudgetSeconds(pair)/60)} minutes remaining.</p>}
     {props.reverseMakerAvailable&&props.availability.state==='needs-full-unlock'&&<Button variant="secondary" onClick={startUnlock}>Unlock fully</Button>}
@@ -570,9 +570,9 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     {field('sendLtc', `You give · ${utxoSymbol}`,'utxo')}{field('receiveWow', `You receive · ${privacySymbol}`,'privacy')}{peerMinimumHint}<p data-testid="native-draft-rate">Indicative rate: {rateText}{priceText}</p>
     <details class="native-swap-card"><summary>Fees, relays and offer duration</summary><div class="native-swap-stack">
     {field('feeLtc', `${utxoSymbol} fee rate, sat/vB (up to 3 decimal places)`)}{field('feeWow', `${privacySymbol} fee, ${privacySymbol} per 1000 bytes`)}{field('offerSeconds', 'Public offer lifetime, seconds (at least 600)')}
-    <label>Selected relays, one URL per line (WSS, or WS for loopback; 1 to 3)
-     <textarea data-testid="native-draft-relays" maxLength={6144} value={props.draft.relays.join('\n')} disabled={view?.busy}
-      onInput={event => { const lines = event.currentTarget.value.split('\n'); if (alive.current && latest.current === props && lines.length <= 3 && lines.every(line => line.length <= 2048)) props.onDraftPatch(props.draftScope, { field: 'relays', value: Object.freeze(lines) }); }}
+    <label>Selected relays, one URL per line (WSS, or WS for loopback; 1 to {BASICSWAP_MAX_RELAYS})
+     <textarea data-testid="native-draft-relays" maxLength={BASICSWAP_MAX_RELAYS * 2048 + BASICSWAP_MAX_RELAYS - 1} value={props.draft.relays.join('\n')} disabled={view?.busy}
+      onInput={event => { const lines = event.currentTarget.value.split('\n'); if (alive.current && latest.current === props && lines.length <= BASICSWAP_MAX_RELAYS && lines.every(line => line.length <= 2048)) props.onDraftPatch(props.draftScope, { field: 'relays', value: Object.freeze(lines) }); }}
       rows={2} style={relayStyle} />
     </label>
     <p>The authoring deadline is at most {props.takerAuthoringAvailable?'four hours':'30 minutes'} and never exceeds the wallet unlock. Consent delays can cause expiry.</p></div></details>

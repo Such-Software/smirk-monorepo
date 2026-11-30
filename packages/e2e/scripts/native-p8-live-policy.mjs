@@ -104,7 +104,7 @@ export function validatePolicy(value){
  need(value.nativeTuple.algorithmId===`BasicSwap/${scope.utxoTicker}-${scope.privacyTicker}/reverse-settlement/v1`&&Object.entries(value.nativeTuple).every(([key,digest])=>key==='algorithmId'||hex(digest)),'p8-policy-native-source');
  need(typeof value.backend==='string'&&value.backend.length<=2048,'p8-policy-backend');
  const backend=new URL(value.backend);need(backend.protocol==='https:'&&!backend.username&&!backend.password&&!backend.search&&!backend.hash&&backend.href===value.backend,'p8-policy-backend');
- need(Array.isArray(value.relayUrls)&&value.relayUrls.length>0&&value.relayUrls.length<=3&&new Set(value.relayUrls).size===value.relayUrls.length,'p8-policy-relays');
+ need(Array.isArray(value.relayUrls)&&value.relayUrls.length>0&&value.relayUrls.length<=5&&new Set(value.relayUrls).size===value.relayUrls.length,'p8-policy-relays');
  for(const item of value.relayUrls){need(typeof item==='string'&&item.length<=2048,'p8-policy-relay');const url=new URL(item);need(url.href===item&&!url.username&&!url.password&&!url.search&&!url.hash&&(url.protocol==='wss:'||url.protocol==='ws:'&&['127.0.0.1','[::1]'].includes(url.hostname)),'p8-policy-relay');}
  need(typeof value.campaignDirectory==='string'&&isAbsolute(value.campaignDirectory)&&value.campaignDirectory.length<=4096&&resolve(value.campaignDirectory)===value.campaignDirectory,'p8-policy-campaign-path');
  exact(value.campaign,['campaignId','reviewDigest','network','caps'],'p8-policy-campaign');exact(value.campaign.caps,[scope.utxoTicker,scope.privacyTicker],'p8-policy-campaign-caps');
