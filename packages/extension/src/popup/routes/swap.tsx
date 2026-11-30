@@ -211,7 +211,7 @@ function ProviderSwapRouter({ activeSwapLink, wallet, session, restoreContext = 
           const txid = base.depositTxid ?? journal?.txid;
           if (!txid) {
             if (base.depositBeforeMs !== undefined && Date.now() > base.depositBeforeMs) {
-              return { ...base, state: { state: 'failed', reason: 'The quote expired before a deposit was sent. Nothing was spent.' } };
+              return { ...base, state: { state: 'failed', reason: 'The deposit window closed. This wallet has no recorded deposit.' } };
             }
             return base;
           }

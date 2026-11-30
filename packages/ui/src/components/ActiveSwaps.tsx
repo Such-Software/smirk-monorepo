@@ -29,6 +29,8 @@ interface Row {
   pay: string;
   receive: string;
   status: string;
+  actionLabel?: string;
+  detail?: string;
   deadline?: number;
   /** Fingerprint of the immutable order terms. Omitted for unattributed legacy views. */
   evidence?: string;
@@ -138,13 +140,12 @@ export function ActiveSwaps({
           style={{ padding: 10, border: '1px solid var(--smirk-border)', borderRadius: 8 }}
         >
           <strong>{row.provider}</strong>
-          <div>
-            Pay {row.pay} · Receive {row.receive}
-          </div>
+          {row.displayTerms !== false && <div>Pay {row.pay} · Receive {row.receive}</div>}
           <div>{row.status}</div>
           {row.deadline && <div>Deposit deadline: {new Date(row.deadline).toLocaleString()}</div>}
-          <button data-testid={row.testId} onClick={() => act(row.resume)}>
-            Resume
+          {row.detail && <details><summary style={{ cursor: 'pointer', paddingBlock: 8 }}>About this record</summary>{row.detail}</details>}
+          <button style={{ font: 'inherit', minHeight: 40 }} data-testid={row.testId} onClick={() => act(row.resume)}>
+            {row.actionLabel ?? 'View status'}
           </button>
           {visibilityButton(row)}
         </div>

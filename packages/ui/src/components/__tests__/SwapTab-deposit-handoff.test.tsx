@@ -534,6 +534,16 @@ for (const scope of [undefined, 'selected wallet/backend']) {
   });
 }
 
+test('a reopened swap with a deposit transaction shows status without asking for another deposit', async () => {
+  const current = await mountTrocadorStatus({ ...TROCADOR_DEPOSIT, ownerScope: 'wallet-a',
+    depositTxid: 'recorded-deposit', state: { state: 'pending', reason: 'awaiting_deposit' } });
+  assert.equal(byTestId(current.root, 'swap-status-state')?.textContent, 'Deposit recorded · waiting for provider');
+  assert.equal(byTestId(current.root, 'swap-deposit-open-send'), null);
+  click(byTestId(current.root, 'swap-wizard-cancel')!); await settle();
+  assert.equal(byTestId(current.root, 'swap-retained-0-0')?.textContent, 'View status');
+  assert.ok(!current.root.textContent.includes('Deposit deadline'));
+});
+
 test('unscoped pre-deposit expiry leaves Active swaps and can be hidden for just the selected wallet and backend', async () => {
   const trade: SwapInFlight = { ...TROCADOR_DEPOSIT, fromAmountAtomic: '0', toAmountEstimateAtomic: '0',
     state: { state: 'failed', reason: 'Quote expired before deposit' } };

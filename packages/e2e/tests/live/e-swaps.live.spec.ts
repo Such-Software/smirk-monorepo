@@ -976,10 +976,10 @@ if (gates.registered) {
       await checkHistoryEntry(w, 'xmr', 'wow', sent.txid);
       // The private status link is shown, never opened, and never recorded
       // as text: its address is a bearer secret the canary now watches for.
+      const tradeId = await statusTradeId(w);
       const link = w.page.getByTestId('swap-status-private-link');
       await expect(link).toBeVisible({ timeout: 60_000 });
       await expect(link).toHaveText(/Open on NonLogs/);
-      const tradeId = await statusTradeId(w);
       expect(tradeId.length).toBeGreaterThan(0);
       const href = (await link.getAttribute('href')) ?? '';
       expect(href.startsWith('https://'), 'the status link is an https link').toBe(true);

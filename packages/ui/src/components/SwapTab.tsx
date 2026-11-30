@@ -540,10 +540,10 @@ export function SwapTab(props: SwapTabProps) {
                   ...(scoped ? { evidence: orderEvidence(trade) } : {}),
                   pay: scoped ? swapAmount(trade.fromAmountAtomic, trade.fromAsset) : 'unknown',
                   receive: scoped ? swapAmount(trade.toAmountEstimateAtomic, trade.toAsset) : 'unknown',
-                  status: scoped
-                    ? 'Saved status: ' + statusLabel(trade.state, trade.toAsset)
-                    : expired ? 'Expired · wallet and backend unverified' : 'Older saved trade · wallet and backend unverified',
-                  ...(scoped && trade.depositBeforeMs ? { deadline: trade.depositBeforeMs } : {}),
+                  status: scoped ? statusLabel(trade) : expired ? 'Expired' : 'Older saved swap',
+                  ...(!scoped ? { detail: 'This record does not identify the wallet or server it came from.' } : {}),
+                  actionLabel: scoped && retainedSwapStep(view.step, trade) === 2 ? 'Review deposit' : 'View status',
+                  ...(scoped && retainedSwapStep(view.step, trade) === 2 && trade.depositBeforeMs ? { deadline: trade.depositBeforeMs } : {}),
                   testId: 'swap-retained-' + providerIndex + '-' + index,
                   resume: () =>
                     saved.start((current) => {
@@ -1814,10 +1814,6 @@ function StatusStep({
   const from = mustGetAsset(swap.fromAsset);
   const to = mustGetAsset(swap.toAsset);
   const terminal = swap.state.state !== 'pending';
-  // "Bad outcome": refund or failure. Stack Wallet's support data
-  // says ~95% of swap support tickets come from these states; surface
-  // the provider's channels prominently so the user's next step is
-  // obvious and we're not in the middle of it.
   const needsProviderHelp =
     swap.state.state === 'failed' || swap.state.state === 'refunded';
   const tradeUrl = provider.publicTradeUrl
@@ -1842,7 +1838,7 @@ function StatusStep({
         }}
       >
         <Row label="Status">
-          <span data-testid="swap-status-state">{statusLabel(swap.state, swap.toAsset)}</span>
+          <span data-testid="swap-status-state">{statusLabel(swap)}</span>
         </Row>
         {!terminal && unavailableOrder === swap.id && <span role="status" data-testid="swap-status-unavailable">
           Live update unavailable. Showing the saved status and checking again.
@@ -1859,39 +1855,38 @@ function StatusStep({
             return a !== null && (provider.id !== 'trocador' || swap.ownerScope || a > 0n) ? formatAmountWithTicker(a, to.id) : 'Amount unavailable';
           })()}
         </Row>
-        <Row label="Trade id" mono>
-          {tradeUrl ? (
-            <a
-              href={tradeUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              style={{ color: 'var(--smirk-accent)', textDecoration: 'none' }}
-            >
-              {swap.id} ↗
-            </a>
-          ) : (
-            swap.id
-          )}
-        </Row>
-        {swap.statusUrl && (
-          <Row label="Swap page">
-            <a
-              href={swap.statusUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              data-testid="swap-status-private-link"
-              style={{ color: 'var(--smirk-accent)', textDecoration: 'none' }}
-            >
-              Open on {provider.name} ↗
-            </a>
+        <details key={swap.id} data-testid="swap-trade-details">
+          <summary style={{ cursor: 'pointer', paddingBlock: 10, fontWeight: 600 }}>Trade details</summary>
+          <Row label="Trade id" mono>
+            {tradeUrl ? (
+              <a
+                href={tradeUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: 'var(--smirk-accent)', textDecoration: 'none' }}
+              >
+                {swap.id} ↗
+              </a>
+            ) : (
+              swap.id
+            )}
           </Row>
-        )}
+          {swap.statusUrl && (
+            <Row label="Swap page">
+              <a
+                href={swap.statusUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="swap-status-private-link"
+                style={{ color: 'var(--smirk-accent)', textDecoration: 'none' }}
+              >
+                Open on {provider.name} ↗
+              </a>
+            </Row>
+          )}
+          {swap.statusUrl && <p style={{ marginBlock: 8 }}>Keep this link private. Anyone with it can see the swap.</p>}
+        </details>
       </div>
-      {swap.statusUrl && (
-        <div style={{ fontSize: '0.8125rem', color: 'var(--smirk-fg-muted)', lineHeight: 1.5, marginTop: -6 }}>
-          That page is private to this swap: anyone with the link can see it, so do not share it.
-        </div>
-      )}
 
       {provider.support && provider.support.length > 0 && (
         <details style={{ borderTop: '1px solid var(--smirk-border)' }}>
@@ -1940,12 +1935,13 @@ function safeAtomicBigInt(raw: string | undefined | null, label: string): bigint
   }
 }
 
-function statusLabel(state: SwapInFlight['state'], toAssetId: string): string {
+function statusLabel(swap: SwapInFlight): string {
+  const { state, toAsset: toAssetId } = swap;
   switch (state.state) {
     case 'pending':
       switch (state.reason) {
         case 'awaiting_deposit':
-          return 'Waiting for your deposit';
+          return swap.depositTxid ? 'Deposit recorded · waiting for provider' : 'Waiting for your deposit';
         case 'awaiting_confirmations':
           return 'Deposit confirming on-chain';
         case 'in_progress':

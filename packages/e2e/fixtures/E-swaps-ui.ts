@@ -447,7 +447,7 @@ export type StatusKind = 'awaiting_deposit' | 'confirming' | 'exchanging' | 'com
 /** The status step's state line, classified. */
 export async function swapStatus(w: LiveWallet): Promise<{ kind: StatusKind; text: string }> {
   const text = ((await w.page.getByTestId('swap-status-state').textContent({ timeout: 10_000 })) ?? '').trim();
-  const kind: StatusKind = /^Waiting for your deposit/.test(text)
+  const kind: StatusKind = /^(Waiting for your deposit|Deposit recorded)/.test(text)
     ? 'awaiting_deposit'
     : /^Deposit confirming/.test(text)
       ? 'confirming'
@@ -478,7 +478,9 @@ export const STATUS_LABEL: Readonly<Record<StatusKind, string>> = {
 
 /** The trade id row on the status step. */
 export async function statusTradeId(w: LiveWallet): Promise<string> {
-  const text = await rootText(w.page);
+  const details = w.page.getByTestId('swap-trade-details');
+  if (await details.getAttribute('open') === null) await details.locator('summary').click();
+  const text = await details.innerText();
   return (text.match(/Trade id\s+(\S+)/)?.[1] ?? '').replace(/↗$/, '').trim();
 }
 
