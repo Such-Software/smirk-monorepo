@@ -1,12 +1,14 @@
 //! Fixed-price intake and fail-closed custody reservations. The wallet
 //! observer supplies a fresh unlocked balance before each reservation.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
 use eigenswap_core::{
+    bitcoin::lock::CheckedLock,
     keys::SwapId,
+    params::MAX_LOCK_INPUTS,
     wire::setup::{NetworkPair, SpotPriceError, SpotPriceRequest},
 };
 use eigenswap_regtest::store::{self, DataDirLock, StoreError};
@@ -14,7 +16,7 @@ use libp2p::PeerId;
 use serde::{Deserialize, Serialize};
 
 const MAX_RESERVATIONS: usize = 4096;
-const MAX_BOOK_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_BOOK_BYTES: u64 = 16 * 1024 * 1024;
 const SWEEP_RESERVE_PICONERO: u64 = 3_000_000_000;
 const PICONERO_PER_XMR: u128 = 1_000_000_000_000;
 
@@ -73,6 +75,8 @@ pub enum InventoryError {
     InvalidTransition,
     #[error("the maker's unlocked XMR cannot cover this order and existing reservations")]
     Unavailable,
+    #[error("a Bitcoin input or lock transaction is already reserved by another order")]
+    ConflictingFunding,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -91,9 +95,37 @@ pub struct Reservation {
     pub btc_sat: u64,
     pub xmr_piconero: u64,
     pub stage: ReservationStage,
+    funding: Option<FundingClaim>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct FundingClaim {
+    lock_txid: String,
+    inputs: BTreeSet<(String, u32)>,
+}
+
+impl FundingClaim {
+    fn valid(&self) -> bool {
+        is_lower_hex(&self.lock_txid, 64)
+            && (1..=MAX_LOCK_INPUTS).contains(&self.inputs.len())
+            && self.inputs.iter().all(|(txid, _)| is_lower_hex(txid, 64))
+    }
 }
 
 impl Reservation {
+    fn matches_setup(&self, proposed: &Self) -> bool {
+        self.stage == ReservationStage::Setup
+            && self.peer == proposed.peer
+            && self.message0_sha256 == proposed.message0_sha256
+            && self.btc_sat == proposed.btc_sat
+            && self.xmr_piconero == proposed.xmr_piconero
+    }
+
+    pub fn lock_txid(&self) -> Option<&str> {
+        self.funding.as_ref().map(|claim| claim.lock_txid.as_str())
+    }
+
     fn liability(&self) -> Option<u64> {
         if self.stage == ReservationStage::Aborted {
             return Some(0);
@@ -173,9 +205,25 @@ impl Inventory {
                     || order.btc_sat == 0
                     || order.xmr_piconero == 0
                     || order.liability().is_none()
+                    || order.funding.as_ref().is_some_and(|claim| !claim.valid())
+                    || (order.stage == ReservationStage::Committed && order.funding.is_none())
             })
         {
             return Err(InventoryError::Corrupt);
+        }
+        let mut txids = BTreeSet::new();
+        let mut inputs = BTreeSet::new();
+        for claim in book
+            .orders
+            .values()
+            .filter(|order| order.stage != ReservationStage::Aborted)
+            .filter_map(|order| order.funding.as_ref())
+        {
+            if !txids.insert(&claim.lock_txid)
+                || claim.inputs.iter().any(|input| !inputs.insert(input))
+            {
+                return Err(InventoryError::Corrupt);
+            }
         }
         Ok(book)
     }
@@ -209,9 +257,10 @@ impl Inventory {
             btc_sat,
             xmr_piconero,
             stage: ReservationStage::Setup,
+            funding: None,
         };
         if let Some(existing) = book.orders.get(&id) {
-            return if existing == &order {
+            return if existing.matches_setup(&order) {
                 Ok(existing.clone())
             } else {
                 Err(InventoryError::ConflictingSwap)
@@ -234,6 +283,71 @@ impl Inventory {
         Ok(order)
     }
 
+    /// Bind the exact verified lock and its inputs to the funded setup
+    /// before signing Message3. Existing reservations survive restart.
+    pub(crate) fn reserve_verified_funding(
+        &mut self,
+        id: &SwapId,
+        reservation: &Reservation,
+        lock: &CheckedLock,
+    ) -> Result<(), InventoryError> {
+        let claim = FundingClaim {
+            lock_txid: lock.outpoint().txid.to_string(),
+            inputs: lock
+                .unsigned()
+                .inputs
+                .iter()
+                .map(|input| {
+                    (
+                        input.previous_output.txid.to_string(),
+                        input.previous_output.vout,
+                    )
+                })
+                .collect(),
+        };
+        self.bind_funding(id, reservation, claim)
+    }
+
+    fn bind_funding(
+        &mut self,
+        id: &SwapId,
+        reservation: &Reservation,
+        claim: FundingClaim,
+    ) -> Result<(), InventoryError> {
+        let mut book = self.read()?;
+        let id = id_text(id);
+        let current = book
+            .orders
+            .get(&id)
+            .ok_or(InventoryError::InvalidTransition)?;
+        if !claim.valid() || !current.matches_setup(reservation) {
+            return Err(InventoryError::InvalidTransition);
+        }
+        if let Some(existing) = &current.funding {
+            return if existing == &claim {
+                Ok(())
+            } else {
+                Err(InventoryError::ConflictingFunding)
+            };
+        }
+        if book
+            .orders
+            .iter()
+            .filter(|(other, order)| *other != &id && order.stage != ReservationStage::Aborted)
+            .filter_map(|(_, order)| order.funding.as_ref())
+            .any(|existing| {
+                existing.lock_txid == claim.lock_txid || !existing.inputs.is_disjoint(&claim.inputs)
+            })
+        {
+            return Err(InventoryError::ConflictingFunding);
+        }
+        book.orders
+            .get_mut(&id)
+            .ok_or(InventoryError::InvalidTransition)?
+            .funding = Some(claim);
+        self.write(&book)
+    }
+
     /// Advance only after writing the independently recoverable setup state,
     /// before acknowledging persistence on the wire.
     pub fn commit(&mut self, id: &SwapId, peer: &PeerId) -> Result<(), InventoryError> {
@@ -242,7 +356,7 @@ impl Inventory {
             .orders
             .get_mut(&id_text(id))
             .ok_or(InventoryError::InvalidTransition)?;
-        if order.peer != peer.to_string() {
+        if order.peer != peer.to_string() || order.funding.is_none() {
             return Err(InventoryError::InvalidTransition);
         }
         match order.stage {
@@ -268,5 +382,54 @@ impl Inventory {
         }
         order.stage = ReservationStage::Aborted;
         self.write(&book)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use libp2p::identity::Keypair;
+
+    #[test]
+    fn verified_bitcoin_inputs_stay_reserved_across_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let wallet_id = "0".repeat(64);
+        let peer = Keypair::generate_ed25519().public().to_peer_id();
+        let first = SwapId::from_bytes([1; 16]);
+        let second = SwapId::from_bytes([2; 16]);
+        let mut inventory = Inventory::open(dir.path(), &wallet_id).unwrap();
+        let initial = inventory
+            .reserve(&first, &peer, [1; 32], 1000, 1000, u64::MAX)
+            .unwrap();
+        let second_order = inventory
+            .reserve(&second, &peer, [2; 32], 1000, 1000, u64::MAX)
+            .unwrap();
+        let claim = FundingClaim {
+            lock_txid: "a".repeat(64),
+            inputs: BTreeSet::from([("c".repeat(64), 3)]),
+        };
+        inventory
+            .bind_funding(&first, &initial, claim.clone())
+            .unwrap();
+        inventory
+            .bind_funding(&first, &initial, claim.clone())
+            .unwrap();
+        inventory.commit(&first, &peer).unwrap();
+        drop(inventory);
+
+        let mut inventory = Inventory::open(dir.path(), &wallet_id).unwrap();
+        let prior = inventory.reservation(&first).unwrap().unwrap();
+        assert_eq!(prior.lock_txid(), Some(claim.lock_txid.as_str()));
+        assert_eq!(prior.stage, ReservationStage::Committed);
+        assert!(matches!(
+            inventory.abort_setup(&first, &peer),
+            Err(InventoryError::InvalidTransition)
+        ));
+        let mut competing = claim;
+        competing.lock_txid = "b".repeat(64);
+        assert!(matches!(
+            inventory.bind_funding(&second, &second_order, competing),
+            Err(InventoryError::ConflictingFunding)
+        ));
     }
 }

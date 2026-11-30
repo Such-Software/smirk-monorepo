@@ -13,12 +13,13 @@ use eigenswap_core::{
 };
 use eigenswap_regtest::guard::Environment;
 
-use crate::intake::PreparedIntake;
+use crate::{intake::PreparedIntake, inventory::Inventory};
 
 /// Validate SET-48 and SET-50 against the amount previously agreed on this
 /// stream. A missing or unconfirmed prevout does not establish funding.
-pub async fn verify_lock(
+pub async fn verify_and_reserve_lock(
     env: &mut Environment,
+    inventory: &mut Inventory,
     payload: &[u8],
     intake: &PreparedIntake,
     maker_key: &SecpPublicKey,
@@ -47,10 +48,13 @@ pub async fn verify_lock(
     })
     .await
     .map_err(|_| SetupError::LockInputVerificationInconclusive)??;
+    inventory
+        .reserve_verified_funding(&intake.message0.swap_id, &intake.reservation, &lock)
+        .map_err(|_| SetupError::LockInputVerificationInconclusive)?;
     Ok(lock)
 }
 
-/// The local portion of setup verification. Only `verify_lock` also checks
+/// The local portion of setup verification. Only `verify_and_reserve_lock` also checks
 /// unspentness and confirmed value using the verified regtest environment.
 pub fn verify_lock_payload(
     payload: &[u8],

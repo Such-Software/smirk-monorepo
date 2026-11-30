@@ -129,15 +129,18 @@ fn reservations_bind_terms_survive_reopen_and_cannot_overbook() {
         Err(InventoryError::Unavailable)
     ));
     assert!(Inventory::open(temp.path(), WALLET).is_err());
-    book.commit(&first, &peer).unwrap();
+    assert!(matches!(
+        book.commit(&first, &peer),
+        Err(InventoryError::InvalidTransition)
+    ));
     drop(book);
     let mut book = Inventory::open(temp.path(), WALLET).unwrap();
     assert_eq!(
         book.reservation(&first).unwrap().unwrap().stage,
-        ReservationStage::Committed
+        ReservationStage::Setup
     );
     assert!(matches!(
-        book.abort_setup(&first, &peer),
+        book.abort_setup(&first, &other),
         Err(InventoryError::InvalidTransition)
     ));
     assert!(matches!(
