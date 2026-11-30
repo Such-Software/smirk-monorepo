@@ -6,7 +6,6 @@
 compile_error!("native first leader cannot share a build with legacy local swap qualification");
 
 pub mod application;
-#[cfg(target_os = "macos")]
 pub mod browser_status;
 pub mod local_swap;
 

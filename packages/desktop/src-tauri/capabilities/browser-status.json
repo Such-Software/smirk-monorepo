@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "browser-status",
-  "description": "The bundled macOS wallet window controls availability sharing.",
-  "platforms": ["macOS"],
+  "description": "The bundled wallet window controls availability sharing.",
+  "platforms": ["macOS", "linux", "windows"],
   "webviews": ["main"],
   "permissions": ["browser-status:allow-enabled", "browser-status:allow-set", "browser-status:allow-read-enabled", "browser-status:allow-allow-read"]
 }

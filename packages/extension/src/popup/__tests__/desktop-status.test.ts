@@ -62,10 +62,12 @@ test('desktop status requests only the one permitted operation and verifies the 
   assert.equal(missing.receive.size + missing.disconnect.size, 0);
 });
 
-test('only the supported macOS store release offers the desktop status check', () => {
+test('only the store release on supported desktop platforms offers the desktop status check', () => {
   const store = 'mbohhckapcchfmanheggbkekofhajnci';
   assert.equal(supportsDesktopStatus('MacIntel', store), true);
-  assert.equal(supportsDesktopStatus('Win32', store), false);
+  assert.equal(supportsDesktopStatus('Win32', store), true);
+  assert.equal(supportsDesktopStatus('Linux x86_64', store), true);
+  assert.equal(supportsDesktopStatus('iPhone', store), false);
   assert.equal(supportsDesktopStatus('MacIntel', 'wallet@smirk.cash'), false);
   assert.equal(supportsDesktopStatus('MacIntel', 'smirk-desktop'), false);
 });

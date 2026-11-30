@@ -1,7 +1,7 @@
 const HOST = 'cash.smirk.wallet_status';
-/** The packaged host currently registers the Chrome Web Store release on macOS. */
+/** The packaged host registers the Chrome Web Store release. */
 export function supportsDesktopStatus(platform: string, extensionId: string): boolean {
-  return platform.startsWith('Mac') && extensionId === 'mbohhckapcchfmanheggbkekofhajnci';
+  return /^(Mac|Win|Linux)/.test(platform) && extensionId === 'mbohhckapcchfmanheggbkekofhajnci';
 }
 
 const REQUEST_TIMEOUT_MS = 5000;

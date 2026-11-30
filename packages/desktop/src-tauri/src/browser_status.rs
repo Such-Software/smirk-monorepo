@@ -1,23 +1,23 @@
-//! macOS Chromium native messaging with separate, session-only desktop grants.
+//! Chromium native messaging with separate, session-only desktop grants.
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::{
-    fs::{self, DirBuilder, OpenOptions},
-    io::{self, ErrorKind, Read, Write},
-    os::unix::{
-        ffi::OsStrExt,
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-        io::AsRawFd,
-        net::{UnixListener, UnixStream},
-    },
+    io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
-    thread::{self, JoinHandle},
+    sync::Mutex,
     time::Duration,
 };
 use tauri::Manager;
+
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+#[cfg(unix)]
+use unix::{receive, Listener};
+#[cfg(windows)]
+use windows::{receive, Listener};
 
 const ORIGIN: &str = "chrome-extension://mbohhckapcchfmanheggbkekofhajnci/";
 const HOST: &str = "cash.smirk.wallet_status";
@@ -29,133 +29,6 @@ fn socket_path(config: &tauri::Config) -> Result<PathBuf, String> {
         .join(&config.identifier)
         .join("browser-status")
         .join("link"))
-}
-
-fn private_directory(dir: &Path) -> io::Result<()> {
-    match DirBuilder::new().mode(0o700).create(dir) {
-        Ok(()) => (),
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => (),
-        Err(e) => return Err(e),
-    }
-    let info = fs::symlink_metadata(dir)?;
-    if !info.is_dir() || info.uid() != unsafe { libc::geteuid() } || info.mode() & 0o077 != 0 {
-        return Err(io::Error::new(
-            ErrorKind::PermissionDenied,
-            "The browser status directory must be private to this user.",
-        ));
-    }
-    Ok(())
-}
-
-// Darwin exposes the peer PID on a connected local socket. A status claim
-// is accepted only from the same installed executable as this host.
-fn same_executable(stream: &UnixStream) -> bool {
-    let mut uid: libc::uid_t = 0;
-    let mut gid: libc::gid_t = 0;
-    if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0
-        || uid != unsafe { libc::geteuid() }
-    {
-        return false;
-    }
-    let mut pid: libc::pid_t = 0;
-    let mut size = size_of_val(&pid) as libc::socklen_t;
-    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    let read = unsafe {
-        if libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_LOCAL,
-            libc::LOCAL_PEERPID,
-            (&mut pid as *mut libc::pid_t).cast(),
-            &mut size,
-        ) != 0
-            || pid <= 0
-        {
-            return false;
-        }
-        libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32)
-    };
-    if read <= 0 {
-        return false;
-    }
-    let Some(end) = path.iter().position(|&b| b == 0) else {
-        return false;
-    };
-    let peer = fs::metadata(std::ffi::OsStr::from_bytes(&path[..end]));
-    let current = std::env::current_exe().and_then(fs::metadata);
-    matches!((peer, current), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
-}
-
-struct Listener {
-    path: PathBuf,
-    active: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Listener {
-    fn start(path: PathBuf) -> io::Result<Self> {
-        Self::serve(path, || STATUS.to_vec())
-    }
-
-    fn serve(path: PathBuf, reply: impl Fn() -> Vec<u8> + Send + 'static) -> io::Result<Self> {
-        private_directory(path.parent().unwrap())?;
-        // The wallet store already excludes another desktop process for this
-        // profile. Remove only our stale socket after an unclean shutdown.
-        if let Ok(meta) = fs::symlink_metadata(&path) {
-            if !meta.file_type().is_socket() || meta.uid() != unsafe { libc::geteuid() } {
-                return Err(io::Error::new(
-                    ErrorKind::AlreadyExists,
-                    "Unexpected browser status path.",
-                ));
-            }
-            fs::remove_file(&path)?;
-        }
-        let socket = UnixListener::bind(&path)?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        let active = Arc::new(AtomicBool::new(true));
-        let running = Arc::clone(&active);
-        let worker = thread::Builder::new()
-            .name("browser-status".into())
-            .spawn(move || {
-                for connection in socket.incoming() {
-                    if !running.load(Ordering::Acquire) {
-                        break;
-                    }
-                    match connection {
-                        Ok(mut stream) if same_executable(&stream) => {
-                            if stream
-                                .set_write_timeout(Some(Duration::from_secs(1)))
-                                .is_ok()
-                            {
-                                let body = reply();
-                                if running.load(Ordering::Acquire) {
-                                    let _ = stream.write_all(&body);
-                                }
-                            }
-                        }
-                        Err(e) if e.kind() != ErrorKind::Interrupted => break,
-                        _ => (),
-                    }
-                }
-            })?;
-        Ok(Self {
-            path,
-            active,
-            thread: Some(worker),
-        })
-    }
-}
-
-impl Drop for Listener {
-    fn drop(&mut self) {
-        self.active.store(false, Ordering::Release);
-        // Wake accept before joining. No polling while idle.
-        if UnixStream::connect(&self.path).is_ok() {
-            if let Some(worker) = self.thread.take() {
-                let _ = worker.join();
-            }
-        }
-        let _ = fs::remove_file(&self.path);
-    }
 }
 
 #[derive(Default)]
@@ -183,28 +56,20 @@ fn host(input: &mut impl Read, output: &mut impl Write, path: &Path) -> io::Resu
         return Err(io::Error::other("Unsupported browser status request."));
     }
     let body = if request.action == "status" {
-        let available = UnixStream::connect(path).is_ok_and(|mut stream| {
-            let mut received = [0u8; STATUS.len()];
-            same_executable(&stream)
-                && stream
-                    .set_read_timeout(Some(Duration::from_secs(1)))
-                    .is_ok()
-                && stream.read_exact(&mut received).is_ok()
-                && received == STATUS
-        });
+        let mut received = [0u8; STATUS.len()];
+        let available =
+            receive(path, &mut received, Duration::from_secs(1)).is_ok() && received == STATUS;
         serde_json::json!({"version":1,"desktop": if available {"available"} else {"unavailable"}})
     } else {
-        let mask = UnixStream::connect(path.with_file_name("backend-read"))
-            .ok()
-            .and_then(|mut stream| {
-                if !same_executable(&stream) {
-                    return None;
-                }
-                stream.set_read_timeout(Some(Duration::from_secs(6))).ok()?;
-                let mut byte = [0u8];
-                stream.read_exact(&mut byte).ok()?;
-                (byte[0] < 32).then_some(byte[0])
-            });
+        let mut byte = [255u8];
+        let mask = (receive(
+            &path.with_file_name("backend-read"),
+            &mut byte,
+            Duration::from_secs(6),
+        )
+        .is_ok()
+            && byte[0] < 32)
+            .then_some(byte[0]);
         serde_json::json!({"version":1,"enabledChains":mask})
     };
     let body = serde_json::to_vec(&body)?;
@@ -223,11 +88,14 @@ struct Manifest<'a> {
     allowed_origins: [&'static str; 1],
 }
 
+#[cfg(unix)]
 fn register(root: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
     if !root.is_absolute() {
         return Err(io::Error::other("Browser data directory must be absolute."));
     }
-    let path = std::env::current_exe()?.canonicalize()?;
+    let path = host_executable()?;
     let folder = root.join("NativeMessagingHosts");
     DirBuilder::new()
         .recursive(true)
@@ -241,15 +109,42 @@ fn register(root: &Path) -> io::Result<()> {
         allowed_origins: [ORIGIN],
     })?;
     let file = folder.join(format!("{HOST}.json"));
-    if file.try_exists()? {
-        let meta = fs::symlink_metadata(&file)?;
-        if meta.is_file() && meta.len() == manifest.len() as u64 && fs::read(&file)? == manifest {
-            return Ok(());
+    let replace = match fs::symlink_metadata(&file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+        Ok(meta) => {
+            if !meta.is_file() || meta.len() > 4096 {
+                return Err(io::Error::other("Unexpected browser status manifest."));
+            }
+            let existing = fs::read(&file)?;
+            if existing == manifest {
+                return Ok(());
+            }
+            // Linux AppImages retain their release-specific filenames after
+            // upgrades. Renew only a registration with Smirk's exact schema.
+            let owned = cfg!(target_os = "linux")
+                && serde_json::from_slice::<serde_json::Value>(&existing).is_ok_and(|mut old| {
+                    let Some(fields) = old.as_object_mut() else {
+                        return false;
+                    };
+                    fields.remove("path").is_some_and(|path| {
+                        path.as_str()
+                            .is_some_and(|path| Path::new(path).is_absolute())
+                    }) && serde_json::from_slice::<serde_json::Value>(&manifest).is_ok_and(
+                        |mut new| {
+                            new.as_object_mut().unwrap().remove("path");
+                            old == new
+                        },
+                    )
+                });
+            if !owned {
+                return Err(io::Error::other(
+                    "A different Smirk host registration already exists for this browser.",
+                ));
+            }
+            true
         }
-        return Err(io::Error::other(
-            "A different Smirk host registration already exists for this browser.",
-        ));
-    }
+    };
     let tmp = folder.join(format!(".{HOST}.{}.tmp", std::process::id()));
     let mut staged = OpenOptions::new()
         .write(true)
@@ -259,9 +154,57 @@ fn register(root: &Path) -> io::Result<()> {
     let result = staged
         .write_all(&manifest)
         .and_then(|()| staged.sync_all())
-        .and_then(|()| fs::hard_link(&tmp, file));
+        .and_then(|()| {
+            if replace {
+                fs::rename(&tmp, file)
+            } else {
+                fs::hard_link(&tmp, file)
+            }
+        });
     let _ = fs::remove_file(tmp);
     result
+}
+
+fn host_executable() -> io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(path) = std::env::var_os("APPIMAGE") {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() || !path.is_file() {
+            return Err(io::Error::other(
+                "The AppImage is no longer at its launch path.",
+            ));
+        }
+        return path.canonicalize();
+    }
+    // Chromium accepts the Windows absolute path without the extended-length
+    // prefix that fs::canonicalize adds.
+    #[cfg(windows)]
+    return std::env::current_exe();
+    #[cfg(unix)]
+    std::env::current_exe()?.canonicalize()
+}
+
+fn register_browser(choice: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    return windows::register(choice);
+    #[cfg(unix)]
+    {
+        let (base, chrome) = if cfg!(target_os = "macos") {
+            (dirs::data_dir(), "Google/Chrome")
+        } else {
+            (dirs::config_dir(), "google-chrome")
+        };
+        let dir = if choice == "chrome" {
+            chrome
+        } else {
+            "BraveSoftware/Brave-Browser"
+        };
+        register(
+            &base
+                .ok_or_else(|| io::Error::other("Cannot locate browser data directory."))?
+                .join(dir),
+        )
+    }
 }
 
 /// Runs before Tauri or wallet storage is initialized. Recognize rejected
@@ -269,6 +212,15 @@ fn register(root: &Path) -> io::Result<()> {
 pub fn native_entry() -> Option<Result<(), String>> {
     let mut args = std::env::args_os().skip(1);
     let flag = args.next()?;
+    if flag == "--register-browser-status-host" {
+        return Some(match (args.next(), args.next()) {
+            (Some(choice), None) if matches!(choice.to_str(), Some("chrome" | "brave")) => {
+                register_browser(choice.to_str().unwrap()).map_err(|e| e.to_string())
+            }
+            _ => Err("Usage: --register-browser-status-host <chrome|brave>".into()),
+        });
+    }
+    #[cfg(unix)]
     if flag == "--install-browser-status-host" {
         return Some(match (args.next(), args.next()) {
             (Some(root), None) => register(Path::new(&root)).map_err(|e| e.to_string()),
@@ -277,7 +229,7 @@ pub fn native_entry() -> Option<Result<(), String>> {
             }
         });
     }
-    if !flag.as_bytes().starts_with(b"chrome-extension:") {
+    if !flag.to_string_lossy().starts_with("chrome-extension:") {
         return None;
     }
     if flag != ORIGIN {
@@ -334,21 +286,8 @@ fn set(
             service.take();
             return Ok(false);
         }
-        "chrome" | "brave" => {
-            let dir = if choice == "chrome" {
-                "Google/Chrome"
-            } else {
-                "BraveSoftware/Brave-Browser"
-            };
-            register(
-                &dirs::data_dir()
-                    .ok_or("Cannot locate browser data directory.")?
-                    .join(dir),
-            )
-            .map_err(|e| e.to_string())?;
-        }
-        // An owner with a custom browser data directory has already installed
-        // the manifest there with --install-browser-status-host.
+        "chrome" | "brave" => register_browser(choice).map_err(|e| e.to_string())?,
+        #[cfg(unix)]
         "registered" => (),
         _ => return Err("Unknown browser registration.".into()),
     }

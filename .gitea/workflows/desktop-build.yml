@@ -492,11 +492,13 @@ jobs:
           cargo test --locked --manifest-path packages/desktop/src-tauri/Cargo.toml \
             --no-default-features --features native-ready-backup-file --lib native_ready_backup
 
-      - name: Test Windows connector extraction and custody
+      - name: Test Windows connector custody and browser grants
         if: matrix.os_label == 'windows'
         run: |
           cargo test --locked --manifest-path packages/desktop/src-tauri/Cargo.toml \
             --target ${{ matrix.target }} --features private-transport --lib connector_image_reopens
+          cargo test --locked --manifest-path packages/desktop/src-tauri/Cargo.toml \
+            --target ${{ matrix.target }} --features private-transport --lib browser_status
 
       - name: Build unsigned Windows artifacts
         if: matrix.os_label == 'windows'
@@ -571,7 +573,7 @@ jobs:
           echo "tauri build failed on ${{ matrix.os_label }} (outcome=${{ steps.tauri.outcome }})"
           exit 1
 
-      - name: Verify the connector in both Linux packages
+      - name: Verify the connector and browser host in both Linux packages
         if: matrix.os_label == 'linux'
         run: |
           bash packages/desktop/scripts/verify-linux-connector.sh \
@@ -671,6 +673,8 @@ jobs:
               node packages/desktop/scripts/verify-windows-connector.mjs \
                 "$dest/SmirkWallet-${{ steps.ver.outputs.version }}-portable.exe" \
                 "packages/desktop/src-tauri/binaries/smirk-connector-${{ matrix.target }}.exe"
+              node packages/desktop/scripts/verify-browser-status-host.mjs \
+                "$dest/SmirkWallet-${{ steps.ver.outputs.version }}-portable.exe"
             else
               echo "no portable exe at $exe"
             fi

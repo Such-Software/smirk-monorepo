@@ -3,6 +3,7 @@
 set -euo pipefail
 bundle="${1:?expected Tauri bundle directory}"
 reference="${2:?expected staged connector}"
+verifier="$(realpath "$(dirname "$0")/verify-browser-status-host.mjs")"
 bundle="$(cd "$bundle" && pwd)"
 reference="$(realpath "$reference")"
 temp="$(mktemp -d)"
@@ -25,3 +26,5 @@ for root in deb squashfs-root; do
   "$exe" >usage 2>&1 || result=$?
   [[ "$result" == 2 ]] && grep -Fxq 'usage: smirk-connector tor --state DIR --cache DIR' usage || { echo "Bundled connector could not start in $root" >&2; exit 1; }
 done
+node "$verifier" deb/usr/bin/smirk-desktop --check-registration
+node "$verifier" "${images[0]}" --check-registration

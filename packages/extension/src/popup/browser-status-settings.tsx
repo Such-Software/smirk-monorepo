@@ -3,6 +3,7 @@ import { Button } from '@smirk/ui';
 
 export type BrowserStatusChoice = 'chrome' | 'brave' | 'registered' | 'off';
 export interface BrowserStatusController {
+  customRegistration?: boolean;
   readEnabled(): Promise<boolean>;
   allowRead(allow: boolean): Promise<boolean>;
   enabled(): Promise<boolean>;
@@ -45,9 +46,9 @@ export function BrowserStatusSettings() {
     {enabled === false && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
       <Button disabled={busy} onClick={() => void change('chrome')}>Allow Chrome</Button>
       <Button disabled={busy} onClick={() => void change('brave')}>Allow Brave</Button>
-      <details><summary>Custom browser profile</summary>
+      {controller.customRegistration && <details><summary>Custom browser profile</summary>
         <Button disabled={busy} onClick={() => void change('registered')}>Use existing registration</Button>
-      </details>
+      </details>}
     </div>}
     {enabled && <Button disabled={busy} onClick={() => void change('off')}>Stop sharing status</Button>}
     {enabled && <div>

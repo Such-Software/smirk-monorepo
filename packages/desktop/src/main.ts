@@ -104,14 +104,13 @@ async function boot(): Promise<void> {
   let stage: StartupStage = 'native HTTP';
   try {
     installDesktopHttp();
-    if (/Mac/i.test(navigator.platform)) {
-      (globalThis as { __smirk_browser_status__?: BrowserStatusController }).__smirk_browser_status__ = {
-        enabled: () => invoke('plugin:browser-status|enabled'),
-        set: choice => invoke('plugin:browser-status|set', { choice }),
-        readEnabled: () => invoke('plugin:browser-status|read_enabled'),
-        allowRead: allow => invoke('plugin:browser-status|allow_read', { allow }),
-      };
-    }
+    (globalThis as { __smirk_browser_status__?: BrowserStatusController }).__smirk_browser_status__ = {
+      enabled: () => invoke('plugin:browser-status|enabled'),
+      set: choice => invoke('plugin:browser-status|set', { choice }),
+      readEnabled: () => invoke('plugin:browser-status|read_enabled'),
+      allowRead: allow => invoke('plugin:browser-status|allow_read', { allow }),
+      customRegistration: !/Win/i.test(navigator.platform),
+    };
     installEigenCheckpointReader(async request => {
       try { return await invoke('smirk_eigenswap_checkpoint', request); }
       catch (e) {
