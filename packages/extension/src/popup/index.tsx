@@ -122,7 +122,7 @@ import {
 } from './address';
 import {
   issueNewReceiveAddress,
-  subaddressReceiveEnabled,
+  privacyReceiveEnabled,
 } from './receive-subaddress-index';
 import { encodeNostrRelayRef } from './relay-ref';
 import { respondToInboxItem } from './inbox-actions';
@@ -1534,9 +1534,7 @@ function App() {
         // the proof-of-work.
         restorePolicy: caps?.restore,
         api,
-        // Only meaningful once the wallet can hold subaddress outputs. With the
-        // flag off this is false and the spent-output filter is unchanged.
-        strictSpentSubaddrIndex: subaddressReceiveEnabled(),
+        strictSpentSubaddrIndex: { xmr: privacyReceiveEnabled(caps, 'xmr'), wow: privacyReceiveEnabled(caps, 'wow') },
         resolveUtxoAddressRefs,
         visibleAssetIds: visible,
         backendUrl: scope.url,
@@ -1668,9 +1666,7 @@ function App() {
         // the proof-of-work.
         restorePolicy: caps?.restore,
         api,
-        // Only meaningful once the wallet can hold subaddress outputs. With the
-        // flag off this is false and the spent-output filter is unchanged.
-        strictSpentSubaddrIndex: subaddressReceiveEnabled(),
+        strictSpentSubaddrIndex: { xmr: privacyReceiveEnabled(caps, 'xmr'), wow: privacyReceiveEnabled(caps, 'wow') },
         resolveUtxoAddressRefs,
         visibleAssetIds: visible,
         backendUrl: scope.url,
@@ -3669,6 +3665,7 @@ function HomeRouter({
       : undefined;
     return (
       <ReceiveScreen
+        key={wallet.fingerprint + ':' + api.getBackendGeneration()}
         {...(preselectedAssetId ? { initialAssetId: preselectedAssetId } : {})}
         // Receivable assets only, minus any the user hid. See
         // SendWizard for the rationale on capability + visibility
@@ -3679,13 +3676,13 @@ function HomeRouter({
         resolveAddress={(assetId) => {
           if (restoreContext) assertRestoreAssetReady(restoreContext, api, assetId);
           if (assetId === 'btc' || assetId === 'ltc') return currentUtxoReceiveAddress(wallet, assetId);
-          return resolveAddressForAsset(wallet, assetId, api.getBaseUrl());
+          return resolveAddressForAsset(wallet, assetId);
         }}
         canIssueNewAddress={(assetId) =>
           !!session?.bootstrap?.userId && (
             assetId === 'btc' || assetId === 'ltc'
               ? !!utxoReceiveLimit(caps, assetId) && !!wallet.keys[assetId]?.accountXpub
-              : (assetId === 'xmr' || assetId === 'wow') && subaddressReceiveEnabled()
+              : (assetId === 'xmr' || assetId === 'wow') && privacyReceiveEnabled(caps, assetId)
           )
         }
         onNewAddress={async (assetId) => {
@@ -3701,12 +3698,13 @@ function HomeRouter({
           }
           if (assetId === 'btc' || assetId === 'ltc') return issueUtxoReceiveAddress(wallet, assetId);
           if (assetId !== 'xmr' && assetId !== 'wow') throw new Error(`No fresh-address support for ${assetId}`);
-          return issueNewReceiveAddress(
-            wallet,
-            assetId,
-            userId,
-            api.getBaseUrl(),
-          );
+          if (!privacyReceiveEnabled(caps, assetId)) throw new Error('Fresh receive is unavailable for this asset.');
+          const selected = backendScope(api);
+          return issueNewReceiveAddress(wallet, assetId, () => {
+            if (!selected.current()) throw new Error('The selected server changed. Reopen Receive.');
+            assertDialogCurrent();
+            if (restoreContext) assertRestoreAssetReady(restoreContext, api, assetId);
+          });
         }}
         resolvePrimaryAddress={(assetId) =>
           assetId === 'btc' || assetId === 'ltc' || assetId === 'xmr' || assetId === 'wow'

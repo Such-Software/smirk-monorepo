@@ -23,21 +23,11 @@
  */
 
 import { test, expect } from '../fixtures/extension.js';
-import type { BrowserContext } from '@playwright/test';
 import { getCapabilities } from '../fixtures/capabilities.js';
 import { importAndUnlock } from '../fixtures/onboard.js';
 
 const MNEMONIC = process.env.SMOKE_ALICE_MNEMONIC ?? '';
 test.skip(!MNEMONIC, 'SMOKE_ALICE_MNEMONIC not set — source secrets/smoke-mnemonics.env');
-
-/** Turn the dark flag on for this context only, before any popup script runs. */
-async function enableSubaddressReceive(context: BrowserContext) {
-  await context.addInitScript(() => {
-    (
-      globalThis as { __SMIRK_ENABLE_SUBADDRESS_RECEIVE__?: boolean }
-    ).__SMIRK_ENABLE_SUBADDRESS_RECEIVE__ = true;
-  });
-}
 
 for (const asset of ['wow', 'xmr'] as const) {
   test(`${asset.toUpperCase()} receive: a fresh subaddress is only issued when provisioned`, async ({
@@ -51,12 +41,11 @@ for (const asset of ['wow', 'xmr'] as const) {
       `${asset} disabled on this backend (/capabilities chains.${asset})`,
     );
     test.skip(
-      !caps.features?.xmr_subaddr_provisioning,
-      'backend has FEATURE_XMR_SUBADDR_PROVISIONING off, so no index can be provisioned',
+      !caps.receive?.[asset],
+      'backend does not advertise indexed receive for this asset',
     );
 
-    await enableSubaddressReceive(context);
-    const page = await context.newPage();
+      const page = await context.newPage();
     await importAndUnlock(page, { extensionId, mnemonic: MNEMONIC });
   footage.mark('wallet-ready', 'unlocked wallet, before the flow under test');
 
@@ -95,7 +84,7 @@ for (const asset of ['wow', 'xmr'] as const) {
     const newBtn = page.getByTestId('receive-new-address-btn');
     await expect(
       newBtn,
-      'issuance affordance never appeared: flag off in this build, or the ' +
+      'issuance affordance never appeared: capability missing, or the ' +
         'authenticated bootstrap never landed',
     ).toBeVisible({ timeout: 45_000 });
 

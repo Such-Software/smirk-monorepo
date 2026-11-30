@@ -208,7 +208,7 @@ test('strict mode fails CLOSED on a spend record with no index: it counts as spe
     providers,
     verifyKeyImage: verify,
     visibleAssetIds: XMR_ONLY,
-    strictSpentSubaddrIndex: true,
+    strictSpentSubaddrIndex: { xmr: true },
   });
   assert.equal(b.xmr.confirmed, 600n, 'unverifiable candidates under-report, never over-report');
   assert.equal(

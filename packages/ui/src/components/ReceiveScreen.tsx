@@ -136,6 +136,7 @@ export function ReceiveScreen(props: ReceiveScreenProps) {
         />
       ) : (
         <ShowAddress
+          key={pickedAssetId}
           assetId={pickedAssetId}
           resolveAddress={props.resolveAddress}
           {...(props.renderQr ? { renderQr: props.renderQr } : {})}
@@ -212,7 +213,11 @@ function ShowAddress({
   resolvePrimaryAddress?: (assetId: string) => Promise<string | null> | string | null;
 }) {
   const asset = mustGetAsset(assetId);
-  const [address, setAddress] = useState<string | null>(null);
+  const [resolvedAddress, setResolvedAddress] = useState<string | null>(null);
+  // Keep the address this window published even if another window reserves
+  // a later index while this screen is open.
+  const [issuedAddress, setIssuedAddress] = useState<string | null>(null);
+  const address = issuedAddress ?? resolvedAddress;
   const [error, setError] = useState<string | null>(null);
   const [issuing, setIssuing] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -230,18 +235,14 @@ function ShowAddress({
   const primary = primaryFor?.assetId === assetId ? primaryFor.address : null;
   const showPrimary = showPrimaryFor === assetId;
   const issueError = issueErrorFor?.assetId === assetId ? issueErrorFor.message : null;
-  // Bumped by "New address" so the resolver re-reads the (now advanced)
-  // counter. `resolveAddress` is a pure read, so re-running it is free and
-  // cannot itself hand out another address.
-  const [reloadNonce, setReloadNonce] = useState(0);
-
   useEffect(() => {
+    if (issuedAddress !== null) return undefined;
     let cancelled = false;
-    setAddress(null);
+    setResolvedAddress(null);
     setError(null);
     Promise.resolve(resolveAddress(assetId))
       .then((addr) => {
-        if (!cancelled) setAddress(addr);
+        if (!cancelled) setResolvedAddress(addr);
       })
       .catch((e: unknown) => {
         if (!cancelled) setError(e instanceof Error ? e.message : 'Failed to load address');
@@ -249,7 +250,7 @@ function ShowAddress({
     return () => {
       cancelled = true;
     };
-  }, [assetId, resolveAddress, reloadNonce]);
+  }, [assetId, resolveAddress, issuedAddress]);
 
   // Primary address, resolved alongside. Only used to decide whether to offer
   // the advanced disclosure; a failure here is silent (it must never block the
@@ -275,10 +276,7 @@ function ShowAddress({
     setIssueErrorFor(null);
     onNewAddress(assetId)
       .then((addr) => {
-        setAddress(addr);
-        // Re-sync from the counter too, so the screen matches persisted state
-        // even if the shell derived the string a different way.
-        setReloadNonce((n) => n + 1);
+        setIssuedAddress(addr);
       })
       .catch((e: unknown) => {
         // Keep showing the current address: a refused issuance means the next

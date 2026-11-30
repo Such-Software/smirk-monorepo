@@ -57,12 +57,6 @@ test.skip(!MNEMONIC, 'SMOKE_ALICE_MNEMONIC not set — source secrets/smoke-mnem
 // output is spendable, so this is inherently tens of minutes.
 test.setTimeout(75 * 60_000);
 
-async function enableSubaddressReceive(page: Page) {
-  await page.addInitScript(() => {
-    (globalThis as { __SMIRK_ENABLE_SUBADDRESS_RECEIVE__?: boolean })
-      .__SMIRK_ENABLE_SUBADDRESS_RECEIVE__ = true;
-  });
-}
 
 /** Home balance for an asset, as a number. `null` when it has not rendered. */
 async function wowBalance(page: Page): Promise<number | null> {
@@ -78,16 +72,15 @@ test('funds received on an issued subaddress can be spent again', async ({
 }) => {
   const caps = (await getCapabilities()) as unknown as {
     chains: Record<string, { enabled?: boolean } | undefined>;
-    features?: { xmr_subaddr_provisioning?: boolean };
+    receive?: { wow?: { version: number; max_minor: number } };
   };
   test.skip(!caps.chains.wow?.enabled, 'wow disabled on this backend');
   test.skip(
-    !caps.features?.xmr_subaddr_provisioning,
-    'backend has FEATURE_XMR_SUBADDR_PROVISIONING off, so no index can be provisioned',
+    !caps.receive?.['wow'],
+    'backend does not advertise indexed receive for this asset',
   );
 
   const page = await context.newPage();
-  await enableSubaddressReceive(page);
   await importAndUnlock(page, { extensionId, mnemonic: MNEMONIC });
   footage.mark('wallet-ready', 'funded wallet, before the live subaddress gate');
 

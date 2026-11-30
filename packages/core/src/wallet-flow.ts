@@ -566,7 +566,7 @@ export interface FetchBalancesOptions {
    * verified against the primary index and skipped on mismatch, so ring decoys
    * are not subtracted.
    */
-  strictSpentSubaddrIndex?: boolean;
+  strictSpentSubaddrIndex?: boolean | Partial<Record<'xmr' | 'wow', boolean>>;
 }
 
 export async function fetchAllBalances(
@@ -669,7 +669,7 @@ export async function fetchAllBalances(
             xmrSpendKeyHex,
             options.restoreContext ? undefined : bootstrap.xmrStartHeight,
             options.verifyKeyImage,
-            options.strictSpentSubaddrIndex === true,
+            options.strictSpentSubaddrIndex === true || (typeof options.strictSpentSubaddrIndex === 'object' && options.strictSpentSubaddrIndex.xmr === true),
             restorePolicy,
             options.restoreContext?.assets.xmr?.startHeight ?? undefined,
           )
@@ -690,7 +690,7 @@ export async function fetchAllBalances(
             wowSpendKeyHex,
             options.restoreContext ? undefined : bootstrap.wowStartHeight,
             options.verifyKeyImage,
-            options.strictSpentSubaddrIndex === true,
+            options.strictSpentSubaddrIndex === true || (typeof options.strictSpentSubaddrIndex === 'object' && options.strictSpentSubaddrIndex.wow === true),
             restorePolicy,
             options.restoreContext?.assets.wow?.startHeight ?? undefined,
           )

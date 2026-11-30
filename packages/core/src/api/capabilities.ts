@@ -142,7 +142,8 @@ export interface BackendCapabilities {
     legacy_merge_v2?: boolean;
   };
   /** Per-chain address discovery advertised by backends with history-aware scans. */
-  receive?: Partial<Record<'btc' | 'ltc', { activity_multi: boolean; max_addresses: number }>>;
+  receive?: Partial<Record<'btc' | 'ltc', { activity_multi: boolean; max_addresses: number }> &
+    Record<'xmr' | 'wow', { version: number; max_minor: number }>>;
   restore: RestoreCapability;
   /** Registration gates for a new wallet. Absent on legacy backends ⇒ treat as open. */
   registration?: RegistrationCapability;

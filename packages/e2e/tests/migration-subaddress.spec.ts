@@ -22,7 +22,6 @@
  */
 
 import { test, expect } from '../fixtures/extension.js';
-import type { BrowserContext } from '@playwright/test';
 import { encryptPrivateKey } from '@smirk/core';
 import { getCapabilities } from '../fixtures/capabilities.js';
 
@@ -33,13 +32,6 @@ const PASSWORD = 'e2e-test-password-123';
 /** chrome.storage.local key the legacy v0.2 wallet persisted under. */
 const LEGACY_WALLET_KEY = 'walletState';
 
-async function enableSubaddressReceive(context: BrowserContext) {
-  await context.addInitScript(() => {
-    (
-      globalThis as { __SMIRK_ENABLE_SUBADDRESS_RECEIVE__?: boolean }
-    ).__SMIRK_ENABLE_SUBADDRESS_RECEIVE__ = true;
-  });
-}
 
 test('a migrated v0.2.4 wallet can issue per-payment subaddresses', async ({
   context,
@@ -49,11 +41,10 @@ test('a migrated v0.2.4 wallet can issue per-payment subaddresses', async ({
   const caps = await getCapabilities();
   test.skip(!caps.chains.wow?.enabled, 'wow disabled on this backend');
   test.skip(
-    !caps.features?.xmr_subaddr_provisioning,
-    'backend has FEATURE_XMR_SUBADDR_PROVISIONING off',
+    !caps.receive?.['wow'],
+    'backend does not advertise indexed WOW receive',
   );
 
-  await enableSubaddressReceive(context);
 
   // Seal the mnemonic exactly as v0.2.4 did. The legacy seal is byte-identical
   // XChaCha20-Poly1305 + PBKDF2-SHA256, so using core's own encryptor produces a
