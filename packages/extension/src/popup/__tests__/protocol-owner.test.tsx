@@ -1644,3 +1644,29 @@ test('ordinary maker unknown, mismatched, stale and foreign outcomes do not expo
  const terms=await ordinaryMakerPublicModel();terms.offer.proposal.amount_from='102000';await assert.rejects(terms.publish());assert.equal(terms.publications.has(terms.session),false);
  const removed=await ordinaryMakerPublicModel();await removed.publish();const retained=await removed.actual.exportOrdinaryMakerPublicOffer(removed.maker);removed.owners.delete(removed.session);assert.throws(()=>retained.assertCurrent());
 });
+
+test('canceling a swap interrupts a queued privacy admission before another owner releases the lock', async () => {
+ const f=await followerWowControllerModel();
+ const name='follower privacy admission cancellation';
+ let release!:()=>void, acquired!:()=>void;
+ const held=new Promise<void>(yes=>release=yes), ready=new Promise<void>(yes=>acquired=yes);
+ const blocker=navigator.locks.request(name,{mode:'exclusive'},async()=>{acquired();await held;});
+ await ready;
+ const queued=Promise.withResolvers<void>();
+ f.keystore.beginPrivacySpend=async(_wallet:unknown,_asset:string,signal?:AbortSignal)=>{
+  const waiter=navigator.locks.request(name,{signal},()=>f.admission);
+  queued.resolve();
+  return waiter;
+ };
+ const pending=f.api.prepareWowDeposit();
+ const refused=assert.rejects(pending);
+ try {
+  await queued.promise;
+  f.abort.abort();
+  const outcome=await Promise.race([refused.then(()=> 'refused'),new Promise(resolve=>setImmediate(()=>resolve('still queued')))]);
+  assert.equal(outcome,'refused');
+  assert.ok(!f.events.includes('reserve'));
+ } finally {
+  release();await blocker;await refused;
+ }
+});

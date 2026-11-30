@@ -3407,9 +3407,12 @@ function HomeRouter({
             fields,
           });
           if (memoCheck.kind === 'refuse') return { ok: false, error: memoCheck.error };
+          const sendFields = memoCheck.kind === 'send-with-memo' ? { ...fields, memo: memoCheck.memo } : fields;
           const result = await send(
             wallet,
-            memoCheck.kind === 'send-with-memo' ? { ...fields, memo: memoCheck.memo } : fields,
+            fields.fromAssetId === 'xmr' || fields.fromAssetId === 'wow'
+              ? { ...sendFields, cancelSignal: actionDialog.signal }
+              : sendFields,
             excludeInputs,
           );
           const memoCtx = preSend?.pendingContext;

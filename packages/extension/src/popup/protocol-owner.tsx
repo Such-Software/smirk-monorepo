@@ -3954,7 +3954,11 @@ function followerOwnedHandle(native:FollowerActor,current:FollowerOwner,managed:
         const cleanup:unknown[]=[];
         try{
           action.assertCurrent();if(current.recoveryAction!==action)return fail('capability');
-          admission=await walletKeystore.beginPrivacySpend(s.wallet,s.pair.privacy);
+          const remaining = Math.max(0, Math.floor(Math.min(
+            action.deadline - clock(), action.monotonicDeadline - performance.now(),
+          )));
+          const signal = AbortSignal.any([s.controller.signal, action.signal, AbortSignal.timeout(remaining)]);
+          admission = await walletKeystore.beginPrivacySpend(s.wallet, s.pair.privacy, signal);
           action.assertCurrent();if(current.recoveryAction!==action)return fail('capability');
           result=await work(admission);action.assertCurrent();
         }catch(error){failed=true;primary=error;}

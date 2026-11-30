@@ -16,6 +16,8 @@ async function sendBranch(
   const body = ts.transpileModule(`${method.getText(tree)}; return sendXmrWow`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const events: string[] = [], enteredWallets: unknown[] = [];
   const walletSession = new AbortController();
+  const documentScope = new AbortController();
+  const admissionSignals: Array<AbortSignal | undefined> = [];
   const api = {
     getWalletApiStyle: () => decoyPrefetch ? 'namespaced' : 'flat',
     async getRandomOuts(asset: string, count: number, options: { signal: AbortSignal; timeoutMs: number }) {
@@ -39,14 +41,15 @@ async function sendBranch(
     async broadcastControlledSignedOnce() { events.push('controlled-broadcast'); return { outcome: outcome === 'submitted' ? { ok: true } : { ok: false, error: 'Retained controlled intent is uncertain.' }, broadcast: { state: outcome, txid32: 'tx' } }; },
     async reconcileSignedAttempt() { events.push('reconcile'); return { state: outcome, txid32: 'tx' }; } };
   const send = new Function('prefetchPublicXmrDecoys', 'WalletKeystore', 'enterOrdinaryPrivacySpend', 'assertPrivacySpendAdmission', 'sendXmrWowLegacy', 'recordSendFor', 'WowLedgerRefusal', 'controlledFailure', 'api', 'walletKeystore', 'approveExactFee', body)(prefetchPublicXmrDecoys,
-    { privacySpendGateFor: (_wallet:unknown,selected:string) => {assert.equal(selected,asset);return gate;} }, async (wallet: unknown,selected:string) => {assert.equal(selected,asset);return gate.enter(wallet);}, (value:unknown,_wallet:unknown,selected:string)=>{assert.equal(value,admission);assert.equal(selected,asset);if(admission.asset!==selected)throw Error('Wrong custody asset.');}, async (...args: unknown[]) => { events.push('legacy-send'); assert.equal((args[4] as Set<string>).has('held'), true); return { ok: true, txid: 'legacy' }; },
+    { privacySpendGateFor: (_wallet:unknown,selected:string) => {assert.equal(selected,asset);return gate;} }, async (wallet: unknown,selected:string,signal?:AbortSignal) => {assert.equal(selected,asset);admissionSignals.push(signal);return gate.enter(wallet);}, (value:unknown,_wallet:unknown,selected:string)=>{assert.equal(value,admission);assert.equal(selected,asset);if(admission.asset!==selected)throw Error('Wrong custody asset.');}, async (...args: unknown[]) => { events.push('legacy-send'); assert.equal((args[4] as Set<string>).has('held'), true); return { ok: true, txid: 'legacy' }; },
     () => events.push('receipt'), Error, () => ({ ok: false, error: 'controlled refusal' }),
     api, { captureSessionSignal: () => walletSession.signal }, async () => ({consume() {}}));
   return {
     send: (...args: unknown[]) => send(...Array.from({ length: 8 }, (_, index) => args[index]), {
+      signal: documentScope.signal,
       current() { if (walletSession.signal.aborted) throw Error('Wallet locked.'); },
     }, args[8]),
-    events, enteredWallets, walletSession,
+    events, enteredWallets, walletSession, admissionSignals, documentScope,
   };
 }
 
@@ -206,4 +209,12 @@ test('ordinary ledger returns the approved inputs to reconcile a reflected pendi
   assert.equal(inFlightInputsTotal([row], 'wow'), 76n);
   assert.equal(reconcilePendingOutgoing([row], 'wow', new Set([row.inputs[0]])).length, 1);
   assert.equal(reconcilePendingOutgoing([row], 'wow', new Set(row.inputs)).length, 0);
+});
+
+test('canceling the send document reaches privacy spend admission in both assets', async () => {
+  for (const asset of ['xmr', 'wow'] as const) {
+    const f = await sendBranch('ledger', 'submitted', asset);
+    await f.send({}, asset, 42n, 'WW', new Set(), false);
+    assert.equal(f.admissionSignals[0], f.documentScope.signal);
+  }
 });

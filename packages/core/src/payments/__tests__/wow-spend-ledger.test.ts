@@ -108,9 +108,10 @@ test('prepared recipe digest, actual fee, phase and exact signed bytes are bound
 });
 async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
   const owner = new WalletKeystore(storage);
-  const wallet = await owner.createWallet({ mnemonic: generateMnemonicPhrase(), password: randomBytes(24).toString('hex') });
+  const password = randomBytes(24).toString('hex');
+  const wallet = await owner.createWallet({ mnemonic: generateMnemonicPhrase(), password });
   assert.ok(WalletKeystore.wowSpendGateFor(wallet) instanceof WalletWowSpendGate);
-  return { storage, owner, wallet };
+  return { storage, owner, wallet, password };
 }
 test('genuine custody authenticates the complete envelope and rejects copied codecs or wallets', async () => {
   const { owner, wallet } = await fixture();
@@ -151,7 +152,7 @@ test('enrollment and missing browser storage stay closed', async () => {
 });
 
 /** Synthetic terminal-only IDB/lock adapters. These do not qualify browser durability. */
-function syntheticAbsence() {
+function syntheticAbsence(systemLocks?: LockManager) {
   const originals = { navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'), indexedDB: Object.getOwnPropertyDescriptor(globalThis, 'indexedDB') };
   let dbProbes = 0, created = 0, held = 0;
   let existingRow: unknown, rowPresent = false;
@@ -180,7 +181,7 @@ function syntheticAbsence() {
     } }, onupgradeneeded: null as null | ((event: { oldVersion: number }) => void), onerror: null as null | (() => void) };
     queueMicrotask(() => { if (rowPresent) request.onsuccess?.(); else { created++; request.onupgradeneeded?.({ oldVersion: 0 }); } }); return request;
   } };
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks } });
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: systemLocks ?? locks } });
   Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: idb });
   return { existing: (row: unknown) => { existingRow = row; rowPresent = true; }, probes: () => dbProbes, created: () => created, held: () => held,
     restore: () => { for (const key of ['navigator', 'indexedDB'] as const) { const descriptor = originals[key]; if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); } } };
@@ -1266,4 +1267,79 @@ test('actual XMR admission preserves enrolled holds and refuses both legacy sign
    assert.throws(()=>assertPrivacySpendAdmission(admission,wallet,'wow'));assert.throws(()=>assertPrivacySpendAdmission({...admission},wallet,'xmr'));
   }finally{await admission.close();}assert.equal(env.held(),0);
  }finally{await owner.lock();env.restore();}
+});
+
+
+test('independent owners serialize privacy admission and reopen ordinary and swap holds together', async context => {
+  const locks = navigator.locks;
+  if (!locks) return context.skip('This test requires native Node Web Locks.');
+  await initialize(await readFile(new URL('../../../../../crates/smirk-wasm/pkg/smirk_wasm_bg.wasm', import.meta.url)));
+  const { XMR_SPEND_ALGORITHM32 } = await import('../wow-spend-ledger-record');
+  const { privacyLedgerLatchKey } = await import('../wow-spend-ledger');
+  for (const asset of ['xmr', 'wow'] as const) {
+    const env = syntheticAbsence(locks);
+    const { owner, wallet, storage, password } = await fixture(persistentFixtureStorage());
+    const secondOwner = new WalletKeystore(storage);
+    let first: Awaited<ReturnType<InstanceType<typeof WalletKeystore>['beginPrivacySpend']>> | undefined;
+    let pending: ReturnType<InstanceType<typeof WalletKeystore>['beginPrivacySpend']> | undefined;
+    const waiting = new AbortController();
+    try {
+      await writeBackendConfig(storage, {url:api.getBaseUrl(), apiStyle:api.getWalletApiStyle(), chosenAt:Date.now()});
+      const operation = record();
+      const row = (label: string, role: 'Ordinary' | 'Follower'): WowSpendRecord => {
+        const selected = validateWowSpendPlan({
+          ...operation.plan, asset, algorithm32: asset === 'xmr' ? XMR_SPEND_ALGORITHM32 : WOW_SPEND_ALGORITHM32,
+          inputs: operation.plan.inputs.map(input => ({...input, keyImage32:h(label + ' image'), ring:input.ring.slice(0, asset === 'xmr' ? 16 : 22)})),
+        });
+        const purpose = role === 'Follower' ? {schema:1 as const, bindingDigest32:h(label + ' binding'), targetDigest32:h(label + ' target'),
+          recoveryPolicyDigest32:h(label + ' policy'), baseCapsuleDigest32:h(label + ' capsule'), queryDigest32:h(label + ' query')} : undefined;
+        return {...operation, id32:h(label), plan:selected, planDigest32:wowSpendPlanDigest(selected), kind:privacySpendKind(asset,role), ...(purpose ? {purpose} : {})};
+      };
+      const ordinary = row('ordinary reserved', 'Ordinary');
+      const canceled = {...row('ordinary released', 'Ordinary'), phase:'ReleasedBeforePreparation' as const};
+      const swap = row('first swap', 'Follower'), nextSwap = row('second swap', 'Follower');
+      const recipe = new Uint8Array(32).fill(0x12), wire = new Uint8Array(32).fill(0x34);
+      const preparation = {algorithm32:swap.plan.algorithm32, completeContext32:h('prep context'), recipeHex:'12'.repeat(32),
+        digest32:wowSpendPreparationDigest(recipe,asset), feeAtoms:'500', keyImages:[swap.plan.inputs[0]!.keyImage32], unsignedDigest32:h('prep wire')};
+      const signed: WowSpendRecord = {...swap, phase:'Signed', preparation, signed:{wireHex:'34'.repeat(32), txid:h('deposit txid'),
+        wireDigest32:wowLedgerDigest(wire), preparationDigest32:preparation.digest32, attempts:[]}};
+      const attempt = {id32:h('unknown deposit attempt'), wireDigest32:signed.signed!.wireDigest32, authority:signed.authorityHistory[0]!, state:'intent' as const};
+      const unknown = settleWowBroadcastIntent(appendWowBroadcastIntent(signed,attempt),attempt.id32,'unknown');
+      const codec = await owner.capturePrivacyLedgerCodec(wallet,asset);
+      const state = {...snapshot([ordinary,canceled,unknown,nextSwap]), ...(asset === 'xmr' ? {asset} : {}), namespace:codec.namespace};
+      const conflict = {...nextSwap, plan:unknown.plan, planDigest32:unknown.planDigest32};
+      assert.throws(() => codec.seal({...state, operations:[ordinary,canceled,unknown,conflict]}), /conflicting_holds/);
+      assert.throws(() => codec.seal({...state, operations:[{...ordinary,plan:nextSwap.plan,planDigest32:nextSwap.planDigest32},canceled,unknown,nextSwap]}), /conflicting_holds/);
+      env.existing(codec.seal(state));
+      await storage.set(privacyLedgerLatchKey(wallet.fingerprint,asset), {schema:1, fingerprint:wallet.fingerprint, namespace:codec.namespace, genesis:state.genesis, state:'Enrolled'});
+      const reopenedWallet = await secondOwner.unlock(password);
+      assert.equal(reopenedWallet.fingerprint, wallet.fingerprint);
+      first = await owner.beginPrivacySpend(wallet,asset);
+      const expected = new Set([ordinary,unknown,nextSwap].map(value => value.plan.inputs[0]!.keyImage32));
+      assert.deepEqual(first.excludedKeyImages(),expected);
+      pending = secondOwner.beginPrivacySpend(reopenedWallet,asset,waiting.signal);
+      void pending.catch(()=>{});
+      const name = 'smirk-wow-ledger-owner:' + codec.namespace;
+      for (let attempt = 0; attempt < 20; attempt++) {
+        if ((await locks.query()).pending?.some(entry => entry.name === name)) break;
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      assert.ok((await locks.query()).pending?.some(entry => entry.name === name), 'second wallet custody waits for the same asset namespace');
+      waiting.abort();
+      await assert.rejects(pending);
+      assert.ok((await locks.query()).held?.some(entry => entry.name === name), 'cancellation cannot retire the other owner');
+      await first.close();
+      first = undefined;
+      const reopened = await secondOwner.beginPrivacySpend(reopenedWallet,asset);
+      try { assert.deepEqual(reopened.excludedKeyImages(),expected); }
+      finally { await reopened.close(); }
+    } finally {
+      waiting.abort();
+      await first?.close();
+      await pending?.then(admission=>admission.close(),()=>{});
+      await secondOwner.lock();
+      await owner.lock();
+      env.restore();
+    }
+  }
 });

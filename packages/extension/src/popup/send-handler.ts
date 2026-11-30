@@ -654,8 +654,12 @@ async function sendXmrWow(
       return { ok: false, error: 'Could not fetch Monero decoys. Try again in a moment.' };
     }
   }
-  const admission = await enterOrdinaryPrivacySpend(wallet,asset);
+  const admission = await enterOrdinaryPrivacySpend(wallet, asset, feeScope.signal).catch(error => {
+    feeScope.current();
+    throw error;
+  });
   try {
+    feeScope.current();
     assertPrivacySpendAdmission(admission,wallet,asset);
     if (admission.mode === 'ledger') {
       if (memo !== undefined) return { ok: false, error: `${asset.toUpperCase()} payments with a swap memo are unavailable.` };
@@ -1139,6 +1143,7 @@ export async function send(
      */
     memo?: string;
     beforePrivacyBroadcast?: BeforePrivacyBroadcast;
+    cancelSignal?: AbortSignal;
   },
   excludeInputs: Set<string> = new Set(),
   control?: ControlledSend,
@@ -1155,7 +1160,11 @@ export async function send(
     return { ok: false, error: 'Transaction fee rate must be finite and positive.' };
   let lease: LtcSpendLease | undefined;
   try {
-    const feeScope=['btc','ltc','xmr','wow'].includes(fields.fromAssetId)?captureSendFeeScope(wallet,fields.fromAssetId as FeeAsset,beforeEffect?.signal):undefined;
+    const signal = fields.cancelSignal && beforeEffect
+      ? AbortSignal.any([fields.cancelSignal, beforeEffect.signal])
+      : fields.cancelSignal ?? beforeEffect?.signal;
+    const feeScope = ['btc', 'ltc', 'xmr', 'wow'].includes(fields.fromAssetId)
+      ? captureSendFeeScope(wallet, fields.fromAssetId as FeeAsset, signal) : undefined;
     if (fields.fromAssetId === 'wow'||fields.fromAssetId === 'xmr') await preflightWowBackendSelection(wallet);
     if (beforeEffect) { await authorizeOperation('send',wallet,`Send ${fields.fromAssetId.toUpperCase()} to ${fields.toAddress}`); assertOperationSession(wallet); await beforeEffect.commit(); feeScope?.current(); assertOperationSession(wallet); }
     if (fields.fromAssetId === 'btc'||fields.fromAssetId === 'ltc') lease = await utxoSpendLedger.begin(wallet,fields.fromAssetId,beforeEffect?.signal);
