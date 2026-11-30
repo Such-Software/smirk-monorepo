@@ -107,7 +107,7 @@ pub struct SessionTerms {
 /// Run the stock setup framing to the point where the maker can start
 /// monitoring. This must be called on an authenticated, loopback setup
 /// substream after both chain endpoints and the wallet have been checked.
-pub async fn setup_until_persisted<T>(
+pub(crate) async fn setup_until_persisted<T>(
     stream: &mut T,
     authenticated_peer: &PeerId,
     env: &mut Environment,
