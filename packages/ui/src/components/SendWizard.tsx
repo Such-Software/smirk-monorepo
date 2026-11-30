@@ -149,7 +149,7 @@ export type SendSubmitResult =
        */
       inputs?: string[];
     }
-  | { ok: false; error: string; submissionUnknown?: true; relayWarning?: string };
+  | { ok: false; error: string; refusalCode?: string; submissionUnknown?: true; relayWarning?: string };
 
 /**
  * Fee rates in **sat/vB** (or asset-equivalent atomic-per-vbyte). The

@@ -35,3 +35,10 @@ test('interrupted deposit preparation directs recovery without offering another 
  assert.match(text,/Saved swaps/);
  assert.doesNotMatch(text,/try again/i);
 });
+
+test('a privacy signing interruption opens the existing swap for review', () => {
+ const copy = swapErrorCopy(new Error('WOW spend refused: operation_lifetime_or_module_changed.'));
+ assert.equal(copy.code, 'operation_lifetime_or_module_changed');
+ assert.match(copy.next, /Saved swaps/);
+ assert.doesNotMatch(copy.what, /WOW|XMR|broadcast/);
+});

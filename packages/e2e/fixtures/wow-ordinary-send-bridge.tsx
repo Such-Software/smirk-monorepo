@@ -86,7 +86,7 @@ async function run(wallet: UnlockedWallet, outputs: readonly LwsUnspentOutput[],
     if (result && !result.ok) {
       const allowed = ['ordinary_query_unavailable', 'ordinary_inputs_unavailable', 'follower_decoy_capacity', 'follower_decoy_conflict',
         'operation_lifetime_or_module_changed', 'native_preparation_result', 'native_signed_result', 'wallet_module_unqualified'];
-      const cause = allowed.find(value => result && !result.ok && result.error === `WOW spend refused: ${value}.`);
+      const cause = allowed.find(value => result && !result.ok && (result.refusalCode === value || result.error === `WOW spend refused: ${value}.`));
       throw new WowLedgerRefusal(cause ?? 'qualification_send_refused');
     }
     need(!signal.aborted && closed && result?.ok === true && result.feeAtomic !== undefined && result.amountAtomic !== undefined

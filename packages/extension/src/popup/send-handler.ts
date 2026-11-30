@@ -1144,6 +1144,12 @@ export async function send(
     return await sendAuthorized(wallet, fields, excludeInputs, control, lease, !!beforeEffect, feeScope);
   } catch (error) {
     if (error instanceof PaymentFeeRefusal) return control?controlledFailure(error):{ok:false,error:error.message};
+    if ((fields.fromAssetId === 'wow' || fields.fromAssetId === 'xmr') &&
+        error instanceof WowLedgerRefusal && error.cause === 'operation_lifetime_or_module_changed') {
+      const symbol = fields.fromAssetId.toUpperCase();
+      return { ok: false, refusalCode: error.cause,
+        error: `The wallet could not finish this ${symbol} payment in the original signing session. Check Activity for the payment before trying again.` };
+    }
     if (fields.fromAssetId === 'wow'||fields.fromAssetId === 'xmr') { const symbol=fields.fromAssetId.toUpperCase();return { ok: false, error: error instanceof WowLedgerRefusal && error.cause === 'backend_selection_required'
       ? `In Settings > Backend, select or enter your current server, choose Check server, then Use this server before sending ${symbol}.`
       : error instanceof WowLedgerRefusal && error.cause === 'backend_selection_unavailable'

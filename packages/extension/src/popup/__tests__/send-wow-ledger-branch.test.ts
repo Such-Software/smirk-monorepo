@@ -134,14 +134,23 @@ test('locking while preparing XMR decoys prevents spend admission', async () => 
   assert.deepEqual(f.events, ['prefetch']);
 });
 
-test('a full WOW ledger reports the history limit and preserves review of saved payments', async () => {
+test('privacy spend errors describe the selected coin and how to check its payment', async () => {
   const source=await readFile(new URL('../send-handler.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('send-handler.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
   const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='send');assert.ok(fn);
   const body=ts.transpileModule(fn.getText(tree).replace(/^export /,'')+'\nreturn send',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   class Refusal extends Error { constructor(readonly cause:string){super(cause);} }
-  const send=new Function('utxoRecipientOutputBytes','utxoSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightWowBackendSelection','captureSendFeeScope','PaymentFeeRefusal',body)(()=>null,{},async()=>{throw new Refusal('operation_capacity');},Refusal,Refusal,async()=>{},()=>({current(){}}),class extends Error{});
+  let refusal = 'operation_capacity';
+  const send=new Function('utxoRecipientOutputBytes','utxoSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightWowBackendSelection','captureSendFeeScope','PaymentFeeRefusal',body)(()=>null,{},async()=>{throw new Refusal(refusal);},Refusal,Refusal,async()=>{},()=>({current(){}}),class extends Error{});
   const result=await send({}, {fromAssetId:'wow',amountAtomic:1n,toAddress:'WW',feeRateSatPerVb:1,sweep:false});
   assert.equal(result.ok,false);assert.match(result.error,/history.*limit/i);assert.match(result.error,/saved payments.*review/i);
+  refusal = 'operation_lifetime_or_module_changed';
+  for (const asset of ['xmr','wow']) {
+    const failed = await send({}, {fromAssetId:asset,amountAtomic:1n,toAddress:'recipient',feeRateSatPerVb:1,sweep:false});
+    assert.equal(failed.ok,false);
+    assert.match(failed.error,new RegExp(asset.toUpperCase()+' payment'));
+    assert.match(failed.error,/Check Activity/);
+    assert.doesNotMatch(failed.error,/operation_lifetime_or_module_changed/);
+  }
 });
 test('desktop LTC effect waits for password and refuses before lease on navigation',async()=>{
  const source=await readFile(new URL('../send-handler.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('send-handler.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);

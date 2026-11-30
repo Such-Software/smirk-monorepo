@@ -42,6 +42,7 @@ const session: Readonly<Record<string, Row>> = Object.freeze({
 });
 const pair: Row = ['This coin pair is not supported for peer-to-peer swaps.', 'Choose LTC/WOW or BTC/XMR.'];
 const patterns: readonly [RegExp, (cause: string) => Row | undefined][] = [
+  [/^(?:WOW|XMR) spend refused: (operation_lifetime_or_module_changed)\.?$/, () => ['The wallet could not finish this step in the original signing session.', 'Open the existing swap in Saved swaps to check its status before trying again.']],
   [/^Protocol journal refused: (.+?)\.?$/, cause => owner[cause] ?? (/storage/.test(cause) ? owner.storage : undefined)],
   [/^Native swap session refused: (.+?)\.?$/, cause => session[cause]],
   [/^Native chain pair refused: (.+?)\.?$/, () => pair],
