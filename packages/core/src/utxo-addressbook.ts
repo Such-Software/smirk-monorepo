@@ -1,7 +1,9 @@
 import { sameNativeBackupStorageRecord } from './swaps/basicswap/settlement-backup-format';
 import { assertNativeRestoreStorage, nativeRestoreBook, nativeRestoreUtxoAsset, type NativeSettlementRestoreRef } from './swaps/basicswap/settlement-restore';
 import type { UnlockedWallet } from './keystore';
-import { assertLtcBookInstallationPermit, LtcLedgerRefusal, withUtxoBookMutation, type LtcSpendLease } from './payments/utxo-spend-ledger';
+import type { UtxoAddressActivity } from './api/wallet-utxo';
+import type { ApiResponse } from './api/client';
+import { assertLtcBookInstallationPermit, LtcLedgerRefusal, readUtxoBookEnrollment, withUtxoBookMutation, type LtcSpendLease } from './payments/utxo-spend-ledger';
 /**
  * BTC/LTC HD gap-limit address book (Lane 5).
  *
@@ -123,7 +125,7 @@ function parseState(raw: unknown): UtxoAddressBookState {
   if (!raw || typeof raw !== 'object') return defaultState();
   const r = raw as Record<string, unknown>;
   const int = (v: unknown, min: number, fallback: number): number =>
-    typeof v === 'number' && Number.isInteger(v) && v >= min ? v : fallback;
+    typeof v === 'number' && Number.isSafeInteger(v) && v >= min && v < 0x80000000 ? v : fallback;
   return {
     version: 1,
     usedReceiveHigh: int(r.usedReceiveHigh, -1, -1),
@@ -226,13 +228,12 @@ export class UtxoAddressBook {
 
   /** Current book (read-only snapshot). */
   async read(): Promise<UtxoAddressBookState> {
-    const read = async (enrolled = false) => {
-      if (!enrolled) return parseState(await this.storage.get(this.key));
-      const raw = await this.storage.readPresence?.(this.key);
-      if (!raw?.present || !validState(raw.value)) throw new LtcLedgerRefusal('address_book_missing_or_corrupt');
-      return parseState(raw.value);
-    };
-    return withUtxoBookMutation(this.storage,this.fingerprint,this.asset,read,this.ltcLease);
+    this.ltcLease?.assertCurrent();
+    const enrolled = await readUtxoBookEnrollment(this.storage, this.fingerprint, this.asset);
+    const raw = await this.storage.readPresence?.(this.key);
+    this.ltcLease?.assertCurrent();
+    if (enrolled && (!raw?.present || !validState(raw.value))) throw new LtcLedgerRefusal('address_book_missing_or_corrupt');
+    return parseState(raw?.present ? raw.value : undefined);
   }
 
   /**
@@ -240,7 +241,7 @@ export class UtxoAddressBook {
    * persist, and return the mutator's result. Serialized so concurrent callers
    * observe each other's writes (mirrors `SessionStateStore.update`).
    */
-  private runExclusive<T>(mutator: (s: UtxoAddressBookState) => { next: UtxoAddressBookState; result: T }): Promise<T> {
+  private runExclusive<T>(mutator: (s: UtxoAddressBookState) => { next: UtxoAddressBookState; result: T }, defer = false): Promise<T> {
     const run = async (enrolled = false): Promise<T> => {
       const raw = enrolled ? await this.storage.readPresence?.(this.key) : undefined;
       if (enrolled && (!raw?.present || !validState(raw.value))) throw new LtcLedgerRefusal('address_book_missing_or_corrupt');
@@ -255,7 +256,7 @@ export class UtxoAddressBook {
       }
       return result;
     };
-    const guarded = () => withUtxoBookMutation(this.storage,this.fingerprint,this.asset,run,this.ltcLease);
+    const guarded = () => withUtxoBookMutation(this.storage,this.fingerprint,this.asset,run,this.ltcLease,defer);
     const p = this.chain.then(guarded, guarded);
     // Keep the chain alive across rejections so one failing op doesn't strand
     // every subsequent queued op.
@@ -280,10 +281,11 @@ export class UtxoAddressBook {
    * callers wanting "show me a fresh one" call this, callers wanting "what am I
    * showing" call {@link currentReceiveIndex}.
    */
-  async advanceReceive(): Promise<number> {
+  async advanceReceive(assertCurrent?: () => void): Promise<number> {
     return this.runExclusive((s) => {
+      assertCurrent?.();
       const candidate = Math.max(s.receiveHigh, s.usedReceiveHigh) + 1;
-      if (candidate > s.usedReceiveHigh + GAP_LIMIT) {
+      if (candidate >= 0x80000000 || candidate > s.usedReceiveHigh + GAP_LIMIT) {
         throw new GapLimitError(candidate, s.usedReceiveHigh);
       }
       return { next: { ...s, receiveHigh: candidate }, result: candidate };
@@ -296,15 +298,16 @@ export class UtxoAddressBook {
    * index is a no-op. This is what unlocks further {@link advanceReceive}
    * calls (the gap window slides forward as real funds land).
    */
-  async markReceiveUsed(index: number): Promise<void> {
+  async markReceiveUsed(index: number, assertCurrent?: () => void, defer = false): Promise<void> {
     if (!Number.isInteger(index) || index < 0) return;
     await this.runExclusive((s) => {
+      assertCurrent?.();
       if (index <= s.usedReceiveHigh) return { next: s, result: undefined };
       // Keep the visible receive pointer at/ahead of the highest used index so
       // the user is never shown an address that already received funds.
       const receiveHigh = Math.max(s.receiveHigh, index + 1);
       return { next: { ...s, usedReceiveHigh: index, receiveHigh }, result: undefined };
-    });
+    }, defer);
   }
 
   /**
@@ -320,6 +323,16 @@ export class UtxoAddressBook {
     });
   }
 
+  /** Commit the reviewed change address immediately before submitting the wire. */
+  async commitChange(index: number, assertCurrent: () => void): Promise<void> {
+    await this.runExclusive((s) => {
+      assertCurrent();
+      if (index !== s.changeNext) throw new Error('The change address was reserved by another payment. Review a new quote.');
+      if (index > s.changeUsedHigh + GAP_LIMIT) throw new Error('The change address gap is full. Wait for a payment to appear in Activity.');
+      return { next: { ...s, changeNext: index + 1 }, result: undefined };
+    });
+  }
+
   /**
    * Record that a CHANGE index was observed with on-chain activity. Raises
    * `changeUsedHigh` monotonically, and drags `changeNext` past it so the next
@@ -332,9 +345,10 @@ export class UtxoAddressBook {
    * and unselectable by any in-app spend, while an external wallet restored
    * from the same seed finds it immediately.
    */
-  async markChangeUsed(index: number): Promise<void> {
+  async markChangeUsed(index: number, assertCurrent?: () => void, defer = false): Promise<void> {
     if (!Number.isInteger(index) || index < 0) return;
     await this.runExclusive((s) => {
+      assertCurrent?.();
       if (index <= s.changeUsedHigh && index < s.changeNext) {
         return { next: s, result: undefined };
       }
@@ -347,7 +361,7 @@ export class UtxoAddressBook {
         },
         result: undefined,
       };
-    });
+    }, defer);
   }
 
   /**
@@ -432,8 +446,11 @@ export async function buildUtxoScanRefs(
   book: UtxoAddressBook,
   asset: UtxoBookAsset,
   accountXpub: string,
+  includeGap = true,
 ): Promise<UtxoAddressRef[]> {
-  const [recv, chg] = await Promise.all([book.receiveScanIndices(), book.changeScanIndices()]);
+  const state = await book.read();
+  const recv = range0(Math.max(state.receiveHigh, state.usedReceiveHigh) + (includeGap ? GAP_LIMIT : 0));
+  const chg = range0(Math.max(state.changeNext - 1, state.changeUsedHigh) + (includeGap ? GAP_LIMIT + 1 : 0));
   const refs: UtxoAddressRef[] = [];
   for (const i of recv) {
     refs.push({ address: utxoAddressAt(asset, accountXpub, 0, i), masterPath: bip84MasterPath(asset, 0, i) });
@@ -477,6 +494,8 @@ export async function recordUtxoActivity(
   book: UtxoAddressBook,
   refs: readonly UtxoAddressRef[],
   activeAddresses: Iterable<string>,
+  assertCurrent?: () => void,
+  defer = false,
 ): Promise<void> {
   const pathByAddress = new Map(refs.map((r) => [r.address, r.masterPath]));
   let receiveHigh = -1;
@@ -491,6 +510,60 @@ export async function recordUtxoActivity(
   }
   // One write per chain rather than one per address: both marks are monotonic,
   // so only the highest matters.
-  if (receiveHigh >= 0) await book.markReceiveUsed(receiveHigh);
-  if (changeHigh >= 0) await book.markChangeUsed(changeHigh);
+  if (receiveHigh >= 0) await book.markReceiveUsed(receiveHigh, assertCurrent, defer);
+  if (changeHigh >= 0) await book.markChangeUsed(changeHigh, assertCurrent, defer);
+}
+
+/** Follow historical use on both branches until a full trailing gap is empty. */
+export async function discoverUtxoAddresses(
+  book: UtxoAddressBook,
+  asset: UtxoBookAsset,
+  accountXpub: string,
+  readActivity: (addresses: string[]) => Promise<ApiResponse<{ addresses: UtxoAddressActivity[] }>>,
+  assertCurrent: () => void,
+  requirePersistence = false,
+): Promise<UtxoAddressRef[]> {
+  const state = await book.read();
+  let receiveUsed = state.usedReceiveHigh;
+  let changeUsed = state.changeUsedHigh;
+  const receive: UtxoAddressRef[] = [];
+  const change: UtxoAddressRef[] = [];
+  const active = new Set<string>();
+  for (let round = 0; round < 32; round++) {
+    const page: UtxoAddressRef[] = [];
+    const append = (branch: 0 | 1, refs: UtxoAddressRef[], end: number) => {
+      for (let index = refs.length; index <= Math.min(end, 0x7fffffff); index++) {
+        const ref = { address: utxoAddressAt(asset, accountXpub, branch, index), masterPath: bip84MasterPath(asset, branch, index) };
+        refs.push(ref);
+        page.push(ref);
+      }
+    };
+    append(0, receive, Math.max(state.receiveHigh, receiveUsed + GAP_LIMIT));
+    append(1, change, Math.max(state.changeNext - 1, changeUsed + GAP_LIMIT));
+    if (!page.length) {
+      assertCurrent();
+      if (receiveUsed > state.usedReceiveHigh || changeUsed > state.changeUsedHigh) {
+        const persist = recordUtxoActivity(book, [...receive, ...change], active, assertCurrent, !requirePersistence);
+        if (requirePersistence) await persist;
+        else await persist.catch(() => undefined);
+      }
+      return [...receive, ...change];
+    }
+    assertCurrent();
+    const response = await readActivity(page.map((ref) => ref.address));
+    assertCurrent();
+    const rows = response.data?.addresses;
+    if (response.error || !rows || rows.length !== page.length ||
+        !rows.every((row, i) => row.address === page[i]?.address && typeof row.used === 'boolean'))
+      throw new Error(response.error ?? 'The backend returned incomplete address activity.');
+    for (let i = 0; i < page.length; i++) {
+      if (!rows[i]!.used) continue;
+      const ref = page[i]!;
+      active.add(ref.address);
+      const position = parseBip84MasterPath(ref.masterPath)!;
+      if (position.change === 0) receiveUsed = Math.max(receiveUsed, position.index);
+      else changeUsed = Math.max(changeUsed, position.index);
+    }
+  }
+  throw new Error('Address discovery exceeded its scan limit. The balance is unknown.');
 }

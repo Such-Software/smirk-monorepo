@@ -393,12 +393,15 @@ export function createWalletUtxoMethods(client: ApiClient): WalletUtxoMethods {
       if (client.getWalletApiStyle() !== 'namespaced' || !Number.isSafeInteger(maxAddresses) || maxAddresses < 1) {
         return { error: 'Address discovery is unavailable on this backend.' };
       }
+      const generation = client.getBackendGeneration();
       const rows: UtxoAddressActivity[] = [];
       const limit = Math.min(maxAddresses, UTXO_MULTI_MAX_ADDRESSES);
       for (const batch of batched([...new Set(addresses)], limit)) {
+        if (generation !== client.getBackendGeneration()) return { error: 'The backend changed during address discovery.' };
         const response = await client.request<{ asset: string; addresses: UtxoAddressActivity[] }>(
           '/wallet/utxo/activity_multi', { method: 'POST', body: JSON.stringify({ asset, addresses: batch }) },
         );
+        if (generation !== client.getBackendGeneration()) return { error: 'The backend changed during address discovery.' };
         if (response.error || !response.data) return errorEnvelope(response, 'Address discovery failed.');
         const page = response.data.addresses;
         if (response.data.asset !== asset || !Array.isArray(page) || page.length !== batch.length ||

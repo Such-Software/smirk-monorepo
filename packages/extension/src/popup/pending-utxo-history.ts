@@ -18,7 +18,7 @@ export async function readPendingUtxoHistory(
   providers: Pick<ChainProviderRegistry, 'utxo'>,
   addresses: { btc: string; ltc: string },
   entries: readonly PendingOutgoingTx[],
-  refs: { btc?: UtxoAddressRef[]; ltc?: UtxoAddressRef[] } | undefined,
+  refs: { btc?: UtxoAddressRef[]; ltc?: UtxoAddressRef[] } | ((asset: 'btc' | 'ltc') => Promise<UtxoAddressRef[] | undefined>) | undefined,
 ): Promise<Partial<Record<'btc' | 'ltc', UtxoTxStatus[] | null>>> {
   const out: Partial<Record<'btc' | 'ltc', UtxoTxStatus[] | null>> = {};
   await Promise.all(
@@ -26,7 +26,7 @@ export async function readPendingUtxoHistory(
       .filter((asset) => entries.some((e) => e.asset === asset))
       .map(async (asset) => {
         try {
-          const set = refs?.[asset];
+          const set = typeof refs === 'function' ? await refs(asset) : refs?.[asset];
           const r =
             set && set.length > 0
               ? await providers.utxo(asset).getHistoryMulti(set.map((x) => x.address))

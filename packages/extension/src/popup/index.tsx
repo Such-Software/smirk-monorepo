@@ -54,10 +54,6 @@ import {
   reconcileAfterBalanceRefresh,
   utxoAvailableDeduction,
   chainProviders,
-  btcLtcFreshAddrsEnabled,
-  UtxoAddressBook,
-  buildUtxoScanRefs,
-  recordUtxoActivity,
   type UtxoAddressRef,
   fallbackFeeTiers,
   deriveNostrIdentity,
@@ -193,6 +189,7 @@ import {
 } from '@smirk/ui';
 import { listAssets, mustGetAsset } from '@smirk/assets';
 import { resolveTipRecipient, shortNpubFromHex } from './tip-recipient';
+import { currentUtxoReceiveAddress, issueUtxoReceiveAddress, readUtxoScan, utxoReceiveLimit } from './receive-utxo';
 import { readPendingUtxoHistory } from './pending-utxo-history';
 import { send } from './send-handler';
 import { WowPaymentRecoveryPanel } from './wow-payment-recovery-panel';
@@ -562,52 +559,15 @@ async function computeGrinRewindHash(wallet: UnlockedWallet): Promise<string | u
   }
 }
 
-/**
- * BTC/LTC multi-address scan context for a balance fetch: the `(address, path)`
- * refs to read, plus the callback that folds observed activity back into the
- * address book.
- *
- * Returns `null` whenever `ENABLE_BTCLTC_FRESH_ADDRS` is off (the default) or
- * the session predates account xpubs. The balance path then reads the single
- * primary address, exactly as it does today.
- *
- * Supplying the refs here is what keeps the BALANCE and the SEND path agreeing:
- * `send-handler` already spends across the whole book, so a balance read of the
- * primary address alone would show less money than the wallet can actually
- * spend. Reporting activity back is what makes both gap windows slide, so a
- * restored wallet discovers its change chain instead of leaving those outputs
- * out of every scan set.
- */
-async function buildUtxoScanContext(wallet: UnlockedWallet): Promise<{
-  refs: { btc?: UtxoAddressRef[]; ltc?: UtxoAddressRef[] };
-  onUtxoActivity: (asset: 'btc' | 'ltc', active: string[]) => Promise<void>;
-} | null> {
-  if (!btcLtcFreshAddrsEnabled()) return null;
-  const refs: { btc?: UtxoAddressRef[]; ltc?: UtxoAddressRef[] } = {};
-  const books = new Map<'btc' | 'ltc', UtxoAddressBook>();
-  for (const asset of ['btc', 'ltc'] as const) {
-    const xpub = (wallet.keys as unknown as Record<string, { accountXpub?: string }>)[asset]
-      ?.accountXpub;
-    if (typeof xpub !== 'string') continue;
-    const book = new UtxoAddressBook(storage, wallet.fingerprint, asset);
-    books.set(asset, book);
-    refs[asset] = await buildUtxoScanRefs(book, asset, xpub);
-  }
-  if (!refs.btc && !refs.ltc) return null;
-  return {
-    refs,
-    onUtxoActivity: async (asset, active) => {
-      const book = books.get(asset);
-      const set = refs[asset];
-      if (!book || !set) return;
-      await recordUtxoActivity(book, set, active);
-    },
+/** Reuse each asset's discovery result for balances and pending transaction reconciliation. */
+function utxoScanForRefresh(wallet: UnlockedWallet) {
+  const scans = new Map<'btc' | 'ltc', Promise<UtxoAddressRef[] | undefined>>();
+  return (asset: 'btc' | 'ltc') => {
+    const scan = scans.get(asset) ?? readUtxoScan(wallet, asset).then((result) => result?.refs);
+    scans.set(asset, scan);
+    return scan;
   };
 }
-
-
-
-
 
 /**
  * The desktop app runs this same popup bundle behind a chrome shim, where the
@@ -1562,9 +1522,7 @@ function App() {
         (a) => a.id,
       );
       const grinRewindHash = await computeGrinRewindHash(wallet);
-      // BTC/LTC scan set + gap discovery. `null` (and therefore no extra keys
-      // at all) whenever ENABLE_BTCLTC_FRESH_ADDRS is off, which is the default.
-      const utxoScan = await buildUtxoScanContext(wallet);
+      const resolveUtxoAddressRefs = utxoScanForRefresh(wallet);
       if (!scope.current()) return;
       const balances = await fetchAllBalances(wallet, bootstrap, {
         verifyKeyImage,
@@ -1579,9 +1537,7 @@ function App() {
         // Only meaningful once the wallet can hold subaddress outputs. With the
         // flag off this is false and the spent-output filter is unchanged.
         strictSpentSubaddrIndex: subaddressReceiveEnabled(),
-        ...(utxoScan
-          ? { utxoAddressRefs: utxoScan.refs, onUtxoActivity: utxoScan.onUtxoActivity }
-          : {}),
+        resolveUtxoAddressRefs,
         visibleAssetIds: visible,
         backendUrl: scope.url,
         ...(grinRewindHash ? { grinRewindHash } : {}),
@@ -1691,9 +1647,7 @@ function App() {
       const loaded = await store.load();
       const visible = visibleAssetIds(loaded, listAssets()).map((a) => a.id);
       const grinRewindHash = await computeGrinRewindHash(wallet);
-      // BTC/LTC scan set + gap discovery. `null` (and therefore no extra keys
-      // at all) whenever ENABLE_BTCLTC_FRESH_ADDRS is off, which is the default.
-      const utxoScan = await buildUtxoScanContext(wallet);
+      const resolveUtxoAddressRefs = utxoScanForRefresh(wallet);
       if (!scope.current()) return;
       // In parallel with the balances. Order does not matter: Home never
       // deducts less than the backend's own mempool debit, so a history read
@@ -1702,7 +1656,7 @@ function App() {
         chainProviders,
         wallet.addresses,
         loaded.pendingOutgoing ?? [],
-        utxoScan?.refs,
+        resolveUtxoAddressRefs,
       );
       const balances = await fetchAllBalances(wallet, bootstrap, {
         verifyKeyImage,
@@ -1717,9 +1671,7 @@ function App() {
         // Only meaningful once the wallet can hold subaddress outputs. With the
         // flag off this is false and the spent-output filter is unchanged.
         strictSpentSubaddrIndex: subaddressReceiveEnabled(),
-        ...(utxoScan
-          ? { utxoAddressRefs: utxoScan.refs, onUtxoActivity: utxoScan.onUtxoActivity }
-          : {}),
+        resolveUtxoAddressRefs,
         visibleAssetIds: visible,
         backendUrl: scope.url,
         ...(grinRewindHash ? { grinRewindHash } : {}),
@@ -3721,36 +3673,20 @@ function HomeRouter({
         assetIds={visibleAssetIds(sessionState, listAssets(), caps)
           .filter((a) => a.receivable && !skippedAsset(a.id))
           .map((a) => a.id)}
-        // PURE READ. This closure is re-created every render, so ShowAddress's
-        // address effect re-fires every render; `resolveAddressForAsset` never
-        // advances the issuance counter, which is what keeps the displayed
-        // address stable instead of burning a subaddress per frame.
-        // The backend URL scopes the issuance counter: a ceiling one instance's
-        // LWS granted says nothing about another's, so switching backends must
-        // not reuse it.
         resolveAddress={(assetId) => {
           if (restoreContext) assertRestoreAssetReady(restoreContext, api, assetId);
+          if (assetId === 'btc' || assetId === 'ltc') return currentUtxoReceiveAddress(wallet, assetId);
           return resolveAddressForAsset(wallet, assetId, api.getBaseUrl());
         }}
-        // Only XMR/WOW have subaddresses, and only with the flag on. Flag off
-        // (the default) means the button never renders and the screen behaves
-        // exactly as it does today.
-        // Also requires a REAL bootstrap. When a cached balance snapshot exists
-        // the session is seeded with `bootstrap.userId: ''` as a placeholder so
-        // the render path has something to work with while the authenticated
-        // bootstrap is still in flight. During that window the wallet looks
-        // signed in (a balance is on screen) but provisioning cannot be
-        // authorized, so offering the button would only produce a refusal.
         canIssueNewAddress={(assetId) =>
-          (assetId === 'xmr' || assetId === 'wow') &&
-          subaddressReceiveEnabled() &&
-          !!session?.bootstrap?.userId
+          !!session?.bootstrap?.userId && (
+            assetId === 'btc' || assetId === 'ltc'
+              ? !!utxoReceiveLimit(caps, assetId) && !!wallet.keys[assetId]?.accountXpub
+              : (assetId === 'xmr' || assetId === 'wow') && subaddressReceiveEnabled()
+          )
         }
-        onNewAddress={(assetId) => {
+        onNewAddress={async (assetId) => {
           if (restoreContext) assertRestoreAssetReady(restoreContext, api, assetId);
-          if (assetId !== 'xmr' && assetId !== 'wow') {
-            return Promise.reject(new Error(`No fresh-address support for ${assetId}`));
-          }
           // Defence in depth: the button is hidden without a userId, but a
           // stale render could still get here. Say something a user can act on
           // rather than surfacing the internal "no active session".
@@ -3760,6 +3696,8 @@ function HomeRouter({
               new Error('Still finishing sign-in. Try again in a moment.'),
             );
           }
+          if (assetId === 'btc' || assetId === 'ltc') return issueUtxoReceiveAddress(wallet, assetId);
+          if (assetId !== 'xmr' && assetId !== 'wow') throw new Error(`No fresh-address support for ${assetId}`);
           return issueNewReceiveAddress(
             wallet,
             assetId,
@@ -3767,12 +3705,8 @@ function HomeRouter({
             api.getBaseUrl(),
           );
         }}
-        // Keeps the primary address reachable behind an advanced disclosure
-        // while a subaddress is on screen. `null` for every other asset: they
-        // have no separate primary, and this runs on each render, so a Grin
-        // slatepack re-derivation here would be pure waste.
         resolvePrimaryAddress={(assetId) =>
-          assetId === 'xmr' || assetId === 'wow'
+          assetId === 'btc' || assetId === 'ltc' || assetId === 'xmr' || assetId === 'wow'
             ? primaryAddressForAsset(wallet, assetId)
             : null
         }

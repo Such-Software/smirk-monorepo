@@ -24,6 +24,7 @@ import {exactCryptonoteFeePlan} from './cryptonote-fee-plan';
  */
 
 import { admitControlledSend, CheckpointRefusal, controlledFailure, sanitizeControlledResult, preparedSend, submitControlled, utxoTransactionId, type AdmittedSend, type ControlledSend } from './send-broadcast-checkpoint';
+import { readUtxoScan } from './receive-utxo';
 import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 import { enterOrdinaryPrivacySpend, WowEnrollmentConfirmationRefusal } from './ordinary-wow-enrollment';
@@ -42,10 +43,6 @@ import {
   readBackendConfig,
   smirkBackendBinding,
   applyRelayFloor,
-  btcLtcFreshAddrsEnabled,
-  UtxoAddressBook,
-  buildUtxoScanRefs,
-  recordUtxoActivity,
   utxoAddressAt,
   type UnlockedWallet,
   fetchDecoyRings,
@@ -310,17 +307,10 @@ async function sendBtcLtc(
     return { ok: false, error: `No ${asset.toUpperCase()} address in wallet` };
   }
 
-  // Fresh-address mode is opt-in (ENABLE_BTCLTC_FRESH_ADDRS) AND requires the
-  // account xpub (present on every v3 unlock; absent on a pre-xpub session
-  // cache, which self-heals to a re-unlock). With it off (the default) this
-  // whole function behaves exactly as before: one address, fixed `/0/0` path,
-  // change back to the from-address.
-  const accountXpub = (
-    wallet.keys as unknown as Record<string, { accountXpub?: string }>
-  )[asset]?.accountXpub;
   const provider = ltcLease?.provider ?? chainProviders.utxo(asset);
   ltcLease?.assertCurrent();
-  const freshEnabled = btcLtcFreshAddrsEnabled() && typeof accountXpub === 'string';
+  const scan = await readUtxoScan(wallet, asset, ltcLease);
+  const refs = scan?.refs;
   const coin = asset === 'btc' ? 0 : 2;
   const singlePath = `m/84'/${coin}'/0'/0/0`;
 
@@ -343,25 +333,12 @@ async function sendBtcLtc(
     address?: string;
   };
   let fetchedUtxos: WalletUtxo[];
-  const book = freshEnabled ? new UtxoAddressBook(storage, wallet.fingerprint, asset, ltcLease) : null;
-  if (freshEnabled && book) {
-    const refs = await buildUtxoScanRefs(book, asset, accountXpub as string);
+  if (refs) {
     const resp = await provider.listOutputsMulti(refs);
     if (resp.error || !resp.data) {
       return { ok: false, error: resp.error ?? 'Failed to fetch UTXOs' };
     }
     fetchedUtxos = resp.data.utxos;
-    // Gap discovery, free of charge: every address the listing came back with
-    // is an address that holds money, so mark its index used and slide the
-    // receive / change windows forward. Enrolled LTC requires the strict
-    // book write and readback; legacy discovery remains best-effort.
-    try {
-      const active = fetchedUtxos.map((u) => u.address).filter((a): a is string => !!a);
-      if (active.length > 0) await recordUtxoActivity(book, refs, active);
-    } catch (e) {
-      if (ltcLease?.mode === 'ledger') throw e;
-      if (!controlled) console.warn('[smirk] utxo activity record failed', e);
-    }
   } else {
     const utxosResp = await provider.listOutputs(fromAddress);
     if (utxosResp.error || !utxosResp.data) {
@@ -370,6 +347,7 @@ async function sendBtcLtc(
     fetchedUtxos = utxosResp.data.utxos;
   }
 
+  if (ltcLease?.mode === 'ledger') await scan?.book.read();
   ltcLease?.assertCurrent();
   const held = ltcLease?.excludedInputs() ?? new Set<string>();
   const utxos = fetchedUtxos.filter((u) => !excludeInputs.has(`${u.txid}:${u.vout}`) && !held.has(`${u.txid}:${u.vout}`));
@@ -391,9 +369,10 @@ async function sendBtcLtc(
   // is never re-derived from the amount or re-guessed (money gate G9).
   const tagByOutpoint = new Map<string, { masterPath: string; ownerAddress?: string }>();
   for (const u of utxos) {
+    if (refs && (!u.masterPath || !u.address)) return { ok: false, error: 'An input is missing its owning address.' };
     tagByOutpoint.set(`${u.txid}:${u.vout}`, {
-      masterPath: freshEnabled ? u.masterPath ?? singlePath : singlePath,
-      ...(freshEnabled && u.address ? { ownerAddress: u.address } : {}),
+      masterPath: refs ? u.masterPath! : singlePath,
+      ...(refs && u.address ? { ownerAddress: u.address } : {}),
     });
   }
 
@@ -413,23 +392,9 @@ async function sendBtcLtc(
     selection = r;
   }
 
-  // 2b. Change destination. Fresh mode reserves a fresh `/1/j` change address
-  //     BEFORE broadcast (monotonic, mutex-guarded) so change stops clustering
-  //     back onto the receive address. Only reserve when there IS change, so a
-  //     no-change (or dust-dropped) send never burns an index. Flag-off keeps
-  //     change on the from-address exactly as before.
-  let changeAddress = fromAddress;
-  if (freshEnabled && book && selection.changeSat > 0) {
-    try {
-      const j = await book.reserveChange();
-      changeAddress = utxoAddressAt(asset, accountXpub as string, 1, j);
-    } catch (e) {
-      return {
-        ok: false,
-        error: `Reserve change address failed: ${e instanceof Error ? e.message : String(e)}`,
-      };
-    }
-  }
+  // Quote the next change address without reserving it. A canceled quote leaves the gap intact.
+  const changeIndex = scan?.freshChange && selection.changeSat > 0 ? (await scan.book.read()).changeNext : undefined;
+  const changeAddress = changeIndex === undefined ? fromAddress : utxoAddressAt(asset, scan!.xpub, 1, changeIndex);
 
   // Detach selected public inputs from a mutable provider response before review.
   selection = JSON.parse(JSON.stringify(selection));
@@ -547,6 +512,17 @@ async function sendBtcLtc(
   feeApproval.assertCurrent(exactPlan);
   assertSignedUtxoFeePlan(txHex,{asset,inputs:selection.inputs.map(input=>({...input,ownerAddress:tagByOutpoint.get(`${input.txid}:${input.vout}`)?.ownerAddress??fromAddress})),
     destination:toAddress,amount:selection.recipientSat,changeAddress,change:selection.changeSat,fee:selection.feeSat,...memo!==undefined?{memo}:{}});
+  const commitChange = async () => {
+    const current = () => {
+      feeApproval.assertCurrent(exactPlan);
+      ltcLease?.assertCurrent();
+      controlled?.assertCurrent();
+    };
+    current();
+    if (scan && changeIndex !== undefined) await scan.book.commitChange(changeIndex, current);
+    current();
+  };
+
   let txid: string;
   if (controlled) {
     try {
@@ -558,7 +534,7 @@ async function sendBtcLtc(
         inputIds: selection.inputs.map((i) => `${i.txid}:${i.vout}`), signedWire: txHex, txid,
       });
       const result = await submitControlled(controlled, statement, async () => {
-        ltcLease?.assertCurrent();
+        await commitChange();
         if (operation) return (await operation.submit(txHex)).ok;
         const response = await provider.broadcast(txHex);
         return !response.error && response.data?.txid === txid;
@@ -566,6 +542,7 @@ async function sendBtcLtc(
       if (!result.ok) return result;
     } catch (error) { return controlledFailure(error); }
   } else if (operation) {
+    await commitChange();
     const result = await operation.submit(txHex);
     if (!result.ok) {
       const relayWarning = utxoRelayWarning(result.relayWarning);
@@ -586,7 +563,7 @@ async function sendBtcLtc(
       error: 'The broadcast reply could not be verified. Check Activity before trying again.',
     };
     assertOperationSession(wallet);
-    ltcLease?.assertCurrent();
+    await commitChange();
     try {
       const broadcast = await provider.broadcast(txHex);
       const reported = broadcast.data?.txid;

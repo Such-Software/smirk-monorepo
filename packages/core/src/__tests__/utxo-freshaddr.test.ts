@@ -39,6 +39,8 @@ import {
   GAP_LIMIT,
   bip84MasterPath,
   buildUtxoScanRefs,
+  discoverUtxoAddresses,
+  utxoAddressAt,
   parseBip84MasterPath,
   recordUtxoActivity,
 } from '../utxo-addressbook';
@@ -354,4 +356,64 @@ test('a v3-derived-keys session cache passes parseSessionCache after serialize',
   const cache = { ...sessionCacheFixture(), keys };
   const parsed = parseSessionCache(cache);
   assert.notEqual(parsed, null);
+});
+
+
+test('a fresh profile discovers BTC and LTC funds past spent addresses on both branches', async () => {
+  const keys = deriveAllKeys(ABANDON, '', 3);
+  for (const asset of ['btc', 'ltc'] as const) {
+    const storage = new InMemoryStorage();
+    const book = new UtxoAddressBook(storage, 'fixture-wallet', asset);
+    const xpub = keys[asset].accountXpub!;
+    const branches = [0, 1] as const;
+    const used = new Map(branches.flatMap((branch) => [
+      [utxoAddressAt(asset, xpub, branch, 19), 0],
+      [utxoAddressAt(asset, xpub, branch, 39), 12345],
+    ] as const));
+    const queried = new Set<string>();
+    let rounds = 0;
+    const refs = await discoverUtxoAddresses(book, asset, xpub, async (addresses) => {
+      rounds++;
+      for (const address of addresses) {
+        assert.equal(queried.has(address), false);
+        queried.add(address);
+      }
+      return { data: { addresses: addresses.map(address => ({
+        address,
+        used: used.has(address),
+        confirmed: used.get(address) ?? 0,
+        unconfirmed: 0,
+      })) } };
+    }, () => undefined, true);
+    assert.equal(rounds, 3);
+    assert.equal(refs.length, 120);
+    const reopened = new UtxoAddressBook(storage, 'fixture-wallet', asset);
+    assert.deepEqual(await reopened.read(), { version: 1, usedReceiveHigh: 39, receiveHigh: 40, changeNext: 40, changeUsedHigh: 39 });
+    // A backend with no receive capability can still list every previously known leaf.
+    const known = await buildUtxoScanRefs(reopened, asset, xpub, false);
+    for (const address of used.keys()) assert.ok(known.some(ref => ref.address === address));
+  }
+});
+
+test('a canceled change quote consumes no index and a stale commitment cannot reuse it', async () => {
+  const storage = new InMemoryStorage();
+  const book = new UtxoAddressBook(storage, 'fixture-wallet', 'btc');
+  const changes = await Promise.all(Array.from({ length: 25 }, () => book.read()));
+  assert.ok(changes.every(state => state.changeNext === 0));
+  const decisions = await Promise.allSettled([book.commitChange(0, () => undefined), book.commitChange(0, () => undefined)]);
+  assert.deepEqual(decisions.map(result => result.status), ['fulfilled', 'rejected']);
+  assert.equal((await book.read()).changeNext, 1);
+});
+
+
+test('recovery-only profiles can read the receive book and refuse activity writes', async () => {
+  for (const marker of ['smirk_native_settlement_quarantine_v1', 'smirk_follower_recovery_only_v1']) {
+    const storage = new InMemoryStorage();
+    const book = new UtxoAddressBook(storage, 'fixture-wallet', 'ltc');
+    await storage.set(marker, { state: 'quarantined' });
+    assert.equal(await book.currentReceiveIndex(), 0);
+    await assert.rejects(() => book.markReceiveUsed(0), /book_recovery_profile/);
+    await assert.rejects(() => book.advanceReceive(), /book_recovery_profile/);
+    assert.equal(await book.currentReceiveIndex(), 0);
+  }
 });

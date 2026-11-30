@@ -37,6 +37,7 @@ function mockClient(respond: Responder): { client: ApiClient; log: RequestLog[] 
   const log: RequestLog[] = [];
   const client = {
     getWalletApiStyle: () => 'namespaced' as const,
+    getBackendGeneration: () => 0,
     request: (path: string, init?: { body?: string }) => {
       const body = JSON.parse(init?.body ?? '{}') as Record<string, unknown>;
       log.push({ path, body });
@@ -280,4 +281,17 @@ test('address discovery never returns partial progress as a complete scan', asyn
   const result = await createWalletUtxoMethods(client).getUtxoActivityMulti('ltc', ['a'], 1);
   assert.equal(result.data, undefined);
   assert.match(result.error!, /incomplete/);
+});
+
+
+test('activity discovery never continues an address batch on a switched backend', async () => {
+  let generation = 1;
+  const { client, log } = mockClient((_path, body) => {
+    generation++;
+    return { data: { asset: body.asset, addresses: [] } };
+  });
+  client.getBackendGeneration = () => generation;
+  const result = await createWalletUtxoMethods(client).getUtxoActivityMulti('btc', addrs(3), 2);
+  assert.match(result.error!, /backend changed/);
+  assert.equal(log.length, 1);
 });

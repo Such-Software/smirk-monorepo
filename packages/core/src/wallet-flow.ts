@@ -540,6 +540,9 @@ export interface FetchBalancesOptions {
    */
   utxoAddressRefs?: { btc?: UtxoAddressRef[]; ltc?: UtxoAddressRef[] };
 
+  /** Resolve the wallet's known and discovered address set independently per asset. */
+  resolveUtxoAddressRefs?: (asset: 'btc' | 'ltc') => Promise<UtxoAddressRef[] | undefined>;
+
   /**
    * Report which of the supplied {@link utxoAddressRefs} were observed holding
    * on-chain activity, per asset. The host folds these back into its address
@@ -634,29 +637,23 @@ export async function fetchAllBalances(
         )
       : p;
 
+  const readUtxoBalance = async (asset: 'btc' | 'ltc') => {
+    const refs = options.resolveUtxoAddressRefs
+      ? await options.resolveUtxoAddressRefs(asset)
+      : btcLtcFreshAddrsEnabled() ? options.utxoAddressRefs?.[asset] : undefined;
+    return fetchUtxoBalance(providers, asset, wallet.addresses[asset], refs, options.onUtxoActivity);
+  };
   const [btc, ltc, xmr, wow, grin] = await Promise.all([
     tap(
       'btc',
       visible('btc')
-        ? fetchUtxoBalance(
-            providers,
-            'btc',
-            wallet.addresses.btc,
-            options.utxoAddressRefs?.btc,
-            options.onUtxoActivity,
-          )
+        ? readUtxoBalance('btc')
         : Promise.resolve(zero),
     ),
     tap(
       'ltc',
       visible('ltc')
-        ? fetchUtxoBalance(
-            providers,
-            'ltc',
-            wallet.addresses.ltc,
-            options.utxoAddressRefs?.ltc,
-            options.onUtxoActivity,
-          )
+        ? readUtxoBalance('ltc')
         : Promise.resolve(zero),
     ),
     tap(
@@ -730,11 +727,8 @@ async function fetchUtxoBalance(
   refs?: UtxoAddressRef[],
   onUtxoActivity?: (asset: 'btc' | 'ltc', activeAddresses: string[]) => void | Promise<void>,
 ): Promise<AssetBalance> {
-  // Multi-address aggregation only when the fresh-address flag is ON and the
-  // host actually supplied a ref set. Otherwise (default, and always flag-off)
-  // read the single primary address exactly as before; index 0's funds are
-  // in the ref set too, so nothing is hidden either way.
-  const useMulti = btcLtcFreshAddrsEnabled() && refs !== undefined && refs.length > 0;
+  // A supplied set includes the primary address and all locally known leaves.
+  const useMulti = refs !== undefined && refs.length > 0;
   if (!useMulti) {
     const single = await providers.utxo(asset).getBalance(address);
     if (single.error || !single.data) {

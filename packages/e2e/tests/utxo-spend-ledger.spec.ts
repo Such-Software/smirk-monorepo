@@ -21,6 +21,7 @@ import { WalletKeystore } from './packages/core/src/keystore';
 import { Transaction } from '@scure/btc-signer';
 import { initialize, bitcoin } from './packages/wasm/src/index';
 import { api } from './packages/core/src/api';
+import { invalidateCapabilities } from './packages/core/src/api/capabilities-cache';
 import { chainProviders } from './packages/core/src/chain/registry';
 import { SmirkUtxoProvider } from './packages/core/src/chain/smirk-backend';
 import { createLtcSpendPlan, ltcLedgerLatchKey, LTC_LEDGER_DB } from './packages/core/src/payments/utxo-spend-ledger';
@@ -50,7 +51,7 @@ const { send } = await import('./packages/extension/src/popup/send-handler');
 const { dispatchSocialTip } = await import('./packages/extension/src/popup/tip-handler');
 const { sweepLegacyBtcLtc } = await import('./packages/core/src/migration');
 let wallet, provider, posts = 0, candidate = '11'.repeat(32), response = 'success', fault, pendingLegacy, releaseLegacy, installed = false;
-let signs = 0, bookFailure, bookReads = 0;
+let signs = 0, bookFailure, bookReads = 0, freshAddresses = false;
 let tipDrafts = 0, tipAttachments = 0, tipCancels = 0, tipDestination;
 let ledgerRequests = 0, ledgerGrants = 0, heldInputObserved = false, holdBroadcast = false, broadcastReady = false, releaseBroadcast;
 const originalBeginUtxoSpend = owner.beginUtxoSpend.bind(owner);
@@ -94,22 +95,28 @@ async function boot(password, create) {
  api.createSocialTip = async request => { tipDrafts++; tipDestination = request.tip_address; return {data:{tip_id:'public-fixture-tip'}}; };
  api.cancelSocialTip = async () => { tipCancels++; return {data:{ok:true}}; };
  api.attachSocialTipFunding = async () => { tipAttachments++; return {data:{ok:true}}; };
+ api.getCapabilities = async () => ({ data: { receive: freshAddresses ? { ltc: { activity_multi: true, max_addresses: 32 } } : {} } });
+ api.getUtxoActivityMulti = async (asset, addresses) => {
+  const key = 'smirk:utxo-addressbook:v1:' + wallet.fingerprint + ':ltc';
+  const failure = bookFailure;
+  bookFailure = undefined;
+  if (failure === 'corrupt') await storage.set(key, null);
+  if (failure === 'write') {
+   const write = storage.set.bind(storage);
+   storage.set = async (name, value) => { if (name === key) throw new Error('fixture book write refusal'); return write(name, value); };
+  }
+  if (failure === 'readback') {
+   const read = storage.readPresence.bind(storage);
+   storage.readPresence = async name => { if (name === key && ++bookReads === 2) return {present:true,value:null}; return read(name); };
+  }
+  return { data: { asset, addresses: addresses.map(address => ({ address, used: address === wallet.addresses.ltc, confirmed: 0, unconfirmed: 0 })) } };
+ };
  provider = new SmirkUtxoProvider('ltc', api);
  provider.listOutputs = async (address) => { if (pendingLegacy) {
   pendingLegacy();
   await new Promise(resolve => { releaseLegacy = resolve; });
  } return { data: { asset: 'ltc', address, utxos: [{ txid: candidate, vout: 0, value: 100000, height: 1 }] } }; };
  provider.listOutputsMulti = async () => {
-  const key = 'smirk:utxo-addressbook:v1:' + wallet.fingerprint + ':ltc';
-  if (bookFailure === 'corrupt') await storage.set(key, null);
-  if (bookFailure === 'write') {
-   const write = storage.set.bind(storage);
-   storage.set = async (name, value) => { if (name === key) throw new Error('fixture book write refusal'); return write(name, value); };
-  }
-  if (bookFailure === 'readback') {
-   const read = storage.readPresence.bind(storage);
-   storage.readPresence = async name => { if (name === key && ++bookReads === 2) return {present:true,value:null}; return read(name); };
-  }
   return {data:{asset:'ltc',utxos:[{txid:candidate,vout:0,value:100000,height:1,address:wallet.addresses.ltc,masterPath:"m/84'/2'/0'/0/0"}]}};
  };
  provider.estimateFee = async () => ({ data: { model: 'rate-estimate', normal: 2 } });
@@ -125,7 +132,8 @@ async function boot(password, create) {
 async function spend(options = {}) {
   if (options.candidate) candidate = options.candidate;
   if (options.response) response = options.response;
-  globalThis.__SMIRK_ENABLE_BTCLTC_FRESH_ADDRS__ = options.fresh === true;
+  freshAddresses = options.fresh === true;
+  invalidateCapabilities();
   const scoped = wallet.sessionSecrets;
   if (options.mnemonic) delete wallet.sessionSecrets;
   try {

@@ -5,12 +5,10 @@ import {
   peekCapabilities,
   capAllowsPrices,
   chainProviders,
-  btcLtcFreshAddrsEnabled,
-  UtxoAddressBook,
-  buildUtxoScanRefs,
   type UnlockedWallet,
 } from '@smirk/core';
-import { storage, walletKeystore } from '../singletons';
+import { readUtxoScan } from '../receive-utxo';
+import { walletKeystore } from '../singletons';
 import { backendScope } from '../backend-generation';
 import { createActivityRefresh } from '../asset-activity-refresh';
 import {
@@ -483,19 +481,11 @@ async function loadAssetHistory(
   if (assetId === 'btc' || assetId === 'ltc') {
     const addr = wallet.addresses[assetId];
     if (!addr) return [];
-    // Fresh-address mode (ENABLE_BTCLTC_FRESH_ADDRS): aggregate history across
-    // the whole address book via the multi endpoint. With the flag off (or no
-    // account xpub) this falls through to the single primary-address read:
-    // identical to before, and index 0 is always in the scan set regardless.
-    const accountXpub = (
-      wallet.keys as unknown as Record<string, { accountXpub?: string }>
-    )[assetId]?.accountXpub;
-    if (btcLtcFreshAddrsEnabled() && typeof accountXpub === 'string') {
-      const book = new UtxoAddressBook(storage, wallet.fingerprint, assetId);
-      const refs = await buildUtxoScanRefs(book, assetId, accountXpub);
-      assertCurrent();
+    const scan = await readUtxoScan(wallet, assetId);
+    assertCurrent();
+    if (scan?.refs) {
       return utxoHistoryRows(
-        await chainProviders.utxo(assetId).getHistoryMulti(refs.map((x) => x.address)),
+        await chainProviders.utxo(assetId).getHistoryMulti(scan.refs.map((x) => x.address)),
       );
     }
     return utxoHistoryRows(await chainProviders.utxo(assetId).getHistory(addr));

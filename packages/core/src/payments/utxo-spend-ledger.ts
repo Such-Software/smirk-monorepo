@@ -436,7 +436,7 @@ const envelopeDigest = (e: WalletLtcLedgerEnvelope) => digest(concatBytes(ltcLed
 interface LockLease {
   close(): Promise<void>;
 }
-async function lock(name: string, mode: 'shared' | 'exclusive', signal: AbortSignal, required: boolean): Promise<LockLease> {
+async function lock(name: string, mode: 'shared' | 'exclusive', signal: AbortSignal, required: boolean, ifAvailable = false): Promise<LockLease> {
   const locks = globalThis.navigator?.locks;
   if (!locks || typeof locks.request !== 'function') {
     if (required)
@@ -449,7 +449,7 @@ async function lock(name: string, mode: 'shared' | 'exclusive', signal: AbortSig
   const held = new Promise<void>(resolve => { release = resolve; });
   const acquired = new Promise<void>((resolve, reject) => { yes = resolve; no = reject; });
   const pending = locks.request(name, {
-    mode, signal
+    mode, ...(ifAvailable ? { ifAvailable: true } : { signal }),
   }, async (grant) => {
     if (!grant)
       throw new LtcLedgerRefusal('lock_unavailable');
@@ -728,16 +728,29 @@ function latch(value: unknown, fingerprint: string, namespace: string): Latch {
     return fail('enrollment_corrupt');
   return l as unknown as Latch;
 }
+/** Read enrollment without acquiring the profile transition lock. */
+export async function readUtxoBookEnrollment(storage: PlatformStorage, fingerprint: string, asset: NativeUtxoAsset): Promise<boolean> {
+  const key = utxoLedgerLatchKey(fingerprint, asset);
+  const record = await presence(storage, key);
+  if (!record.present && !requiredProfiles.has(key)) return false;
+  requiredProfiles.add(key);
+  if (storageAuthority(storage) !== 'persistent' || !record.present ||
+      latch(record.value, fingerprint, utxoLedgerNamespace(fingerprint, asset)).state !== 'Enrolled')
+    return fail('book_enrollment_unavailable');
+  return true;
+}
+
 /** Reuse only a genuine held profile lease to avoid nested-lock inversion. */
 export function withLtcBookMutation<T>(storage:PlatformStorage,fingerprint:string,work:(enrolled:boolean)=>Promise<T>,lease?:LtcSpendLease):Promise<T> { return withUtxoBookMutation(storage,fingerprint,'ltc',work,lease); }
-export async function withUtxoBookMutation<T>(storage: PlatformStorage, fingerprint: string, asset:NativeUtxoAsset, work: (enrolled: boolean) => Promise<T>, lease?: LtcSpendLease): Promise<T> {
+export async function withUtxoBookMutation<T>(storage: PlatformStorage, fingerprint: string, asset:NativeUtxoAsset, work: (enrolled: boolean) => Promise<T>, lease?: LtcSpendLease, defer = false): Promise<T> {
   utxoLedgerAsset(asset);
   if (lease && (leases.get(lease)?.storage !== storage || leases.get(lease)?.wallet.fingerprint !== fingerprint || leases.get(lease)?.gate.asset!==asset))
     return fail('book_lease_mismatch');
   const authority = storageAuthority(storage);
   lease?.assertCurrent();
-  const profile = lease ? undefined : await lock(PROFILE_LOCK, 'shared', new AbortController().signal, false);
+  const profile = lease ? undefined : await lock(PROFILE_LOCK, 'shared', new AbortController().signal, false, defer);
   let book: LockLease | undefined;
+  let owner: LockLease | undefined;
   try {
     const key = utxoLedgerLatchKey(fingerprint,asset), p = await presence(storage, key);
     const required = p.present || requiredProfiles.has(key);
@@ -746,8 +759,16 @@ export async function withUtxoBookMutation<T>(storage: PlatformStorage, fingerpr
       if (authority !== 'persistent') return fail('persistent_storage_required');
       if (!p.present || latch(p.value, fingerprint, utxoLedgerNamespace(fingerprint,asset)).state !== 'Enrolled')
         return fail('book_enrollment_unavailable');
-      book = await lock(`smirk-${asset}-address-book:${utxoLedgerNamespace(fingerprint,asset)}`, 'exclusive', new AbortController().signal, true);
+      if (!lease) owner = await lock(`smirk-ltc-ledger-owner:${utxoLedgerNamespace(fingerprint,asset)}`, 'exclusive',
+        new AbortController().signal, true, defer);
     }
+    book = await lock(`smirk-${asset}-address-book:${authority === 'persistent' ? utxoLedgerNamespace(fingerprint,asset) : fingerprint}`, 'exclusive',
+      new AbortController().signal, authority === 'persistent', defer);
+    const [leader, follower] = await Promise.all([
+      presence(storage, 'smirk_native_settlement_quarantine_v1'),
+      presence(storage, 'smirk_follower_recovery_only_v1'),
+    ]);
+    if (leader.present || follower.present) return fail('book_recovery_profile');
     lease?.assertCurrent();
     const result = await work(required);
     lease?.assertCurrent();
@@ -755,6 +776,7 @@ export async function withUtxoBookMutation<T>(storage: PlatformStorage, fingerpr
   }
   finally {
     await book?.close();
+    await owner?.close();
     await profile?.close();
   }
 }
