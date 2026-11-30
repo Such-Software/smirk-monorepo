@@ -65,7 +65,7 @@ export type SwapStatus =
   | { state: 'pending'; reason: 'awaiting_deposit' | 'awaiting_confirmations' | 'in_progress' }
   | { state: 'completed'; outboundTxId: string; toAmount: AtomicAmount }
   | { state: 'refunded'; refundTxId: string; reason: string }
-  | { state: 'failed'; reason: string };
+  | { state: 'failed'; reason: string; code?: 'expired' };
 
 /** Provider observation for an already-started order. The accepted terms stay in the wallet. */
 export interface SwapStatusObservation {

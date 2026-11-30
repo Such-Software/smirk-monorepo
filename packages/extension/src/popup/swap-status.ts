@@ -158,7 +158,7 @@ export function mapBackendStatus(
         ? ` If you deposited, funds will be returned to ${extra.refundAddress}.`
         : ' If you deposited, funds will be returned to your refund address.';
       return {
-        state: 'failed',
+        state: 'failed', code: 'expired',
         reason: `Quote expired or provider could not complete in time.${refundHint}`,
       };
     }

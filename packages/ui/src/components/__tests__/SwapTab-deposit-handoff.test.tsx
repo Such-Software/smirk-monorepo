@@ -83,6 +83,7 @@ interface Mounted {
   store: SessionStateStore;
   handedOff: SwapInFlight[];
   remount: () => void;
+  switchScope: (scope: string) => void;
   reopen: () => Promise<void>;
 }
 
@@ -136,6 +137,7 @@ async function mountOnDepositStep(
     s.route = { current: 'swap' };
     s.wizards[wizardId] = { step: 0, startedAt: 1, fields: { step: 2, inFlight: deposit, ...(dismissedThorCheck ? { viewDismissed: true } : {}) } };
   });
+  let scope = deposit.ownerScope;
   const handedOff: SwapInFlight[] = [];
   const root = miniDocument.createElement('div');
   const mount = () => render(
@@ -143,7 +145,7 @@ async function mountOnDepositStep(
       StateProvider,
       { store, router: new RouteController(store) },
       h(SwapTab, {
-        ...(deposit.ownerScope ? {ownerScope:deposit.ownerScope} : {}),
+        ...(scope ? { ownerScope: scope } : {}),
         fromAssets: ['btc'],
         toAssets: ['ltc'],
         resolveBalance: () => null,
@@ -167,7 +169,7 @@ async function mountOnDepositStep(
   await settle();
   mount();
   await settle();
-  mounted = { root, store, handedOff, remount: () => { render(null, root as unknown as Element); mount(); },
+  mounted = { root, store, handedOff, switchScope: next => { scope = next; mounted!.remount(); }, remount: () => { render(null, root as unknown as Element); mount(); },
     reopen: async () => {
       render(null, root as unknown as Element); await settle(); store.destroy();
       store = new SessionStateStore(storage);
@@ -530,3 +532,41 @@ for (const scope of [undefined, 'selected wallet/backend']) {
     assert.equal(byTestId(m.root, 'swap-deposit-address')?.textContent, trade.depositAddress);
   });
 }
+
+test('unscoped pre-deposit expiry leaves Active swaps and can be hidden for just the selected wallet and backend', async () => {
+  const trade: SwapInFlight = { ...TROCADOR_DEPOSIT, fromAmountAtomic: '0', toAmountEstimateAtomic: '0',
+    state: { state: 'failed', reason: 'Quote expired before deposit' } };
+  const current = await mountTrocadorStatus(trade);
+  const scope = JSON.stringify(['wallet-a', 'backend-a', 'v1']);
+  current.switchScope(scope); await settle();
+  assert.ok(current.root.textContent.includes('Amount unavailable'));
+  click(byTestId(current.root, 'swap-wizard-cancel')!); await settle();
+  assert.equal(current.root.textContent.includes('Active swaps'), false);
+  assert.ok(current.root.textContent.includes('Swap history'));
+  click(byTestId(current.root, 'swap-retained-0-0-visibility')!); await settle();
+  assert.equal(byTestId(current.root, 'swap-retained-0-0'), null);
+  await current.reopen(); current.remount(); await settle();
+  assert.equal(byTestId(current.root, 'swap-retained-0-0'), null);
+  assert.ok(byTestId(current.root, 'swap-hidden-toggle'));
+  const fields = (await current.store.load()).wizards[TROCADOR_WIZARD_ID]!.fields;
+  assert.deepEqual(fields.inFlight, trade, 'the legacy record acquired no wallet identity or altered terms');
+  for (const other of [['wallet-b', 'backend-a', 'v1'], ['wallet-a', 'backend-b', 'v1']]) {
+    current.switchScope(JSON.stringify(other)); await settle();
+    assert.ok(byTestId(current.root, 'swap-retained-0-0'));
+    assert.equal(byTestId(current.root, 'swap-hidden-toggle'), null);
+  }
+  current.switchScope(scope); await settle();
+  click(byTestId(current.root, 'swap-hidden-toggle')!); await settle();
+  click(byTestId(current.root, 'swap-retained-0-0-visibility')!); await settle();
+  assert.ok(byTestId(current.root, 'swap-retained-0-0'));
+  assert.equal(byTestId(current.root, 'swap-hidden-toggle'), null);
+});
+
+test('expiry with a known deposit stays active and cannot be hidden', async () => {
+  const current = await mountTrocadorStatus({ ...TROCADOR_DEPOSIT, ownerScope: 'wallet-a',
+    depositTxid: 'original-deposit', state: { state: 'failed', code: 'expired', reason: 'Quote expired.' } });
+  click(byTestId(current.root,'swap-status-start-another')!); await settle();
+  assert.ok(current.root.textContent.includes('Active swaps'));
+  assert.ok(byTestId(current.root, 'swap-retained-0-0'));
+  assert.equal(byTestId(current.root, 'swap-retained-0-0-visibility'), null);
+});

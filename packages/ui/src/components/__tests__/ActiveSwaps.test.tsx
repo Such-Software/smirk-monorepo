@@ -56,7 +56,7 @@ test('local and server Trocador records have one action; a same-id THORChain ord
     assert.ok(root.textContent.includes('1 LTC'));
     assert.ok(root.textContent.includes('Receive 2 WOW'));
     assert.ok(root.textContent.includes('Saved status: waiting'));
-    assert.equal(root.textContent.includes('Settled swaps'), false);
+    assert.equal(root.textContent.includes('Swap history'), false);
     assert.ok(byTestId(root, 'thor'));
     assert.equal(byTestId(root, 'swap-recent-resume-btc-wow'), null);
     const resume = byTestId(root, 'old-trocador')!;
@@ -76,4 +76,24 @@ test('local and server Trocador records have one action; a same-id THORChain ord
 test('missing estimate stays distinct from an explicitly recorded zero', () => {
   assert.equal(swapAmount('', 'wow'), 'WOW (amount unavailable)');
   assert.equal(swapAmount('0', 'wow'), '0 WOW');
+});
+
+test('a provider-expired order appears in history, without an active heading or deposit action', async () => {
+  const restore = installMiniDom(), old = options.requestAnimationFrame;
+  options.requestAnimationFrame = cb => setTimeout(cb, 0);
+  const root = miniDocument.createElement('div'), node = root as unknown as Element;
+  const trade = { id: 'expired', fromAsset: 'btc', toAsset: 'ltc', fromAmountAtomic: '500',
+    toAmountEstimateAtomic: '', depositAddress: 'recorded', createdAt: '2026-11-29', status: 'expired' };
+  try {
+    let opened = '';
+    render(h(ActiveSwaps, { local: [], load: async () => [trade], resume: row => { opened = row.id; } }), node);
+    await new Promise(r => setTimeout(r,30));
+    assert.ok(root.textContent.includes('Swap history'));
+    assert.ok(!root.textContent.includes('Active swaps'));
+    assert.ok(root.textContent.includes('Recorded status: expired'));
+    click(byTestId(root,'swap-recent-resume-btc-ltc')!); await Promise.resolve();
+    assert.equal(opened,'expired');
+  } finally {
+    render(null,node); options.requestAnimationFrame=old; restore();
+  }
 });

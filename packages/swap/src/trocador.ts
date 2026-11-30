@@ -442,7 +442,7 @@ function mapStatus(t: TrocadorTradeResponse): SwapStatus {
         reason: 'Trocador reported refunded',
       };
     case 'expired':
-      return { state: 'failed', reason: 'Quote expired before deposit' };
+      return { state: 'failed', code: 'expired', reason: 'Quote expired. If you deposited, check the trade with the provider.' };
     case 'error':
       return { state: 'failed', reason: 'Trocador reported error' };
     default:

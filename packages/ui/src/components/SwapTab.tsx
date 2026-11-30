@@ -404,6 +404,8 @@ interface TrocadorFields extends Record<string, unknown> {
   inFlight?: SwapInFlight;
   viewDismissed?: boolean;
   retainedViews?: TrocadorFields[];
+  /** Local display preference. Older orders have no verified owner. */
+  hiddenForScopes?: string[];
 }
 
 /**
@@ -419,6 +421,14 @@ export function swapSettled(state: WizardState): boolean {
   if (fields.retainedViews?.length) return false;
   const outcome = fields.inFlight?.state?.state;
   return outcome === 'completed' || outcome === 'refunded';
+}
+
+/** Recognize the two expiry messages written before Trocador supplied a structured code. */
+function trocadorExpired(trade: SwapInFlight): boolean {
+  const status = trade.state;
+  return status.state === 'failed' && (status.code === 'expired' ||
+    status.reason === 'Quote expired before deposit' ||
+    status.reason.startsWith('Quote expired or provider could not complete in time.'));
 }
 
 /** A reviewed local deposit can be reopened until broadcast or its known deadline. */
@@ -501,17 +511,37 @@ export function SwapTab(props: SwapTabProps) {
               if (!trade || (trade.ownerScope && trade.ownerScope !== props.ownerScope)) return [];
               // Older unscoped wizard views stay recoverable without attributing their terms to this wallet.
               const scoped = !props.ownerScope || trade.ownerScope === props.ownerScope;
+              const expired = providerIndex === 0 && trocadorExpired(trade);
+              const canHide = providerIndex === 0 && trade.state.state === 'failed' && !trade.depositTxid;
+              const scope = props.ownerScope;
+              const sameView = (item: Partial<TrocadorFields>) => !!item.inFlight &&
+                orderEvidence(item.inFlight) === orderEvidence(trade) &&
+                item.inFlight.ownerScope === trade.ownerScope && item.trackedAt === view.trackedAt;
               return [
                 {
                   id: trade.id,
                   provider: ['Trocador', 'THORChain', 'NonLogs'][providerIndex]!,
+                  displayTerms: scoped,
                   settled: ['completed', 'refunded'].includes(trade.state.state),
+                  archived: canHide && expired,
+                  hidden: canHide && !!(scope && view.hiddenForScopes?.includes(scope)),
+                  ...(canHide && scope ? {
+                    setHidden: (hidden: boolean) => saved.start(current => {
+                      const fields = current.fields as TrocadorFields;
+                      const update = (item: TrocadorFields) => {
+                        if (!sameView(item) || item.inFlight?.state.state !== 'failed' || item.inFlight.depositTxid) return item;
+                        const scopes = (item.hiddenForScopes ?? []).filter(previous => previous !== scope);
+                        return { ...item, hiddenForScopes: hidden ? [...scopes, scope] : scopes };
+                      };
+                      return { ...current, fields: { ...update(fields), retainedViews: (fields.retainedViews ?? []).map(update) } };
+                    }),
+                  } : {}),
                   ...(scoped ? { evidence: orderEvidence(trade) } : {}),
                   pay: scoped ? swapAmount(trade.fromAmountAtomic, trade.fromAsset) : 'unknown',
                   receive: scoped ? swapAmount(trade.toAmountEstimateAtomic, trade.toAsset) : 'unknown',
                   status: scoped
                     ? 'Saved status: ' + statusLabel(trade.state, trade.toAsset)
-                    : 'Older saved trade · wallet and backend unverified',
+                    : expired ? 'Expired · wallet and backend unverified' : 'Older saved trade · wallet and backend unverified',
                   ...(scoped && trade.depositBeforeMs ? { deadline: trade.depositBeforeMs } : {}),
                   testId: 'swap-retained-' + providerIndex + '-' + index,
                   resume: () =>
@@ -521,13 +551,7 @@ export function SwapTab(props: SwapTabProps) {
                         ...(fields.retainedViews ?? []),
                         ...(fields.inFlight ? [retainedSwapView(fields)] : []),
                       ];
-                      const selected = latest.find(
-                        (item) =>
-                          item.inFlight &&
-                          orderEvidence(item.inFlight) === orderEvidence(trade) &&
-                          item.inFlight.ownerScope === trade.ownerScope &&
-                          item.trackedAt === view.trackedAt,
-                      );
+                      const selected = latest.find(sameView);
                       if (!selected) return current;
                       return {
                         ...current,
@@ -1819,13 +1843,13 @@ function StatusStep({
         <Row label="From">
           {(() => {
             const a = safeAtomicBigInt(swap.fromAmountAtomic, 'fromAmountAtomic');
-            return a !== null ? formatAmountWithTicker(a, from.id) : '—';
+            return a !== null && (provider.id !== 'trocador' || swap.ownerScope || a > 0n) ? formatAmountWithTicker(a, from.id) : 'Amount unavailable';
           })()}
         </Row>
         <Row label="To (est.)">
           {(() => {
             const a = safeAtomicBigInt(swap.toAmountEstimateAtomic, 'toAmountEstimateAtomic');
-            return a !== null ? formatAmountWithTicker(a, to.id) : '—';
+            return a !== null && (provider.id !== 'trocador' || swap.ownerScope || a > 0n) ? formatAmountWithTicker(a, to.id) : 'Amount unavailable';
           })()}
         </Row>
         <Row label="Trade id" mono>
@@ -1975,6 +1999,7 @@ function statusLabel(state: SwapInFlight['state'], toAssetId: string): string {
     case 'refunded':
       return `Refunded — ${state.reason}`;
     case 'failed':
+      if (state.reason === 'Quote expired before deposit') return 'Expired. If you deposited, check the trade with the provider.';
       return `Failed — ${state.reason}`;
   }
 }

@@ -32,7 +32,11 @@ interface Row {
   deadline?: number;
   /** Fingerprint of the immutable order terms. Omitted for unattributed legacy views. */
   evidence?: string;
+  displayTerms?: boolean;
   settled?: boolean;
+  archived?: boolean;
+  hidden?: boolean;
+  setHidden?: (hidden: boolean) => Promise<unknown>;
   testId: string;
   resume: () => Promise<unknown> | void;
 }
@@ -48,6 +52,7 @@ export function ActiveSwaps({
   load?: () => Promise<SwapSummary[]>;
   resume?: (row: SwapSummary) => Promise<void> | void;
 }) {
+  const [showHidden, setShowHidden] = useState(false);
   const [history, setHistory] = useState<SwapSummary[]>([]);
   const [readError, setReadError] = useState(false);
   const [actionError, setActionError] = useState(false);
@@ -59,11 +64,11 @@ export function ActiveSwaps({
       mounted.current = false;
     };
   }, []);
-  const open = (row: Row) => {
+  const act = (action: Row['resume']) => {
     if (!mounted.current) return;
     setActionError(false);
     void Promise.resolve()
-      .then(() => (mounted.current ? row.resume() : undefined))
+      .then(() => (mounted.current ? action() : undefined))
       .catch(() => {
         if (mounted.current) setActionError(true);
       });
@@ -91,19 +96,20 @@ export function ActiveSwaps({
     local.filter((row) => row.provider === 'Trocador' && row.evidence).map((row) => row.id),
   );
   const seen = new Set<string>();
-  const rows = local.filter((r) => !r.settled);
-  const archived = local.filter((r) => r.settled);
+  const rows = local.filter((r) => !r.settled && !r.archived && !r.hidden);
+  const archived = local.filter((r) => !r.hidden && (r.settled || r.archived));
+  const hidden = local.filter((r) => r.hidden);
   for (const r of [...history].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
     const evidence = orderEvidence(r);
     if (
       !resume ||
       localIds.has(r.id) ||
-      seen.has(evidence) ||
-      ['finished', 'refunded'].includes(r.status)
+      seen.has(evidence)
     )
       continue;
     seen.add(evidence);
-    rows.push({
+    const past = ['finished', 'refunded', 'expired'].includes(r.status);
+    (past ? archived : rows).push({
       id: r.id,
       provider: 'Trocador',
       pay: swapAmount(r.fromAmountAtomic, r.fromAsset),
@@ -113,7 +119,13 @@ export function ActiveSwaps({
       resume: () => resume(r),
     });
   }
-  if (!rows.length && !archived.length && !peer && !readError) return null;
+  if (!rows.length && !archived.length && !hidden.length && !peer && !readError) return null;
+  const visibilityButton = (row: Row) => {
+    const change = row.setHidden;
+    return change && <button data-testid={row.testId + '-visibility'} onClick={() => act(() => change(!row.hidden))}>
+      {row.hidden ? 'Unhide on this wallet' : 'Hide on this wallet'}
+    </button>;
+  };
   return (
     <section aria-label="Active swaps" style={{ display: 'grid', gap: 8 }}>
       {(rows.length > 0 || peer || readError) && (
@@ -131,23 +143,34 @@ export function ActiveSwaps({
           </div>
           <div>{row.status}</div>
           {row.deadline && <div>Deposit deadline: {new Date(row.deadline).toLocaleString()}</div>}
-          <button data-testid={row.testId} onClick={() => open(row)}>
+          <button data-testid={row.testId} onClick={() => act(row.resume)}>
             Resume
           </button>
+          {visibilityButton(row)}
         </div>
       ))}
       {archived.length > 0 && (
         <details>
-          <summary>Settled swaps</summary>
+          <summary>Swap history</summary>
           {archived.map((row) => (
-            <button key={row.testId + row.id} data-testid={row.testId} onClick={() => open(row)}>
-              {row.provider} · {row.pay} → {row.receive} · View details
-            </button>
+            <div key={row.testId + row.id}>
+              <button data-testid={row.testId} onClick={() => act(row.resume)}>
+                {row.provider} · {row.displayTerms !== false && <>{row.pay} → {row.receive} · </>}{row.status} · View details
+              </button>
+              {visibilityButton(row)}
+            </div>
           ))}
         </details>
       )}
+      {hidden.length > 0 && <div>
+        <button data-testid="swap-hidden-toggle" aria-expanded={showHidden} onClick={() => setShowHidden(!showHidden)}>Hidden swaps ({hidden.length})</button>
+        {showHidden && hidden.map(row => <div key={row.testId + row.id}>
+          <button data-testid={row.testId} onClick={() => act(row.resume)}>{row.provider} · {row.displayTerms !== false && <>{row.pay} → {row.receive} · </>}{row.status} · View details</button>
+          {visibilityButton(row)}
+        </div>)}
+      </div>}
       {actionError && (
-        <p role="alert">Could not open that swap. Check the selected wallet and backend.</p>
+        <p role="alert">Could not update the swap view. Check the selected wallet and backend.</p>
       )}
       {readError && (
         <p role="status">
