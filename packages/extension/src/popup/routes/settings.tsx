@@ -1436,7 +1436,7 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
       />
 
       {/* Coins and tips left at addresses earlier Smirk versions used for the
-          same phrase. v0.3 never looks there on its own. */}
+          same phrase. */}
       <SettingsNavRow
         label="Older addresses and tips"
         hint="Find and move funds left at addresses earlier Smirk versions used"

@@ -63,11 +63,8 @@ export interface ReceiveScreenProps {
    */
   onRequestInvoice?: (assetId: string) => void;
   /**
-   * Whether the "New address" affordance applies to this asset. Per-asset
-   * because the picker choice is made inside this component, so the shell
-   * cannot decide up front. Only XMR/WOW answer true today, and only with the
-   * `ENABLE_SUBADDRESS_RECEIVE` client flag on; every other asset (and the
-   * default flag-off build) never renders the button.
+   * The shell decides whether this wallet and backend can issue a fresh
+   * address for the selected asset. Omit to hide the control.
    */
   canIssueNewAddress?: (assetId: string) => boolean;
   /**
