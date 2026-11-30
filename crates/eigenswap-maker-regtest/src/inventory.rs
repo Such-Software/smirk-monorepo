@@ -238,6 +238,29 @@ impl Inventory {
         Ok(self.read()?.orders.remove(&id_text(id)))
     }
 
+    pub(crate) fn can_reserve(
+        &self,
+        xmr_piconero: u64,
+        fresh_unlocked_piconero: u64,
+    ) -> Result<bool, InventoryError> {
+        Ok(Self::has_capacity(
+            &self.read()?,
+            xmr_piconero,
+            fresh_unlocked_piconero,
+        ))
+    }
+
+    fn has_capacity(book: &Book, xmr_piconero: u64, fresh_unlocked_piconero: u64) -> bool {
+        let used = book
+            .orders
+            .values()
+            .try_fold(0_u64, |sum, row| sum.checked_add(row.liability()?));
+        let remaining = used.and_then(|used| fresh_unlocked_piconero.checked_sub(used));
+        let cost = xmr_piconero.checked_add(SWEEP_RESERVE_PICONERO);
+        book.orders.len() < MAX_RESERVATIONS
+            && matches!((remaining, cost), (Some(available), Some(cost)) if cost <= available)
+    }
+
     /// Reserves the agreed amounts for the authenticated peer. An exact retry
     /// in setup preserves the original reservation and consumes no second slot.
     pub fn reserve(
@@ -269,15 +292,9 @@ impl Inventory {
                 Err(InventoryError::ConflictingSwap)
             };
         }
-        let used = book
-            .orders
-            .values()
-            .try_fold(0_u64, |sum, row| sum.checked_add(row.liability()?));
-        let remaining = used.and_then(|used| fresh_unlocked_piconero.checked_sub(used));
         if btc_sat == 0
             || xmr_piconero == 0
-            || book.orders.len() >= MAX_RESERVATIONS
-            || !matches!((remaining, order.liability()), (Some(available), Some(cost)) if cost <= available)
+            || !Self::has_capacity(&book, xmr_piconero, fresh_unlocked_piconero)
         {
             return Err(InventoryError::Unavailable);
         }

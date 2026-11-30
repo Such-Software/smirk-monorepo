@@ -45,6 +45,10 @@ pub struct PreparedIntake {
 }
 
 impl PreparedIntake {
+    pub(crate) fn swap_id(&self) -> eigenswap_core::keys::SwapId {
+        self.message0.swap_id
+    }
+
     pub fn reservation(&self) -> &Reservation {
         &self.reservation
     }
@@ -61,6 +65,10 @@ impl PricedRequest {
             btc: request.btc,
             xmr: policy.price(&request).map_err(IntakeError::Spot)?,
         })
+    }
+
+    pub(crate) fn btc_sat(&self) -> u64 {
+        self.btc
     }
 
     pub fn xmr_piconero(&self) -> u64 {

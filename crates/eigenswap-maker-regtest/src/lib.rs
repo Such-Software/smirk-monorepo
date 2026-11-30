@@ -6,3 +6,4 @@ pub mod funding;
 pub mod intake;
 pub mod inventory;
 pub mod setup;
+pub mod stream;
