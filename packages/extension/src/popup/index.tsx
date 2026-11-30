@@ -38,6 +38,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import {
   LEGACY_WALLET_KEY,
   SESSION_CACHE_KEY,
+  canonicalJson,
   api,
   fetchAllBalances,
   mergeBalancesKeepLastKnown,
@@ -168,6 +169,7 @@ import {
   OnboardingWizard,
   ReceiveScreen,
   SendWizard,
+  sendSubmissionUnverified,
   StateProvider,
   THORCHAIN_WIZARD_ID,
   NONLOGS_WIZARD_ID,
@@ -262,7 +264,7 @@ import { ensureWasmInit } from './wasm-init';
 import { setGrinJournalScope, clearGrinJournal } from './grin-tx-journal';
 import { setSendJournalScope, clearSendJournal, recordSend, journalKeyFor } from './send-journal';
 import { checkMemoDeposit } from './thorchain';
-import { openPayLinkInSend } from './send-handoff';
+import { openPayLinkInSend, openSendOnDraft } from './send-handoff';
 import { clearPendingPremium } from './premium-pending';
 import { ApprovalApp } from './routes/approval';
 import { AssetDetailRoute } from './routes/asset-detail';
@@ -3407,9 +3409,7 @@ function HomeRouter({
           const sendFields = memoCheck.kind === 'send-with-memo' ? { ...fields, memo: memoCheck.memo } : fields;
           const result = await send(
             wallet,
-            fields.fromAssetId === 'xmr' || fields.fromAssetId === 'wow'
-              ? { ...sendFields, cancelSignal: actionDialog.signal }
-              : sendFields,
+            { ...sendFields, cancelSignal: actionDialog.signal },
             excludeInputs,
           );
           const memoCtx = preSend?.pendingContext;
@@ -3648,6 +3648,14 @@ function HomeRouter({
         onGrinCancel={async ({ sessionRef }) => {
           assertGrinSession(); await (await getGrinController()).cancelBeforeExposure(sessionRef);
         }}
+        onCheckActivity={(assetId, startedAt, draftFields) => {
+          void store.update((state) => {
+            const draft = state.wizards.send;
+            if (draft?.startedAt !== startedAt || draft.fields.fromAssetId !== assetId ||
+                !sendSubmissionUnverified(draft) || canonicalJson(draft.fields) !== draftFields) return;
+            state.route = { current: `home/asset/${assetId}`, params: { checkPayment: true } };
+          });
+        }}
         onExit={() => void navigate(activitySlateId ? 'home/asset/grin' : 'home')}
         resolveIcon={resolveIcon}
       />
@@ -3752,13 +3760,18 @@ function HomeRouter({
     const drilldownAssetId = route.current.substring('home/asset/'.length);
     return (<>
       {drilldownAssetId === 'grin' && <Button data-testid="grin-saved-exchanges" onClick={() => { void navigate('home/grin-exchanges'); }}>Saved Slatepack exchanges</Button>}
+      {route.params?.checkPayment === true && (drilldownAssetId === 'xmr' || drilldownAssetId === 'wow') && <WowPaymentRecoveryPanel wallet={wallet} asset={drilldownAssetId} />}
       <AssetDetailRoute
         assetId={drilldownAssetId}
         wallet={wallet}
         session={session}
         onRefresh={onRefresh}
         onBack={() => void navigate('home')}
-        onSend={() => void navigate(`home/send/asset/${drilldownAssetId}`)}
+        onSend={() => {
+          if (route.params?.checkPayment !== true) { void navigate(`home/send/asset/${drilldownAssetId}`); return; }
+          void openSendOnDraft(store, { step: 1, startedAt: Date.now(), fields: { fromAssetId: drilldownAssetId } },
+            'a new draft', (question) => confirmAction(question, actionDialog.signal), assertDialogCurrent);
+        }}
         onReceive={() => void navigate(`home/receive/asset/${drilldownAssetId}`)}
         {...(drilldownAssetId === 'grin' ? { onOpenGrinSend: async (slateId: string, amount: bigint, signal: AbortSignal) => {
           const current = () => { if (signal.aborted) throw new Error('The activity selection changed.'); assertDialogCurrent(); };

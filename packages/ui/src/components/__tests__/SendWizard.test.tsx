@@ -27,7 +27,7 @@ test('cold reopen clears a completed receipt before selecting the new coin', asy
   const storage = new InMemoryStorage();
   const previous = new SessionStateStore(storage);
   await previous.update((state) => {
-    state.wizards.send = { step: 4, fields: { fromAssetId: 'btc', toAddress: 'old destination', lastTxid: 'old transaction' }, startedAt: 1 };
+    state.wizards.send = { step: 4, fields: { fromAssetId: 'btc', toAddress: 'old destination', lastTxid: 'ab'.repeat(32) }, startedAt: 1 };
   });
   previous.destroy();
   const store = new SessionStateStore(storage);
@@ -99,7 +99,7 @@ test('a saved UTXO receipt with server text stays open and has no success or tra
     const unverified = render(h(DoneStep, { txid: oldReply, assetId, onClose }));
     assert.match(unverified, /Submission unverified/);
     assert.match(unverified, /Check Activity/);
-    assert.match(unverified, /Broadcast relay warning/);
+    assert.match(unverified, /Payment details/);
     assert.match(unverified, /did not return a transaction ID/);
     assert.doesNotMatch(unverified, /Warning text from the relay|See the relay notice|&lt;br|<a\b|href=|send-done-txid|Open in Explorer|Stay on this screen|>Sent</);
     const coerced = render(h(DoneStep, { txid: ['ab'.repeat(32)] as unknown as string, assetId, onClose }));

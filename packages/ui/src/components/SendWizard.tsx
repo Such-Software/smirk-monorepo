@@ -30,13 +30,13 @@ import type { GrinSessionRef, GrinSessionSummary } from '@smirk/core';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { mustGetAsset } from '@smirk/assets';
 import type { AssetDefinition } from '@smirk/assets';
-import { applyRelayFloor, RELAY_FLOOR_SAT_PER_VB, utxoRecipientOutputBytes, estimateP2wpkhVsize, utxoRelayWarning } from '@smirk/core';
+import { canonicalJson, applyRelayFloor, RELAY_FLOOR_SAT_PER_VB, utxoRecipientOutputBytes, estimateP2wpkhVsize, utxoRelayWarning } from '@smirk/core';
 import { useWizard } from '../state/hooks';
 import { AssetIcon } from './AssetIcon';
 import { Button } from './Button';
 import { formatAmount, formatAmountWithAsset } from '../format';
 import { copyText } from '../clipboard';
-import { prepareSendDraft, SEND_RECEIPT_STEP, SEND_WIZARD_ID } from './send-draft';
+import { prepareSendDraft, sendSubmissionUnverified, SEND_RECEIPT_STEP, SEND_WIZARD_ID } from './send-draft';
 import { UsdEstimate } from './UsdEstimate';
 import { FEE_ESTIMATE_TIMEOUT_MS, FEE_TIER_MAX_ATTEMPTS, useFeeFetch, useFeeTierFetch } from './fee-tier-fetch';
 
@@ -60,6 +60,10 @@ export interface SendFields extends Record<string, unknown> {
   sweep?: boolean;
   /** Filled in after a successful broadcast; surfaced on the Done step. */
   lastTxid?: string;
+  submissionUnverified?: boolean;
+  signedTxid?: string;
+  submissionId?: string;
+  draftId?: string;
   relayWarning?: string;
 
   // ----- Grin-specific persistent state -----
@@ -247,7 +251,9 @@ export interface SendWizardProps {
     toAddress: string;
     feeRateSatPerVb: number;
     sweep: boolean;
+    beforeBroadcast: (txid: string) => Promise<void>;
   }) => Promise<SendSubmitResult>;
+  onCheckActivity?: (assetId: string, startedAt: number, draftFields: string) => void;
 
   /**
    * Grin: build the sender's S1 slate. Lock outputs on backend,
@@ -351,6 +357,7 @@ export function SendWizard(props: SendWizardProps) {
   }, [fields.grinSessionRef?.namespace, fields.grinSessionRef?.slateId]);
 
   const [ready, setReady] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [openError, setOpenError] = useState<string | null>(null);
 
   // Initialize from persisted state in one serialized write. Awaiting a store
@@ -359,7 +366,11 @@ export function SendWizard(props: SendWizardProps) {
     let alive = true;
     const selected = props.initialAssetId && props.assetIds.includes(props.initialAssetId)
       ? props.initialAssetId : undefined;
-    void wizard.start((current) => prepareSendDraft(current, selected)).then(
+    void wizard.start((current) => {
+      const draft = prepareSendDraft(current, selected);
+      if (props.savedGrin || typeof draft.fields.draftId === 'string') return draft;
+      return { ...draft, fields: { ...draft.fields, draftId: crypto.randomUUID() } };
+    }).then(
       () => { if (alive) setReady(true); },
       () => { if (alive) setOpenError('Could not open the saved send. Close this screen and try again.'); },
     );
@@ -377,12 +388,19 @@ export function SendWizard(props: SendWizardProps) {
   const step = wizard.step;
 
   if (step >= TOTAL_STEPS) {
+    const unverified = sendSubmissionUnverified({ step, fields, startedAt: wizard.startedAt ?? 0 });
+    const assetId = fields.fromAssetId;
+    const { startedAt } = wizard;
+    if (unverified && submitting) return <FullPageStatus>Submitting payment…</FullPageStatus>;
     return (
       <DoneStep
-        {...(fields.lastTxid ? { txid: fields.lastTxid } : {})}
-        {...(fields.relayWarning ? { relayWarning: fields.relayWarning } : {})}
+        {...(!unverified && fields.lastTxid ? { txid: fields.lastTxid } : {})}
+        {...(unverified && assetId && startedAt !== undefined && props.onCheckActivity
+          ? { onCheckActivity: () => props.onCheckActivity?.(assetId, startedAt, canonicalJson(fields)) } : {})}
+        {...(unverified && fields.signedTxid ? { signedTxid: fields.signedTxid } : {})}
+        {...(fields.relayWarning || (unverified && fields.lastTxid) ? { relayWarning: fields.relayWarning || fields.lastTxid! } : {})}
         {...(fields.fromAssetId ? { assetId: fields.fromAssetId } : {})}
-        onClose={() => void exit(wizard, props.onExit)}
+        onClose={unverified ? props.onExit : () => void exit(wizard, props.onExit)}
       />
     );
   }
@@ -487,25 +505,49 @@ export function SendWizard(props: SendWizardProps) {
               : {})}
             onSubmit={async ({ amountAtomic, feeRateSatPerVb }) => {
               const startedAt = wizard.startedAt;
-              if (startedAt === undefined) return { ok: false, error: 'Open Send again to restore this draft.' };
-              const result = await props.onSubmit({
-                fromAssetId: fields.fromAssetId!,
-                amountAtomic,
-                toAddress: fields.toAddress!,
-                feeRateSatPerVb,
-                sweep: fields.sweep ?? false,
-              });
-              if (result.ok || result.submissionUnknown) {
-                await wizard.goToStep(TOTAL_STEPS, {
-                  fromStep: step,
-                  startedAt,
-                  patch: {
-                    lastTxid: result.ok ? result.txid : '',
-                    relayWarning: result.ok ? '' : result.relayWarning ?? '',
+              if (startedAt === undefined || !fields.draftId) return { ok: false, error: 'Open Send again to restore this draft.' };
+              let checkpointed = false;
+              const originalFields = canonicalJson(fields);
+              const matchesDraft = (current: SendFields) => canonicalJson(current) === originalFields;
+              let submissionId: string | undefined;
+              try {
+                const result = await props.onSubmit({
+                  fromAssetId: fields.fromAssetId!,
+                  amountAtomic,
+                  toAddress: fields.toAddress!,
+                  feeRateSatPerVb,
+                  sweep: fields.sweep ?? false,
+                  beforeBroadcast: async (signedTxid) => {
+                    submissionId = crypto.randomUUID();
+                    setSubmitting(true);
+                    checkpointed = await wizard.goToStep(TOTAL_STEPS, {
+                      fromStep: step,
+                      startedAt,
+                      matches: matchesDraft,
+                      patch: { submissionId, submissionUnverified: true, signedTxid, lastTxid: '', relayWarning: '' },
+                    });
+                    if (!checkpointed) throw new Error('The Send draft changed. Review the payment again.');
                   },
                 });
+                if (result.ok || result.submissionUnknown) {
+                  await wizard.goToStep(TOTAL_STEPS, {
+                    fromStep: checkpointed ? TOTAL_STEPS : step,
+                    startedAt,
+                    matches: checkpointed ? (current) => current.submissionId === submissionId : matchesDraft,
+                    patch: {
+                      submissionUnverified: !result.ok,
+                      lastTxid: result.ok ? result.txid : '',
+                      relayWarning: result.ok ? '' : result.relayWarning ?? '',
+                    },
+                  });
+                }
+                return result;
+              } catch {
+                // The saved checkpoint, if written, remains unverified.
+                return { ok: false, error: checkpointed ? 'Check Activity before trying again.' : 'Could not continue with this payment. Review the draft and try again.' };
+              } finally {
+                setSubmitting(false);
               }
-              return result;
             }}
           />
         )}
@@ -2078,13 +2120,17 @@ function GrinExchange(props: GrinExchangeProps) {
 export function DoneStep({
   txid: reportedTxid,
   relayWarning,
+  signedTxid,
   assetId,
   onClose,
+  onCheckActivity,
 }: {
   txid?: string;
   relayWarning?: string;
+  signedTxid?: string;
   assetId?: string;
   onClose: () => void;
+  onCheckActivity?: () => void;
 }) {
   const isUtxo = assetId === 'btc' || assetId === 'ltc';
   const txid = typeof reportedTxid === 'string' &&
@@ -2092,6 +2138,7 @@ export function DoneStep({
     ? reportedTxid
     : undefined;
   const warning = isUtxo && !txid ? utxoRelayWarning(relayWarning ?? reportedTxid) : undefined;
+  const unverifiedId = !txid && typeof signedTxid === 'string' && /^[0-9a-f]{64}$/i.test(signedTxid) ? signedTxid : undefined;
   const explorerUrl = txid && assetId ? explorerTxUrl(assetId, txid) : null;
   const [copied, setCopied] = useState(false);
 
@@ -2153,13 +2200,14 @@ export function DoneStep({
           {sublabel}
         </div>
       )}
-      {warning && (
-        <div role="alert" style={{ marginTop: 14, textAlign: 'left', fontSize: 12, lineHeight: 1.4 }}>
-          <strong>Broadcast relay warning</strong>
-          <div style={{ marginTop: 4, whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>{warning}</div>
-        </div>
+      {(warning || unverifiedId) && (
+        <details style={{ marginTop: 14, textAlign: 'left', fontSize: '1rem', lineHeight: 1.5 }}>
+          <summary>Payment details</summary>
+          {unverifiedId && <div style={{ overflowWrap: 'anywhere' }}>Signed transaction ID: {unverifiedId}</div>}
+          {warning && <div style={{ marginTop: 4, whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>{warning}</div>}
+        </details>
       )}
-      {!txid && (
+      {!txid && !onCheckActivity && (
         <div
           style={{
             marginTop: 14,
@@ -2259,8 +2307,8 @@ export function DoneStep({
           </div>
         </div>
       )}
-      <PrimaryButton testid="send-done-close" onClick={onClose}>
-        {autoDismiss && secondsLeft > 0 ? `Done (${secondsLeft})` : 'Done'}
+      <PrimaryButton testid={onCheckActivity ? "send-check-activity" : "send-done-close"} onClick={onCheckActivity ?? onClose}>
+        {onCheckActivity ? 'Check Activity' : autoDismiss && secondsLeft > 0 ? `Done (${secondsLeft})` : 'Done'}
       </PrimaryButton>
       {autoDismiss && secondsLeft > 0 && (
         <button

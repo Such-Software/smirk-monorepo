@@ -13,7 +13,7 @@
  * out of that exchange, and it also releases the reserved inputs.
  */
 import { canonicalJson, type GoblinPayRequest, type SessionStateStore, type WizardState } from '@smirk/core';
-import { SEND_WIZARD_ID, sendShowsReceipt } from '@smirk/ui';
+import { SEND_WIZARD_ID, sendShowsReceipt, sendSubmissionUnverified } from '@smirk/ui';
 
 /** The route Send renders on. */
 export const SEND_ROUTE = 'home/send';
@@ -78,7 +78,10 @@ export async function openSendOnDraft(
   const snapshot = canonicalJson(before ?? null);
   if (sendGrinExchangeInFlight(before)) return { opened: false, refusal: grinExchangeRefusal(what) };
   const asked = sendDraftInProgress(before);
-  if (asked && !await confirmReplace(`You have a Send draft in progress. Replace it with ${what}?`)) {
+  const question = before && sendSubmissionUnverified(before)
+    ? `The previous submission is unverified. Replace its Send screen with ${what}?`
+    : `You have a Send draft in progress. Replace it with ${what}?`;
+  if (asked && !await confirmReplace(question)) {
     return { opened: false };
   }
   try {

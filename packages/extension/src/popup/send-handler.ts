@@ -288,6 +288,7 @@ async function sendBtcLtc(
   controlled?: AdmittedSend,
   ltcLease?: LtcSpendLease,
   feeScope?: SendFeeScope,
+  beforeBroadcast?: (txid: string) => Promise<void>,
 ): Promise<SendSubmitResult> {
   if (!feeScope) throw Error('Exact fee consent scope is required.');
   feeScope.current();
@@ -538,6 +539,11 @@ async function sendBtcLtc(
     } catch (error) { return controlledFailure(error); }
   } else {
     await commitChange();
+    if (beforeBroadcast) {
+      await beforeBroadcast(utxoTransactionId(txHex));
+      feeApproval.assertCurrent(exactPlan);
+      lease.assertCurrent();
+    }
     const result = await operation.submit(txHex);
     if (!result.ok) {
       const relayWarning = utxoRelayWarning(result.relayWarning);
@@ -674,7 +680,7 @@ async function sendXmrWow(
         const broadcast = await gate.broadcastSignedOnce(admission, reserved.reference);
         if (broadcast.state !== 'submitted') {
           await gate.reconcileSignedAttempt(admission, reserved.reference);
-          return { ok: false, error: `${asset.toUpperCase()} submission is uncertain. The signed payment remains saved; check its status before sending again.` };
+          return { ok: false, submissionUnknown: true, error: `${asset.toUpperCase()} submission is uncertain. The signed payment remains saved; check its status before sending again.` };
         }
         txid = broadcast.txid32;
       }
@@ -1117,6 +1123,7 @@ export async function send(
      */
     memo?: string;
     beforePrivacyBroadcast?: BeforePrivacyBroadcast;
+    beforeBroadcast?: (txid: string) => Promise<void>;
     cancelSignal?: AbortSignal;
   },
   excludeInputs: Set<string> = new Set(),
@@ -1184,6 +1191,7 @@ async function sendAuthorized(
      */
     memo?: string;
     beforePrivacyBroadcast?: BeforePrivacyBroadcast;
+    beforeBroadcast?: (txid: string) => Promise<void>;
   },
   excludeInputs: Set<string> = new Set(),
   control?: ControlledSend,
@@ -1243,6 +1251,7 @@ async function sendAuthorized(
       controlled,
       ltcLease,
       feeScope,
+      fields.beforeBroadcast,
     );
     return controlled ? submitted.then(sanitizeControlledResult).catch((error) => controlledFailure(error)) : submitted;
   }
@@ -1269,7 +1278,7 @@ async function sendAuthorized(
       fields.memo,
       controlled,
       feeScope,
-      fields.beforePrivacyBroadcast,
+      fields.beforePrivacyBroadcast ?? fields.beforeBroadcast,
     );
     return controlled ? submitted.then(sanitizeControlledResult).catch((error) => controlledFailure(error)) : submitted;
   }

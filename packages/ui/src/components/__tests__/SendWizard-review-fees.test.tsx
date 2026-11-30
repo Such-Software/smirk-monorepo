@@ -118,11 +118,13 @@ interface HostProps {
   counts: Calls<number | null>;
   submits: number[];
   submitResult?: SendSubmitResult | undefined;
+  submit?: ((beforeBroadcast: (txid: string) => Promise<void>) => Promise<SendSubmitResult>) | undefined;
+  activity: string[];
   /** Replaces `fees` as the fee callback, for the popup's real mapping. */
   feeRates?: ((assetId: string) => Promise<FeeTiers>) | undefined;
 }
 
-function Host({ assetId, balance, fees, estimates, counts, submits, submitResult, feeRates }: HostProps) {
+function Host({ assetId, balance, fees, estimates, counts, submits, submitResult, submit, activity, feeRates }: HostProps) {
   // Subscribing re-renders the host on every session write, and each render
   // hands SendWizard new callback identities, as the popup does.
   useSessionState();
@@ -134,10 +136,12 @@ function Host({ assetId, balance, fees, estimates, counts, submits, submitResult
     resolveFeeRates: (id: string) => (feeRates ? feeRates(id) : fees.request()),
     resolveSendFeeEstimate: () => estimates.request(),
     resolveSweepInputCount: () => counts.request(),
-    onSubmit: async (f: { feeRateSatPerVb: number }): Promise<SendSubmitResult> => {
+    onSubmit: async (f): Promise<SendSubmitResult> => {
       submits.push(f.feeRateSatPerVb);
+      if (submit) return submit(f.beforeBroadcast);
       return submitResult ?? { ok: false, error: 'stub: nothing is broadcast in this test' };
     },
+    onCheckActivity: (id) => { activity.push(id); },
     onExit: () => undefined,
   });
 }
@@ -191,6 +195,7 @@ async function mount(
   feeRates?: (assetId: string) => Promise<FeeTiers>,
   balance?: bigint,
   submitResult?: SendSubmitResult,
+  submit?: HostProps['submit'],
 ): Promise<Mounted> {
   const store = new SessionStateStore(new InMemoryStorage());
   await store.update((s) => {
@@ -203,7 +208,9 @@ async function mount(
     estimates: new Calls<bigint | null>(),
     counts: new Calls<number | null>(),
     submits: [],
+    activity: [],
     submitResult,
+    submit,
     feeRates,
   };
   const root = miniDocument.createElement('div');
@@ -774,7 +781,7 @@ test('an uncertain broadcast retires the open send draft with an unverified rece
   assert.equal(m.submits.length, 1);
   assert.equal(shown(m.root, 'send-review-submit'), false);
   assert.match(m.root.textContent, /Submission unverified/);
-  assert.match(m.root.textContent, /Check Activity before trying again/);
+  assert.match(m.root.textContent, /Check Activity/);
   assert.match(m.root.textContent, /did not return a transaction ID/);
   assert.doesNotMatch(m.root.textContent, /relay reported a warning/);
   assert.doesNotMatch(m.root.textContent, /Open in Explorer/);
@@ -782,4 +789,63 @@ test('an uncertain broadcast retires the open send draft with an unverified rece
   assert.equal(draft?.step, 4);
   assert.equal(draft?.fields.lastTxid, '');
   assert.equal(typeof draft?.fields.relayWarning, 'string');
+});
+
+test('reopened unverified submissions keep the original asset and offer Activity without resubmitting', async () => {
+  for (const assetId of ['btc', 'ltc', 'xmr', 'wow']) {
+    const m = await mount(4, { ...BTC_DRAFT, fromAssetId: assetId, submissionUnverified: true, signedTxid: 'ab'.repeat(32) });
+    assert.match(m.root.textContent, /Submission unverified/);
+    assert.match(m.root.textContent, /Payment details/);
+    assert.equal(shown(m.root, 'send-review-submit'), false);
+    click(byTestId(m.root, 'send-check-activity')!);
+    assert.deepEqual(m.activity, [assetId]);
+    assert.deepEqual(m.submits, []);
+    render(null, m.root as unknown as Element);
+    m.store.destroy();
+  }
+});
+
+test('closing during a broadcast leaves an unverified checkpoint before its reply', async () => {
+  const reply = deferred<SendSubmitResult>();
+  const txid = 'ba'.repeat(32);
+  const m = await mount(3, BTC_DRAFT, async () => TIERS, undefined, undefined, async (beforeBroadcast) => {
+    await beforeBroadcast(txid);
+    return reply.promise;
+  });
+  click(sendButton(m)); await settle();
+  assert.match(m.root.textContent, /Submitting payment/);
+  assert.deepEqual(m.submits, [applyRelayFloor(TIERS.normal!)]);
+  const saved = (await m.store.load()).wizards.send!;
+  assert.equal(saved.step, 4);
+  assert.equal(saved.fields.submissionUnverified, true);
+  assert.equal(saved.fields.signedTxid, txid);
+  render(null, m.root as unknown as Element);
+  render(h(StateProvider, { store: m.store, router: new RouteController(m.store) }, h(Host, m)), m.root as unknown as Element);
+  await settle();
+  assert.match(m.root.textContent, /Submission unverified/);
+  assert.equal(shown(m.root, 'send-review-submit'), false);
+  reply.resolve({ ok: true, txid }); await settle();
+  assert.equal((await m.store.load()).wizards.send!.fields.submissionUnverified, false);
+  assert.match(m.root.textContent, /Sent/);
+});
+
+test('a fee approval cannot checkpoint an identical replacement draft with the same timestamp and step', async () => {
+  const release = deferred<void>();
+  let submitted = false;
+  const m = await mount(3, BTC_DRAFT, async () => TIERS, undefined, undefined, async (beforeBroadcast) => {
+    await release.promise;
+    await beforeBroadcast('ab'.repeat(32));
+    submitted = true;
+    return { ok: true, txid: 'ab'.repeat(32) };
+  });
+  click(sendButton(m)); await settle();
+  await m.store.update((state) => {
+    state.wizards.send!.fields = { ...BTC_DRAFT, draftId: crypto.randomUUID() };
+  });
+  release.resolve(); await settle();
+  assert.equal(submitted, false);
+  const saved = (await m.store.load()).wizards.send!;
+  assert.equal(saved.step, 3);
+  assert.equal(saved.fields.amountText, BTC_DRAFT.amountText);
+  assert.equal(saved.fields.submissionUnverified, undefined);
 });

@@ -64,7 +64,7 @@ test('Send resumes up to Review and is finished only on its receipt', () => {
   assert.equal(sendShowsReceipt(review), false, 'a send awaiting broadcast must resume');
   const grinExchange = at(3, { fromAssetId: 'grin', toAddress: 'npub', amountText: '1', grinSlateId: 'slate' });
   assert.equal(sendShowsReceipt(grinExchange), false, 'a Grin send waiting for its reply must resume');
-  assert.equal(sendShowsReceipt(at(4, { fromAssetId: 'btc', lastTxid: 'txid' })), true);
+  assert.equal(sendShowsReceipt(at(4, { fromAssetId: 'btc', lastTxid: 'ab'.repeat(32) })), true);
 });
 
 test('Grin exchanges resume until their Done screen', () => {

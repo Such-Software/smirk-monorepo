@@ -70,7 +70,7 @@ const REVIEW: WizardState = {
   fields: { fromAssetId: 'btc', toAddress: 'destination', amountText: '0.00023', feeTier: 'normal' },
   startedAt: 1,
 };
-const RECEIPT: WizardState = { step: 4, fields: { fromAssetId: 'btc', lastTxid: 'txid' }, startedAt: 1 };
+const RECEIPT: WizardState = { step: 4, fields: { fromAssetId: 'btc', lastTxid: 'ab'.repeat(32) }, startedAt: 1 };
 
 test('closed on a send receipt, the wallet reopens on Home', async () => {
   const opened = await relaunch(async (store, router) => {
@@ -79,6 +79,24 @@ test('closed on a send receipt, the wallet reopens on Home', async () => {
   });
   assert.equal(opened.route.current, 'home');
   assert.equal(opened.wizards[SEND_WIZARD_ID], undefined);
+});
+
+test('closed on an unverified submission, the original payment remains available', async () => {
+  for (const fields of [
+    { fromAssetId: 'ltc', lastTxid: '' },
+    { fromAssetId: 'ltc' },
+    { fromAssetId: 'btc', lastTxid: null },
+    { fromAssetId: 'btc', lastTxid: '<br/>Relay notice' },
+    { fromAssetId: 'wow', submissionUnverified: true, signedTxid: 'ab'.repeat(32) },
+  ]) {
+    const draft = { step: 4, fields, startedAt: 1 };
+    const opened = await relaunch(async (store, router) => {
+      await router.navigate('home/send/asset/ltc');
+      await put(store, SEND_WIZARD_ID, draft);
+    });
+    assert.equal(opened.route.current, 'home/send/asset/ltc');
+    assert.deepEqual(opened.wizards[SEND_WIZARD_ID], draft);
+  }
 });
 
 test('closed on Review, a send awaiting broadcast resumes there', async () => {

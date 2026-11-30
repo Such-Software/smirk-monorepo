@@ -123,14 +123,19 @@ export class Wizard<TFields extends Record<string, unknown>> {
     fromStep: number;
     startedAt: number;
     patch: Partial<TFields>;
-  }): Promise<void> {
+    matches?: (fields: TFields) => boolean;
+  }): Promise<boolean> {
     if (step < 0) throw new Error(`wizard step must be >= 0, got ${step}`);
+    let applied = false;
     await this.store.update((s) => {
+      applied = false;
       const w = s.wizards[this.id];
-      if (!w || (transition && (w.startedAt !== transition.startedAt || w.step !== transition.fromStep))) return;
+      if (!w || (transition && (w.startedAt !== transition.startedAt || w.step !== transition.fromStep || transition.matches?.(w.fields as TFields) === false))) return;
       if (transition) w.fields = { ...w.fields, ...transition.patch };
       w.step = step;
+      applied = true;
     });
+    return applied;
   }
 
   // ---- Field updates ----

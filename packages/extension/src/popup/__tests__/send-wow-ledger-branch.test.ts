@@ -79,6 +79,7 @@ test('unknown enrolled WOW outcome reconciles without replacement or legacy send
   const f = await sendBranch('ledger', 'unknown');
   const result = await f.send({}, 'wow', 42n, 'WW', new Set(), false);
   assert.equal(result.ok, false);
+  assert.equal(result.submissionUnknown, true);
   assert.deepEqual(f.events, ['enter', 'reserve', 'sign', 'broadcast', 'reconcile', 'close']);
 });
 

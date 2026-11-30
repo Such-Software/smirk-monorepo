@@ -362,7 +362,7 @@ test('a finished send, an empty chooser or a cancelled Grin payment is not a dra
   assert.equal(sendDraftInProgress(undefined), false);
   assert.equal(sendDraftInProgress({ step: 0, startedAt: 1, fields: { fromAssetId: 'ltc' } }), false);
   assert.equal(
-    sendDraftInProgress({ step: 4, startedAt: 1, fields: { fromAssetId: 'btc', toAddress: DEPOSIT_BTC, amountText: '0.001', lastTxid: 'ab' } }),
+    sendDraftInProgress({ step: 4, startedAt: 1, fields: { fromAssetId: 'btc', toAddress: DEPOSIT_BTC, amountText: '0.001', lastTxid: 'ab'.repeat(32) } }),
     false,
   );
   assert.equal(sendDraftInProgress({ step: 1, startedAt: 1, fields: { fromAssetId: 'btc' } }), true);
@@ -378,7 +378,7 @@ test('a finished send, an empty chooser or a cancelled Grin payment is not a dra
   );
   assert.equal(sendGrinExchangeInFlight({ ...GRIN_EXCHANGE, step: 4 }), false);
 
-  const receipt: WizardState = { step: 4, startedAt: 1, fields: { fromAssetId: 'btc', toAddress: 'bc1qold', amountText: '0.001', lastTxid: 'ab' } };
+  const receipt: WizardState = { step: 4, startedAt: 1, fields: { fromAssetId: 'btc', toAddress: 'bc1qold', amountText: '0.001', lastTxid: 'ab'.repeat(32) } };
   const { store } = await popupOnDepositStep(TROCADOR_WIZARD_ID, TROCADOR_DEPOSIT, receipt);
   const tap = await tapOpenSend(store, TROCADOR_WIZARD_ID, TROCADOR_DEPOSIT, () => assert.fail('asked to replace a receipt'));
   assert.equal(tap.opened, true);

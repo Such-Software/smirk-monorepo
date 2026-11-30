@@ -381,9 +381,10 @@ test('actual dapp send revokes pending fee consent on navigation after exactly o
 
 for(const mode of ['matching','altered','warning','foreign-id','network-error'] as const)test(`BTC exact send with ${mode}`,async()=>{
  const altered = mode === 'altered';
- const h=await harness('ltc'),prior=chainProviders.utxo('btc'),provider=new SmirkUtxoProvider('btc',api);let posts=0,wire='';
+ const h=await harness('ltc'),prior=chainProviders.utxo('btc'),provider=new SmirkUtxoProvider('btc',api);let posts=0,wire='', checkpointed = false;
  mock.method(provider,'listOutputs',async()=>({data:{asset:'btc',address:h.wallet.addresses.btc,utxos:[{txid:'12'.repeat(32),vout:0,value:1000000,height:1}]},status:200}));
  mock.method(provider,'broadcast',async()=>{
+  assert.equal(checkpointed, true);
   posts++;
   if(mode==='network-error') throw Error('PRIVATE_RELAY_WARNING');
   const txid = mode==='warning' ? '<br/>A relay warning<br/>' : mode==='foreign-id' ? 'ab'.repeat(32) : utxoTransactionId(wire);
@@ -395,7 +396,9 @@ for(const mode of ['matching','altered','warning','foreign-id','network-error'] 
   return signed.unsigned;
  });
  mock.method(bitcoin,'extractTx',()=>wire);
- try{const result=await send(h.wallet,{fromAssetId:'btc',amountAtomic:1000n,toAddress:h.wallet.addresses.btc,feeRateSatPerVb:1,sweep:false});assert.equal(result.ok,mode==='matching');assert.equal(h.counts().signs,1);assert.equal(posts,altered?0:1);
+ try{const result=await send(h.wallet,{fromAssetId:'btc',amountAtomic:1000n,toAddress:h.wallet.addresses.btc,feeRateSatPerVb:1,sweep:false,beforeBroadcast:async (txid)=>{
+  assert.equal(posts,0); assert.equal(txid,utxoTransactionId(wire)); checkpointed=true;
+ }});assert.equal(result.ok,mode==='matching');assert.equal(h.counts().signs,1);assert.equal(posts,altered?0:1);assert.equal(checkpointed,!altered);
  if (!result.ok) {
   assert.ok(!result.error.includes('PRIVATE_RELAY_WARNING'));
   assert.equal(result.submissionUnknown, altered ? undefined : true);
