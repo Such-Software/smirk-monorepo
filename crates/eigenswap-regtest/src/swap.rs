@@ -518,15 +518,21 @@ pub fn silent_maker(request: &str, error: eigenswap_net::protocol::StreamError) 
 
 /// A summary of a quote for output.
 #[must_use]
-pub fn quote_json(received: &eigenswap_net::client::ReceivedQuote) -> Value {
+pub fn quote_json(
+    maker: &libp2p_identity::PeerId,
+    received: &eigenswap_net::client::ReceivedQuote,
+) -> Value {
     let quote = &received.quote;
+    let offer = received.accept();
     json!({
+        "maker_peer_id": maker.to_string(),
+        "received_at_secs": received.received_at_secs,
         "price_sat_per_xmr": quote.price,
         "min_quantity_sat": quote.min_quantity,
         "max_quantity_sat": quote.max_quantity,
         "anti_spam_deposit_ratio": quote.refund_policy.anti_spam_deposit_ratio.to_string(),
         "reserve_proof_present": quote.reserve_proof.is_some(),
-        "usable": received.accept().is_ok(),
-        "refusal": received.accept().err().map(|refusal| refusal.to_string()),
+        "usable": offer.is_ok(),
+        "refusal": offer.err().map(|refusal| refusal.to_string()),
     })
 }

@@ -616,15 +616,13 @@ pub async fn execute(arguments: &[String]) -> (u8, Value) {
             "quote" => {
                 let env = Environment::open(endpoints(&parsed, &data_dir)?).await?;
                 let client = swap::dial(&env, &NetworkIdentity::generate()).await?;
-                let mut client = match parsed.number("--request-timeout-secs")? {
+                let client = match parsed.number("--request-timeout-secs")? {
                     Some(seconds) => client.with_request_timeout(Duration::from_secs(seconds)),
                     None => client,
                 };
-                let received = client.quote().await;
-                // The stream and the connection are closed either way.
-                client.close().await;
-                let received = received.map_err(|error| swap::silent_maker("quote", error))?;
-                Ok((0, swap::quote_json(&received)))
+                let (maker, received) = client.quote_and_close().await
+                    .map_err(|error| swap::silent_maker("quote", error))?;
+                Ok((0, swap::quote_json(&maker, &received)))
             }
             "swap" => Box::pin(drive(&parsed, &data_dir, Arc::clone(&log), true)).await,
             "resume" => Box::pin(drive(&parsed, &data_dir, Arc::clone(&log), false)).await,

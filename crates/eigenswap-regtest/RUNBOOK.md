@@ -40,6 +40,25 @@ Expected: every test passes (15 unit tests and 30 end-to-end tests at the
 time of writing). The tests write only under the target directory and the
 system's temporary directory.
 
+### Read a stock quote before creating a wallet
+
+Start the reference maker and both private chains with the fixture operator.
+Give the harness explicit loopback endpoints and pin the peer ID from the
+fixture. The data directory may be a path that does not exist.
+
+```sh
+ER quote --data-dir "$quote_dir" --electrum "$electrum_loopback" \
+  --monerod "$monerod_loopback" --maker "$maker_loopback" \
+  --maker-peer-id "$fixture_peer_id" --request-timeout-secs 10
+```
+
+The command returns the Noise-authenticated `maker_peer_id`, the local
+receipt time in Unix seconds (`received_at_secs`), and the terms in satoshis.
+Only a response with `usable: true` passed the harness's structural quote
+checks. A maker's reserve proof still needs independent verification.
+This command closes its connection after the quote. It creates no wallet and
+starts no setup or transaction.
+
 ## 2. How every command behaves
 
 - One JSON object on stdout, at the end. Diagnostics on stderr and in
