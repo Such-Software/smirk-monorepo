@@ -47,8 +47,8 @@
 //! and `set_position` is silently ignored. Switching to one
 //! `WebviewWindow` per tab uses stable Tauri APIs only and gives us
 //! pixel-perfect positioning by computing
-//! `main_window.inner_position() + frame_rect` and pushing through
-//! `set_position`. `install_window_follow()` keeps active tabs
+//! the wallet's visible content origin plus the DOM slot. AppKit uses its
+//! unobscured layout rectangle in global screen points. `install_window_follow()` keeps active tabs
 //! glued to the main wallet's frame slot through Move/Resize/Focus.
 
 use std::collections::HashMap;
@@ -57,7 +57,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::{
     webview::{WebviewWindow, WebviewWindowBuilder},
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewUrl, Wry,
+    AppHandle, Emitter, Manager, Runtime, WebviewUrl, Wry,
 };
 use url::Url;
 
@@ -368,6 +368,49 @@ fn push_snapshot<R: Runtime>(app: &AppHandle<R>, state: &BrowserPluginInner) {
     }
 }
 
+struct WalletViewport {
+    origin: [i32; 2],
+    size: [u32; 2],
+    scale: f64,
+}
+
+#[cfg(not(target_os = "macos"))]
+fn wallet_viewport<R: Runtime>(main: &WebviewWindow<R>) -> Result<WalletViewport, String> {
+    let origin = main.inner_position().map_err(|e| e.to_string())?;
+    let size = main.inner_size().map_err(|e| e.to_string())?;
+    let scale = main.scale_factor().map_err(|e| e.to_string())?;
+    Ok(WalletViewport {
+        origin: [origin.x, origin.y],
+        size: [size.width, size.height],
+        scale,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn wallet_viewport<R: Runtime>(main: &WebviewWindow<R>) -> Result<WalletViewport, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    main.with_webview(move |native| {
+        // Tauri supplies a live NSWindow on AppKit's main thread. Its content
+        // view can extend behind the title bar; WebKit's DOM viewport starts
+        // at the unobscured layout rect. Both screen rects are in Cocoa points.
+        let window = unsafe { &*native.ns_window().cast::<objc2_app_kit::NSWindow>() };
+        let layout = window.convertRectToScreen(window.contentLayoutRect());
+        let (origin, size) = layout::appkit_viewport(
+            layout.origin.x,
+            layout.origin.y,
+            layout.size.width,
+            layout.size.height,
+        );
+        let _ = tx.send(WalletViewport {
+            origin,
+            size,
+            scale: 1.0,
+        });
+    })
+    .map_err(|e| e.to_string())?;
+    rx.recv().map_err(|e| e.to_string())
+}
+
 /// Every placement reads the current active tab and measured slot. Hidden
 /// routes and approvals keep a zero slot, including during page-load callbacks.
 fn apply_rect<R: Runtime>(app: &AppHandle<R>, label: &str, raise: bool) -> Result<(), String> {
@@ -377,9 +420,7 @@ fn apply_rect<R: Runtime>(app: &AppHandle<R>, label: &str, raise: bool) -> Resul
     let main = app
         .get_webview_window(MAIN_WINDOW_LABEL)
         .ok_or_else(|| "main window not found".to_string())?;
-    let origin = main.inner_position().map_err(|e| e.to_string())?;
-    let size = main.inner_size().map_err(|e| e.to_string())?;
-    let scale = main.scale_factor().map_err(|e| e.to_string())?;
+    let viewport = wallet_viewport(&main)?;
     let state: tauri::State<BrowserPluginState> = app.state();
     // Serialize visibility with hide_frame and set_frame_rect. Never restore a
     // previously captured slot after an approval or route change has hidden it.
@@ -390,13 +431,7 @@ fn apply_rect<R: Runtime>(app: &AppHandle<R>, label: &str, raise: bool) -> Resul
             .as_ref()
             .is_some_and(|id| webview_label_for(id) == label);
     let slot = inner.frame_rect.map(|r| [r.x, r.y, r.width, r.height]);
-    let bounds = layout::bounds(
-        active,
-        slot,
-        [origin.x, origin.y],
-        [size.width, size.height],
-        scale,
-    );
+    let bounds = layout::bounds(active, slot, viewport.origin, viewport.size, viewport.scale);
     layout::place(&NativeSurface(embedded), bounds, raise)
 }
 
@@ -404,9 +439,7 @@ fn reconcile_tabs<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let main = app
         .get_webview_window(MAIN_WINDOW_LABEL)
         .ok_or_else(|| "main window not found".to_string())?;
-    let origin = main.inner_position().map_err(|e| e.to_string())?;
-    let size = main.inner_size().map_err(|e| e.to_string())?;
-    let scale = main.scale_factor().map_err(|e| e.to_string())?;
+    let viewport = wallet_viewport(&main)?;
     let state: tauri::State<BrowserPluginState> = app.state();
     let inner = state.inner.lock().map_err(|e| e.to_string())?;
     let windows: Vec<_> = inner
@@ -420,9 +453,9 @@ fn reconcile_tabs<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let bounds = layout::bounds(
         inner.opened,
         inner.frame_rect.map(|r| [r.x, r.y, r.width, r.height]),
-        [origin.x, origin.y],
-        [size.width, size.height],
-        scale,
+        viewport.origin,
+        viewport.size,
+        viewport.scale,
     );
     layout::reconcile(&windows, inner.active_tab.as_deref(), bounds)
 }
@@ -435,17 +468,45 @@ impl<R: Runtime> layout::Surface for NativeSurface<R> {
     fn hide(&self) -> Result<(), String> {
         self.0.hide().map_err(|e| e.to_string())
     }
-    fn size(&self, width: u32, height: u32) -> Result<(), String> {
-        self.0
-            .set_size(PhysicalSize::new(width, height))
-            .map_err(|e| e.to_string())
-    }
-    fn position(&self, x: i32, y: i32) -> Result<(), String> {
-        self.0
-            .set_position(PhysicalPosition::new(x, y))
-            .map_err(|e| e.to_string())
+    fn set_bounds(&self, b: layout::Bounds) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        return self
+            .0
+            .with_webview(move |native| {
+                // The live borderless tab window is accessed on AppKit's main
+                // thread. Apply size and origin together, including on display moves.
+                let window = unsafe { &*native.ns_window().cast::<objc2_app_kit::NSWindow>() };
+                let mut frame = window.frame();
+                let [x, y, width, height] = layout::appkit_frame(&b);
+                frame.origin.x = x;
+                frame.origin.y = y;
+                frame.size.width = width;
+                frame.size.height = height;
+                window.setFrame_display(frame, true);
+            })
+            .map_err(|e| e.to_string());
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.0
+                .set_size(tauri::PhysicalSize::new(b.width, b.height))
+                .map_err(|e| e.to_string())?;
+            self.0
+                .set_position(tauri::PhysicalPosition::new(b.x, b.y))
+                .map_err(|e| e.to_string())
+        }
     }
     fn show(&self) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        return self
+            .0
+            .with_webview(|native| {
+                // Tauri show() makes the tab key on macOS, stealing keyboard
+                // focus from the address field when the wallet receives focus.
+                let window = unsafe { &*native.ns_window().cast::<objc2_app_kit::NSWindow>() };
+                window.orderFront(None);
+            })
+            .map_err(|e| e.to_string());
+        #[cfg(not(target_os = "macos"))]
         self.0.show().map_err(|e| e.to_string())
     }
 }
@@ -1527,10 +1588,7 @@ mod tests {
             self.visible.set(false);
             Ok(())
         }
-        fn size(&self, _: u32, _: u32) -> Result<(), String> {
-            Ok(())
-        }
-        fn position(&self, _: i32, _: i32) -> Result<(), String> {
+        fn set_bounds(&self, _: layout::Bounds) -> Result<(), String> {
             Ok(())
         }
         fn show(&self) -> Result<(), String> {

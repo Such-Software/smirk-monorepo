@@ -1,6 +1,6 @@
 //! Native tab placement, shared by layout, tab selection and load completion.
-//! Coordinates stay physical so a tab moved between displays cannot apply its
-//! previous display's scale to the wallet's content origin.
+//! Each native adapter supplies a consistent screen coordinate space for both
+//! measurement and placement. AppKit uses points across displays.
 
 #[derive(Debug, PartialEq)]
 pub struct Bounds {
@@ -8,6 +8,28 @@ pub struct Bounds {
     pub y: i32,
     pub width: u32,
     pub height: u32,
+}
+
+/// AppKit reports its unobscured layout rectangle in global bottom-left points.
+/// Keep the shared placement math top-down and round each edge inward.
+#[cfg(any(target_os = "macos", test))]
+pub fn appkit_viewport(x: f64, y: f64, width: f64, height: f64) -> ([i32; 2], [u32; 2]) {
+    let left = x.ceil();
+    let top = (y + height).floor();
+    (
+        [left as i32, -top as i32],
+        [((x + width).floor() - left) as u32, (top - y.ceil()) as u32],
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub fn appkit_frame(b: &Bounds) -> [f64; 4] {
+    [
+        f64::from(b.x),
+        -f64::from(b.y) - f64::from(b.height),
+        f64::from(b.width),
+        f64::from(b.height),
+    ]
 }
 
 pub fn bounds(
@@ -54,8 +76,7 @@ pub fn bounds(
 pub trait Surface {
     fn close(&self) -> Result<(), String>;
     fn hide(&self) -> Result<(), String>;
-    fn size(&self, width: u32, height: u32) -> Result<(), String>;
-    fn position(&self, x: i32, y: i32) -> Result<(), String>;
+    fn set_bounds(&self, bounds: Bounds) -> Result<(), String>;
     fn show(&self) -> Result<(), String>;
 }
 
@@ -72,8 +93,7 @@ pub fn place(surface: &impl Surface, bounds: Option<Bounds>, raise: bool) -> Res
     let Some(b) = bounds else {
         return surface.hide();
     };
-    surface.size(b.width, b.height)?;
-    surface.position(b.x, b.y)?;
+    surface.set_bounds(b)?;
     // show also raises an already-visible tab covered by the wallet during URL
     // entry. Move events never raise and no placement steals keyboard focus.
     if raise {
@@ -120,11 +140,16 @@ mod tests {
             self.events.borrow_mut().push("hide".into());
             Ok(())
         }
-        fn size(&self, w: u32, h: u32) -> Result<(), String> {
+        fn set_bounds(
+            &self,
+            Bounds {
+                x,
+                y,
+                width: w,
+                height: h,
+            }: Bounds,
+        ) -> Result<(), String> {
             self.events.borrow_mut().push(format!("size:{w},{h}"));
-            Ok(())
-        }
-        fn position(&self, x: i32, y: i32) -> Result<(), String> {
             self.events.borrow_mut().push(format!("position:{x},{y}"));
             if self.fail_position {
                 Err("position refused".into())
@@ -147,6 +172,26 @@ mod tests {
             2.0,
         )
     }
+    #[test]
+    fn macos_page_starts_below_the_address_field_in_the_unobscured_wallet_viewport() {
+        // AppKit readback on a secondary screen: the WKWebView covers 717 pt,
+        // the DOM viewport covers 685 pt. The address field ends at DOM y=46.
+        let (origin, size) = appkit_viewport(-2226.0, 61.0, 1011.0, 685.0);
+        let b = bounds(true, Some([206.0, 53.0, 789.0, 620.0]), origin, size, 1.0).unwrap();
+        let [x, y, width, height] = appkit_frame(&b);
+        assert_eq!([x, y, width, height], [-2020.0, 73.0, 789.0, 620.0]);
+        assert_eq!((61.0 + 685.0 - 46.0) - (y + height), 7.0);
+        // Fullscreen can remove that inset. The same layout conversion applies.
+        assert_eq!(
+            appkit_viewport(0.0, 0.0, 1512.0, 982.0),
+            ([0, -982], [1512, 982])
+        );
+        assert_eq!(
+            appkit_viewport(-10.5, 9.5, 401.0, 300.0),
+            ([-10, -309], [400, 299])
+        );
+    }
+
     #[test]
     fn placement_preserves_toolbar_and_parent_content_origin_at_retina_scale() {
         assert_eq!(
