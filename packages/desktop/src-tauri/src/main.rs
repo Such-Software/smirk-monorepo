@@ -8,6 +8,7 @@
 )]
 
 mod browser_plugin;
+mod wallet_focus;
 use smirk_desktop::local_swap;
 
 // No native menu bar. The wallet is a small focused tool; the items a
@@ -116,6 +117,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            wallet_focus::smirk_wallet_app_focused,
             smirk_desktop::wallet_store::eigenswap::smirk_eigenswap_checkpoint,
             smirk_desktop::wallet_store::backup_folder::smirk_eigenswap_backup_folder,
             smirk_desktop::wallet_store::smirk_wallet_store_read,

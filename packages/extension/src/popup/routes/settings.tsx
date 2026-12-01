@@ -1,3 +1,4 @@
+import { IS_DESKTOP, DESKTOP_AUTO_LOCK_MINUTES } from '../singletons';
 import { useEffect, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import {
@@ -1120,7 +1121,7 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
       s.ui.autoLockMinutes = minutes;
     });
     const ks = await walletKeystore.getState();
-    if (ks.kind === 'unlocked') {
+    if (!IS_DESKTOP && ks.kind === 'unlocked') {
       await writeSessionCache(ks.wallet, minutes);
     }
     if (minutes === 0) await clearCachedActiveNostrKey();
@@ -1139,7 +1140,7 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
             marginBottom: 6,
           }}
         >
-          Auto-lock wallet after
+          {IS_DESKTOP ? 'Auto-lock wallet' : 'Auto-lock wallet after'}
         </label>
         <select
           data-testid="settings-autolock-select"
@@ -1156,7 +1157,11 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
             fontSize: 13,
           }}
         >
-          {AUTO_LOCK_OPTIONS.map((o) => (
+          {(IS_DESKTOP ? [
+            { value: 0, label: 'Immediately when Smirk loses focus' },
+            { value: DESKTOP_AUTO_LOCK_MINUTES, label: '5 minutes of inactivity' },
+            ...AUTO_LOCK_OPTIONS.slice(1).map(o => ({ ...o, label: o.label + ' of inactivity' })),
+          ] : AUTO_LOCK_OPTIONS).map((o) => (
             <option
               key={o.value}
               value={String(o.value)}
@@ -1166,7 +1171,7 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
             </option>
           ))}
         </select>
-        {autoLockMinutes !== 0 && (
+        {!IS_DESKTOP && autoLockMinutes !== 0 && (
           <p
             style={{
               fontSize: 11,

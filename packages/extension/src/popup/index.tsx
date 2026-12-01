@@ -136,7 +136,7 @@ import { HeaderIdentitySwitcher } from './identity-switcher';
 import { nip05Resolver, instanceHomeDomain } from './nip05';
 import { setSwapFocusPolicy } from './swap-focus-policy';
 import { eigenCheckpointReader } from './eigenswap-checkpoint';
-import { storage, store, router, walletKeystore, sessionStorage, uiDrafts } from './singletons';
+import { storage, store, router, walletKeystore, sessionStorage, uiDrafts, IS_DESKTOP } from './singletons';
 import { writePendingImport, readPendingImport, markPendingImportAdmitted, clearPendingImport, replacePendingImportAfterReview, replacePendingCreateWithImportAfterReview, type PendingImport } from './pending-import';
 import { clearCreatedGrinOrigin, readCreatedGrinOrigin, retainCreatedGrinOrigin } from './created-grin-origin';
 import { writePendingCreate, readPendingCreate, clearPendingCreate, retainPendingCreateOrigin, type PendingCreate } from './pending-create';
@@ -248,6 +248,7 @@ import { maybeAutoLegacyCheck, readLegacyCheck } from './legacy-funds';
 import { convergeLegacySweepOnce, startLegacyWorkAfterSignIn } from './legacy-after-sign-in';
 import { legacyReminderKey, legacyReminderCount, readLegacyReminders } from './legacy-funds-reminders';
 import { LegacyFundsBanner } from './routes/legacy-funds';
+import { watchDesktopAutoLock, desktopAppFocused } from './desktop-auto-lock';
 import { lockWalletContexts, subscribeWalletLock } from './session-lock';
 import { readBootstrapCache, writeBootstrapCache, clearBootstrapCache } from './bootstrap-cache';
 import {
@@ -582,7 +583,6 @@ function utxoScanForRefresh(wallet: UnlockedWallet) {
  * props on this rather than the handlers, so the buttons are absent instead of
  * present and inert.
  */
-const IS_DESKTOP = chrome.runtime.id === 'smirk-desktop';
 // The toolbar popup always gets the compact layout, decided from context, not
 // measured (see ./surface). Tabs, the pop-out window and desktop measure.
 const ACTION_POPUP = !IS_DESKTOP && isActionPopup();
@@ -1086,7 +1086,7 @@ function App() {
       if (nativeRetirement.current) await nativeRetirement.current; check();
       const minutes = clampAutoLockMinutes((await store.load()).ui.autoLockMinutes ?? 0); check();
       const originalExpiry = origin.kind === 'unlocked' ? origin.wallet.sessionExpiresAtMs : undefined;
-      const configuredExpiry = minutes === 0 ? undefined : Date.now() + minutes * 60000;
+      const configuredExpiry = IS_DESKTOP || minutes === 0 ? undefined : Date.now() + minutes * 60000;
       // Extending for a swap is an explicit, password-confirmed choice. The ordinary native unlock never extends.
       const capturedExpiry = extendForMs !== undefined ? Date.now() + extendForMs : Math.min(originalExpiry ?? Infinity, configuredExpiry ?? Infinity);
       check();
@@ -2177,6 +2177,107 @@ function App() {
     }
   }, [walletState]);
 
+  /**
+   * Stop the background DM poller.
+   *
+   * The watcher re-arms its own alarm across service-worker restarts, so without
+   * an explicit clear it keeps announcing the user's npub to the relay every few
+   * minutes after lock, after a backend switch, and after "Forget this wallet".
+   * The watcher also checks its own preconditions before each poll, so this is
+   * belt-and-braces: it stops the beacon at the moment of the user's action
+   * rather than at the next tick. Best-effort by design, a missing background
+   * page must never block locking.
+   */
+  const stopDmWatch = async () => {
+    await chrome.runtime.sendMessage({ type: 'DM_WATCH_CLEAR' }).catch(() => {});
+  };
+
+  // walletState.kind === 'unlocked'
+  const lockHandler = async () => {
+    sessionStartEpoch.current++;
+    clearRestoreContext();
+    try {
+      try {
+        await lockWalletContexts(walletKeystore, sessionStorage);
+      } finally {
+        await clearSessionCache();
+      }
+      await clearBootstrapCache();
+      await clearDappPublicCache();
+      await stopDmWatch();
+    } finally {
+      await refresh();
+    }
+  };
+  // One grace-period deadline applies to popup, pop-out and worker wake.
+  // Restoring or using the wallet never silently renews that deadline.
+  useEffect(() => {
+    if (walletState?.kind !== 'unlocked') return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+    const arm = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      const expiry = walletState.wallet.sessionExpiresAtMs;
+      if (cancelled || expiry === undefined) return;
+      timer = setTimeout(() => void lockHandler(), Math.max(0, expiry - Date.now()));
+    };
+    arm();
+    // A deliberate Settings change may replace or remove the deadline.
+    const unsubscribe = IS_DESKTOP ? () => {} : sessionStorage.subscribe((key) => {
+      if (key !== SESSION_CACHE_KEY) return;
+      void sessionStorage.get<{ expiresAtMs?: number }>(key).then((entry) => {
+        if (cancelled) return;
+        if (typeof entry?.expiresAtMs === 'number' && Number.isFinite(entry.expiresAtMs)) {
+          walletState.wallet.sessionExpiresAtMs = entry.expiresAtMs;
+        } else {
+          delete walletState.wallet.sessionExpiresAtMs;
+        }
+        arm();
+      });
+    });
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+      unsubscribe();
+    };
+  }, [walletState?.kind === 'unlocked' ? walletState.wallet : null]);
+
+
+  useEffect(() => {
+    if (!IS_DESKTOP || walletState?.kind !== 'unlocked') return;
+    const wallet = walletState.wallet;
+    const startedAt = Date.now();
+    let current = true;
+    let stop: (() => void) | undefined;
+    let minutes = 0;
+    let observed = false;
+    const unsubscribe = store.subscribe(state => {
+      observed = true;
+      minutes = state.ui.autoLockMinutes;
+    });
+    void store.load().then(state => {
+      if (!current) return;
+      if (!observed) minutes = state.ui.autoLockMinutes;
+      stop = watchDesktopAutoLock({
+        target: window,
+        startedAt,
+        minutes: () => minutes,
+        appFocused: desktopAppFocused,
+        lock: () => {
+          if (walletStateRef.current?.kind === 'unlocked' && walletStateRef.current.wallet === wallet) {
+            void lockHandler();
+          }
+        },
+      });
+    }).catch(() => { if (current) void lockHandler(); });
+    return () => {
+      current = false;
+      unsubscribe();
+      stop?.();
+    };
+  }, [walletState?.kind === 'unlocked' ? walletState.wallet : null]);
+
   if (!walletState && walletStartupError) {
     return (
       <div role="alert" style={{ padding: '40px 16px', textAlign: 'center' }}>
@@ -2559,72 +2660,6 @@ function App() {
       </WalletGateLayout>
     );
   }
-
-  /**
-   * Stop the background DM poller.
-   *
-   * The watcher re-arms its own alarm across service-worker restarts, so without
-   * an explicit clear it keeps announcing the user's npub to the relay every few
-   * minutes after lock, after a backend switch, and after "Forget this wallet".
-   * The watcher also checks its own preconditions before each poll, so this is
-   * belt-and-braces: it stops the beacon at the moment of the user's action
-   * rather than at the next tick. Best-effort by design, a missing background
-   * page must never block locking.
-   */
-  const stopDmWatch = async () => {
-    await chrome.runtime.sendMessage({ type: 'DM_WATCH_CLEAR' }).catch(() => {});
-  };
-
-  // walletState.kind === 'unlocked'
-  const lockHandler = async () => {
-    sessionStartEpoch.current++;
-    clearRestoreContext();
-    try {
-      try {
-        await lockWalletContexts(walletKeystore, sessionStorage);
-      } finally {
-        await clearSessionCache();
-      }
-      await clearBootstrapCache();
-      await clearDappPublicCache();
-      await stopDmWatch();
-    } finally {
-      await refresh();
-    }
-  };
-  // One grace-period deadline applies to popup, pop-out and worker wake.
-  // Restoring or using the wallet never silently renews that deadline.
-  useEffect(() => {
-    if (walletState.kind !== 'unlocked') return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let cancelled = false;
-    const arm = () => {
-      if (timer) clearTimeout(timer);
-      timer = null;
-      const expiry = walletState.wallet.sessionExpiresAtMs;
-      if (cancelled || expiry === undefined) return;
-      timer = setTimeout(() => void lockHandler(), Math.max(0, expiry - Date.now()));
-    };
-    arm();
-    // A deliberate Settings change may replace or remove the deadline.
-    const unsubscribe = sessionStorage.subscribe((key) => {
-      if (key !== SESSION_CACHE_KEY) return;
-      void sessionStorage.get<{ expiresAtMs?: number }>(key).then((entry) => {
-        if (cancelled) return;
-        if (typeof entry?.expiresAtMs === 'number' && Number.isFinite(entry.expiresAtMs)) {
-          walletState.wallet.sessionExpiresAtMs = entry.expiresAtMs;
-        } else {
-          delete walletState.wallet.sessionExpiresAtMs;
-        }
-        arm();
-      });
-    });
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-      unsubscribe();
-    };
-  }, [walletState.kind, walletState.kind === 'unlocked' ? walletState.wallet : null]);
 
   if (!backendSelectionResolved) {
     return <div style={{ padding: 16 }}>

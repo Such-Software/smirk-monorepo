@@ -293,10 +293,6 @@ export function withoutWriteStamp(raw: unknown): unknown {
 }
 
 /** The state a stored value holds: defaults when nothing is stored. */
-function fromStored(raw: unknown): SessionState {
-  return raw === null ? { ...DEFAULT_SESSION_STATE } : migrate(withoutWriteStamp(raw));
-}
-
 /**
  * JSON with every object's keys in sorted order, so two encodings of one state
  * compare equal. chrome.storage returns objects with their keys sorted, not in
@@ -424,6 +420,10 @@ function preserveProtectedGrin(fresh: SessionState, requested: SessionState): Se
 
 export class SessionStateStore {
   private cached: SessionState | null = null;
+
+  private fromStored(raw: unknown): SessionState {
+    return raw === null ? { ...this.defaults } : migrate(withoutWriteStamp(raw));
+  }
   private readonly listeners = new Set<(state: SessionState) => void>();
   private readonly platformUnsub: () => void;
 
@@ -486,6 +486,7 @@ export class SessionStateStore {
     private readonly storage: PlatformStorage,
     private readonly key: string = STORAGE_KEY,
     private readonly lock: CrossWindowLock | null = webLocks(),
+    private readonly defaults: SessionState = DEFAULT_SESSION_STATE,
   ) {
     // Listen for cross-context writes (e.g. extension pop-out window
     // updating state while the popup is open, or a Tauri second window).
@@ -518,7 +519,7 @@ export class SessionStateStore {
           this.resyncAfterWrites = true;
           return;
         }
-        const next = fromStored(raw);
+        const next = this.fromStored(raw);
         this.cached = next;
         for (const l of this.listeners) l(publicSessionState(next));
       })
@@ -550,7 +551,7 @@ export class SessionStateStore {
   async load(): Promise<SessionState> {
     if (this.cached) return publicSessionState(this.cached);
     const raw = await this.storage.get<unknown>(this.key);
-    this.cached ??= fromStored(raw);
+    this.cached ??= this.fromStored(raw);
     return publicSessionState(this.cached);
   }
 
@@ -562,7 +563,7 @@ export class SessionStateStore {
    */
   async save(state: SessionState): Promise<void> {
     await this.protectedWrite(async () => {
-      const fresh = fromStored(await this.storage.get<unknown>(this.key));
+      const fresh = this.fromStored(await this.storage.get<unknown>(this.key));
       const preserved = preserveProtectedGrin(fresh, state);
       if (protectedGrinFields(fresh) !== protectedGrinFields(preserved))
         throw new Error('Protected Grin exchange state requires verified wallet migration.');
@@ -574,7 +575,7 @@ export class SessionStateStore {
   async readLegacyGrinForMigration(id: string): Promise<WizardState | null> {
     const raw = await this.storage.get<unknown>(this.key);
     if (raw === null) return null;
-    const wizard = fromStored(raw).wizards[id];
+    const wizard = this.fromStored(raw).wizards[id];
     return wizard ? structuredClone(wizard) : null;
   }
 
@@ -586,7 +587,7 @@ export class SessionStateStore {
     await this.protectedWrite(async () => {
       const raw = await this.storage.get<unknown>(this.key);
       if (raw === null) throw new Error('The original Grin wizard is unavailable.');
-      const fresh = fromStored(raw), current = fresh.wizards[id];
+      const fresh = this.fromStored(raw), current = fresh.wizards[id];
       if (!current || canonicalJson(current) !== preimage) throw new Error('The original Grin wizard changed.');
       const sealed = await exchanges.read(ref);
       if (sealed.phase !== 'legacy_preserved' || sealed.role !== 'initiator') throw new Error('The legacy exchange is not preserved.');
@@ -605,7 +606,7 @@ export class SessionStateStore {
       const replacement = { ...current, fields: publicFields };
       const next = { ...fresh, wizards: { ...fresh.wizards, [id]: replacement } };
       await this.writeState(next);
-      const readback = fromStored(await this.storage.get<unknown>(this.key));
+      const readback = this.fromStored(await this.storage.get<unknown>(this.key));
       if (canonicalJson(readback.wizards[id]) !== canonicalJson(replacement))
         throw new Error('Legacy Grin storage outcome is unknown; the sealed original is preserved.');
     });
@@ -698,11 +699,11 @@ export class SessionStateStore {
   private async readCurrent(): Promise<SessionState> {
     try {
       const raw = await this.storage.get<unknown>(this.key);
-      if (raw !== null) return fromStored(raw);
+      if (raw !== null) return this.fromStored(raw);
     } catch (e) {
       console.warn('[session-state] storage could not be read; the update goes over the cached state:', e);
     }
-    return this.cached ?? { ...DEFAULT_SESSION_STATE };
+    return this.cached ?? { ...this.defaults };
   }
 
   /**
@@ -710,7 +711,7 @@ export class SessionStateStore {
    * settings option.
    */
   async reset(): Promise<SessionState> {
-    return this.save({ ...DEFAULT_SESSION_STATE }).then(() => ({ ...DEFAULT_SESSION_STATE }));
+    return this.save({ ...this.defaults }).then(() => ({ ...this.defaults }));
   }
 
   /**

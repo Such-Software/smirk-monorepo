@@ -5,7 +5,7 @@ import {
   clampAutoLockMinutes, sweepLegacyBtcLtc, LEGACY_WALLET_KEY,
   type SessionCachePayload, type UnlockedWallet, type LegacySweepResult,
 } from '@smirk/core';
-import { storage, walletKeystore, sessionStorage, utxoSpendLedger, uiDrafts } from './singletons';
+import { storage, walletKeystore, sessionStorage, utxoSpendLedger, uiDrafts, IS_DESKTOP } from './singletons';
 import { clearCachedActiveNostrKey } from './nostr-vault';
 import { ensureSessionSecrets } from './session-signing';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
@@ -62,7 +62,7 @@ export async function tryRestoreSessionCache(): Promise<UnlockedWallet | null> {
     if (live.wallet.mnemonic && live.wallet.seed) acknowledgePasswordUnlock();
     if (canRestoreLocalSession()) return live.wallet;
   }
-  if (!canRestoreLocalSession()) return null;
+  if (IS_DESKTOP || !canRestoreLocalSession()) return null;
   const lockId = await currentLockId();
   for (const key of [SESSION_HANDOFF_KEY, SESSION_CACHE_KEY]) {
     const stored = await sessionStorage.get(key);
@@ -112,7 +112,7 @@ export async function readSessionExpiry(): Promise<number | null> {
 /** Write complete operation keys to memory-backed storage, never a phrase or seed. */
 export async function writeSessionCache(wallet: UnlockedWallet, minutes: number): Promise<number | null> {
   const clamped = clampAutoLockMinutes(minutes);
-  if (clamped === 0) {
+  if (IS_DESKTOP || clamped === 0) {
     delete wallet.sessionExpiresAtMs;
     await clearSessionCache();
     return null;
