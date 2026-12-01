@@ -19,7 +19,7 @@ import {
  *  privacy-regressing if persisted. */
 export const storage = new ChromeLocalStorage();
 import { UiDraftStore } from './ui-drafts';
-export const IS_DESKTOP = chrome.runtime.id === 'smirk-desktop';
+export const IS_DESKTOP = chrome.runtime?.id === 'smirk-desktop';
 export const DESKTOP_AUTO_LOCK_MINUTES = 5;
 export const store = new SessionStateStore(storage, undefined, undefined, IS_DESKTOP ? {
   ...DEFAULT_SESSION_STATE,

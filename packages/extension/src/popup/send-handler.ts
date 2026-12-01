@@ -39,7 +39,7 @@ import {
   type LtcSpendLease,
   chainProviders,
   api,
-  readBackendConfig,
+  readEffectiveBackendConfig,
   smirkBackendBinding,
   applyRelayFloor,
   utxoAddressAt,
@@ -1083,13 +1083,13 @@ function recordSendFor(wallet: UnlockedWallet, entry: Parameters<typeof recordSe
   void recordSend(entry, sendJournalKey(btcPrivateKey)).catch(() => undefined);
 }
 
-/** Check the durable selection before asking for a WOW send confirmation.
- * The ledger repeats its authoritative routing check after confirmation. */
-async function preflightWowBackendSelection(wallet: UnlockedWallet): Promise<void> {
+/** Resolve the wallet server before asking for XMR or WOW fee confirmation.
+ * The ledger independently checks the same selection after confirmation. */
+async function preflightPrivacyBackendSelection(wallet: UnlockedWallet): Promise<void> {
   assertOperationSession(wallet);
   const generation = api.getBackendGeneration(), url = api.getBaseUrl(), dialect = api.getWalletApiStyle();
   let selected;
-  try { selected = await readBackendConfig(storage); }
+  try { selected = await readEffectiveBackendConfig(storage, { url, apiStyle: dialect }); }
   catch { throw new WowLedgerRefusal('backend_selection_unavailable'); }
   assertOperationSession(wallet);
   if (api.getBackendGeneration() !== generation || api.getBaseUrl() !== url || api.getWalletApiStyle() !== dialect)
@@ -1146,7 +1146,7 @@ export async function send(
       : fields.cancelSignal ?? beforeEffect?.signal;
     const feeScope = ['btc', 'ltc', 'xmr', 'wow'].includes(fields.fromAssetId)
       ? captureSendFeeScope(wallet, fields.fromAssetId as FeeAsset, signal) : undefined;
-    if (fields.fromAssetId === 'wow'||fields.fromAssetId === 'xmr') await preflightWowBackendSelection(wallet);
+    if (fields.fromAssetId === 'wow'||fields.fromAssetId === 'xmr') await preflightPrivacyBackendSelection(wallet);
     if (beforeEffect) { await authorizeOperation('send',wallet,`Send ${fields.fromAssetId.toUpperCase()} to ${fields.toAddress}`); assertOperationSession(wallet); await beforeEffect.commit(); feeScope?.current(); assertOperationSession(wallet); }
     if (fields.fromAssetId === 'btc'||fields.fromAssetId === 'ltc') lease = await utxoSpendLedger.beginForSend(wallet, fields.fromAssetId, signal);
     return await sendAuthorized(wallet, fields, excludeInputs, control, lease, !!beforeEffect, feeScope);

@@ -37,16 +37,26 @@ export async function readBackendConfig(
 export const DEFAULT_BACKEND_URL = 'https://api.smirk.cash/api/v1';
 
 /**
- * The backend selection in force. A profile that never chose a backend has nothing saved and runs on the default
- * one, so absence means the default instance, provided the live client is actually pointed at it. A saved selection
- * is returned as stored, and any mismatch with the live client stays the caller's refusal.
+ * Resolve the backend for a protected operation. Only an absent record
+ * permits the public default. A malformed record leaves the selection unresolved.
+ * Callers must still match the selection against their current client.
  */
 export async function readEffectiveBackendConfig(
   storage: PlatformStorage,
   live: { url: string; apiStyle: WalletApiStyle },
 ): Promise<BackendConfig | null> {
-  const saved = await readBackendConfig(storage);
-  if (saved) return saved;
+  const stored = storage.readPresence
+    ? await storage.readPresence(BACKEND_CONFIG_KEY)
+    : undefined;
+  const saved = stored
+    ? stored.present ? stored.value as BackendConfig | null : null
+    : await readBackendConfig(storage);
+  if (stored?.present || saved !== null) {
+    if (!saved || typeof saved.url !== 'string' || saved.url.length === 0
+      || (saved.apiStyle !== 'namespaced' && saved.apiStyle !== 'flat')
+      || !Number.isSafeInteger(saved.chosenAt) || saved.chosenAt < 0) return null;
+    return saved;
+  }
   if (live.url !== DEFAULT_BACKEND_URL) return null;
   return { url: DEFAULT_BACKEND_URL, apiStyle: live.apiStyle, chosenAt: 0 };
 }

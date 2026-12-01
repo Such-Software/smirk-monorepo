@@ -141,7 +141,7 @@ test('privacy spend errors describe the selected coin and how to check its payme
   const body=ts.transpileModule(fn.getText(tree).replace(/^export /,'')+'\nreturn send',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   class Refusal extends Error { constructor(readonly cause:string){super(cause);} }
   let refusal = 'operation_capacity';
-  const send=new Function('utxoRecipientOutputBytes','utxoSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightWowBackendSelection','captureSendFeeScope','PaymentFeeRefusal',body)(()=>null,{},async()=>{throw new Refusal(refusal);},Refusal,Refusal,async()=>{},()=>({current(){}}),class extends Error{});
+  const send=new Function('utxoRecipientOutputBytes','utxoSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightPrivacyBackendSelection','captureSendFeeScope','PaymentFeeRefusal',body)(()=>null,{},async()=>{throw new Refusal(refusal);},Refusal,Refusal,async()=>{},()=>({current(){}}),class extends Error{});
   const result=await send({}, {fromAssetId:'wow',amountAtomic:1n,toAddress:'WW',feeRateSatPerVb:1,sweep:false});
   assert.equal(result.ok,false);assert.match(result.error,/history.*limit/i);assert.match(result.error,/saved payments.*review/i);
   refusal = 'operation_lifetime_or_module_changed';
@@ -171,7 +171,7 @@ test('desktop LTC effect waits for password and refuses before lease on navigati
  const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='send');assert.ok(fn);
  const body=ts.transpileModule(fn.getText(tree).replace(/^export /,'')+'\nreturn send',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const events:string[]=[];let resume!:()=>void;class Refusal extends Error{}
- const send=new Function('utxoRecipientOutputBytes','utxoSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightWowBackendSelection','authorizeOperation','assertOperationSession','captureSendFeeScope','PaymentFeeRefusal',body)(
+ const send=new Function('utxoRecipientOutputBytes','utxoSpendLedger','sendAuthorized','WowLedgerRefusal','LtcLedgerRefusal','preflightPrivacyBackendSelection','authorizeOperation','assertOperationSession','captureSendFeeScope','PaymentFeeRefusal',body)(
   ()=>1,{async beginForSend(){events.push('lease');return {close:async()=>{}};}},async()=>{events.push('send');return {ok:true};},Refusal,Refusal,async()=>{},async()=>{events.push('password');await new Promise<void>(r=>{resume=r;});},()=>events.push('session'),()=>({current(){}}),class extends Error{});
  const pending=send({}, {fromAssetId:'ltc',amountAtomic:1n,toAddress:'fictional',feeRateSatPerVb:1,sweep:false},new Set(),undefined,{signal:new AbortController().signal,async commit(){events.push('commit');throw Error('navigation');}});
  await Promise.resolve();assert.deepEqual(events,['password']);resume();const result=await pending;assert.equal(result.ok,false);assert.deepEqual(events,['password','session','commit']);
