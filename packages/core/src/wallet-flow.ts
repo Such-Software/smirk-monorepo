@@ -318,8 +318,7 @@ export interface AssetBalance {
    */
   stale?: boolean;
   /**
-   * LWS scan progress for this asset (XMR/WOW only). Populated when the
-   * LWS reports `scanned_height < blockchain_height`, meaning the
+   * LWS scan progress for this asset (XMR/WOW/Grin). The
    * displayed balance may be stale until the scanner catches up.
    * Undefined for assets that don't use LWS or when the scan is current.
    */
@@ -379,6 +378,11 @@ export interface ScanProgress {
   blockchainHeight: number;
   /** 0–1; useful directly for a UI progress bar. */
   fraction: number;
+  grin?: {
+    birthHeight: number;
+    phase: 'waiting-for-birth' | 'scanning' | 'awaiting-coverage';
+    sampleStale?: true;
+  };
 }
 
 export type Balances = Record<'btc' | 'ltc' | 'xmr' | 'wow' | 'grin', AssetBalance>;
@@ -403,17 +407,22 @@ export function mergeBalancesKeepLastKnown(
   if (!prev) return fresh;
   const out = {} as Balances;
   for (const id of BALANCE_ASSETS) {
-    const f = fresh[id];
-    const p = prev[id];
-    if (f && !f.error) {
-      out[id] = f; // fresh + clean
-    } else if (p && !p.error) {
-      out[id] = { ...p, stale: true }; // keep last-known, flag stale
-    } else {
-      out[id] = f; // nothing better than the fresh (errored) value
-    }
+    out[id] = mergeAssetBalanceKeepLastKnown(prev[id], fresh[id]);
   }
   return out;
+}
+
+/** Preserve a last-known amount without discarding a fresh Grin scanner observation. */
+export function mergeAssetBalanceKeepLastKnown(
+  previous: AssetBalance | undefined,
+  fresh: AssetBalance,
+): AssetBalance {
+  if (!fresh.error || !previous || previous.error) return fresh;
+  const priorProgress = previous.scanProgress;
+  const progress = fresh.scanProgress ?? (priorProgress?.grin
+    ? { ...priorProgress, grin: { ...priorProgress.grin, sampleStale: true as const } }
+    : priorProgress);
+  return { ...previous, stale: true, ...(progress ? { scanProgress: progress } : {}) };
 }
 
 /**
@@ -992,8 +1001,12 @@ function readGrinScanOrigin(
   return async () => {
     const r = await api.getGrinRestoreOrigin(rewindHash);
     const d = r.data;
-    if (!d || !d.exists || d.start_height === null || d.scan_height === null) return null;
-    return { startHeight: d.start_height, scanHeight: d.scan_height };
+    if (!d?.exists || d.start_height === null || !Number.isSafeInteger(d.start_height) || d.start_height < 0) return null;
+    // The origin read can race ahead of the reply that reported SCAN_SYNCING.
+    // The successful balance scan is still what proves coverage to this client.
+    const progress = d.scan_progress_height ?? d.scan_height;
+    if (progress === null || !Number.isSafeInteger(progress) || progress < 0) return null;
+    return { startHeight: d.start_height, scanHeight: progress };
   };
 }
 
@@ -1049,15 +1062,21 @@ async function fetchGrinBalance(
     // not a failure: surface it as scan progress (banner plus the fast poll)
     // instead of a bare error that reads as a broken Grin. `error` stays set so
     // a last-known balance is kept rather than overwritten with this zero.
-    const tipNow = heightRes.data?.height ?? 0;
-    const origin = tipNow > 0 && readOrigin ? await readOrigin().catch(() => null) : null;
-    const scanProgress: ScanProgress | undefined = origin && tipNow > origin.startHeight
-      ? {
-          scannedHeight: origin.scanHeight,
-          blockchainHeight: tipNow,
-          fraction: Math.max(0, Math.min(1, (origin.scanHeight - origin.startHeight) / Math.max(1, tipNow - origin.startHeight))),
-        }
-      : undefined;
+    const height = heightRes.data?.height;
+    const tipNow = typeof height === 'number' && Number.isSafeInteger(height) && height >= 0 ? height : null;
+    const origin = tipNow !== null && readOrigin ? await readOrigin().catch(() => null) : null;
+    let scanProgress: ScanProgress | undefined;
+    if (origin && tipNow !== null) {
+      const birthHeight = origin.startHeight;
+      const waiting = tipNow <= birthHeight || origin.scanHeight <= birthHeight;
+      const atTip = !waiting && origin.scanHeight >= tipNow;
+      scanProgress = {
+        scannedHeight: waiting ? birthHeight : Math.min(origin.scanHeight, tipNow),
+        blockchainHeight: tipNow,
+        fraction: waiting ? 0 : Math.min(0.99, (origin.scanHeight - birthHeight) / (tipNow - birthHeight)),
+        grin: { birthHeight, phase: waiting ? 'waiting-for-birth' : atTip ? 'awaiting-coverage' : 'scanning' },
+      };
+    }
     return {
       confirmed: 0n,
       pending: 0n,

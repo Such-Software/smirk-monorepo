@@ -18,7 +18,7 @@ interface SerializedAssetBalance {
   pending: string;
   locked?: string;
   error?: string;
-  scanProgress?: { scannedHeight: number; blockchainHeight: number; fraction: number };
+  scanProgress?: NonNullable<Balances[keyof Balances]['scanProgress']>;
   verifiedSpentInputs?: string[];
 }
 
@@ -56,7 +56,11 @@ function deserializeAssetBalance(s: SerializedAssetBalance): Balances[keyof Bala
   };
   if (s.locked !== undefined) out.locked = BigInt(s.locked);
   if (s.error !== undefined) out.error = s.error;
-  if (s.scanProgress !== undefined) out.scanProgress = s.scanProgress;
+  if (s.scanProgress !== undefined) {
+    out.scanProgress = s.scanProgress.grin
+      ? { ...s.scanProgress, grin: { ...s.scanProgress.grin, sampleStale: true } }
+      : s.scanProgress;
+  }
   if (s.verifiedSpentInputs !== undefined) out.verifiedSpentInputs = s.verifiedSpentInputs;
   return out;
 }

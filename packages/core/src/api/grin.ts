@@ -76,6 +76,8 @@ export interface GrinRetainedOrigin {
   scan_height: number | null;
   scan_generation: number | null;
   completed_scan_generation: number | null;
+  scan_progress_height?: number | null;
+  scan_pending?: boolean | null;
 }
 
 export interface GrinMethods {

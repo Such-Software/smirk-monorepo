@@ -89,3 +89,37 @@ test('banner renders per-chain remaining blocks and identifies unavailable cache
   assert.match(html, /unavailable/i);
   assert.doesNotMatch(html, /refresh|healthy/i);
 });
+
+test('a fresh Grin scan sample stays current even when the amount is provisional', () => {
+  const session = { bootstrap: { userId: 'public-fixture' }, error: null };
+  const progress = {
+    scannedHeight: 100, blockchainHeight: 200, fraction: 0,
+    grin: { birthHeight: 100, phase: 'waiting-for-birth' as const },
+  };
+  assert.equal(scanEntryForDisplay('grin', { scanProgress: progress, stale: true, error: 'still scanning' }, session).stale, false);
+  const cached = { ...progress, grin: { ...progress.grin, sampleStale: true as const } };
+  assert.equal(scanEntryForDisplay('grin', { scanProgress: cached }, session).stale, true);
+  assert.equal(scanEntryForDisplay('grin', { scanProgress: progress }, { ...session, lastRefreshFailed: true }).stale, true);
+});
+
+test('Grin banner identifies its birth block and keeps pending coverage below 100%', async () => {
+  const { h } = await import('preact');
+  const { render } = await import('preact-render-to-string');
+  const { ScanProgressBanner } = await import('../routes/misc');
+  const show = (entry: ScanEntry) => render(h(ScanProgressBanner, { scope: 'public-wallet/server', entries: [entry] }));
+  const waiting: ScanEntry = {
+    assetId: 'grin', scannedHeight: 1200, blockchainHeight: 1200, fraction: 0,
+    grin: { birthHeight: 1200, phase: 'waiting-for-birth' },
+  };
+  assert.match(show(waiting), /Grin scan queued from block 1,200/);
+  assert.doesNotMatch(show(waiting), /100%|0 blocks remaining/);
+  const active: ScanEntry = {
+    assetId: 'grin', scannedHeight: 1299, blockchainHeight: 1300, fraction: 0.999,
+    grin: { birthHeight: 1200, phase: 'scanning' },
+  };
+  assert.match(show(active), /99%/);
+  assert.doesNotMatch(show(active), /(?:>|width:)100%/);
+  const pending: ScanEntry = { ...active, scannedHeight: 1300, grin: { birthHeight: 1200, phase: 'awaiting-coverage' } };
+  assert.match(show(pending), /Finishing Grin scan/);
+  assert.doesNotMatch(show(pending), /100%|0 blocks remaining/);
+});

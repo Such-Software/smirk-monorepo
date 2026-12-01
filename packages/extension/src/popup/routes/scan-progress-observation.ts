@@ -1,9 +1,8 @@
+import type { ScanProgress } from '@smirk/core';
+
 /** Popup-local observations, never a server worker-status or health claim. */
-export interface ScanEntry {
+export interface ScanEntry extends ScanProgress {
   assetId: string;
-  scannedHeight: number;
-  blockchainHeight: number;
-  fraction: number;
   stale?: boolean;
 }
 /** Session snapshots and failed refresh carry-overs are not fresh scanner samples. */
@@ -12,7 +11,9 @@ export function scanEntryForDisplay(
   balance: { scanProgress: Omit<ScanEntry, 'assetId' | 'stale'>; stale?: boolean; error?: string },
   session: { bootstrap: { userId: string }; error: string | null; lastRefreshFailed?: boolean } | null,
 ): ScanEntry {
-  return { assetId, ...balance.scanProgress, stale: balance.stale === true || balance.error !== undefined
+  const grin = balance.scanProgress.grin;
+  const staleSample = grin ? grin.sampleStale === true : balance.stale === true || balance.error !== undefined;
+  return { assetId, ...balance.scanProgress, stale: staleSample
     || !session?.bootstrap.userId || session.error !== null || session.lastRefreshFailed === true };
 }
 export interface ScanObservation {
@@ -33,8 +34,9 @@ export function observeScanProgress(previous: ScanObservations | null, scope: st
       chains[entry.assetId] = { height: entry.stale ? null : entry.scannedHeight, since: now, advancedAt: null };
     } else if (entry.stale) {
       chains[entry.assetId] = old;
-    } else if (old.height === null || entry.scannedHeight < old.height) {
-      // A first fresh sample or a restarted scan establishes a new baseline.
+    } else if (old.height === null || entry.scannedHeight < old.height
+      || (entry.grin?.phase === 'waiting-for-birth' && entry.scannedHeight !== old.height)) {
+      // A first fresh sample, restarted scan or newly queued origin sets a baseline.
       chains[entry.assetId] = { height: entry.scannedHeight, since: now, advancedAt: null };
     } else if (entry.scannedHeight > old.height) {
       chains[entry.assetId] = { ...old, height: entry.scannedHeight, advancedAt: now };

@@ -73,8 +73,17 @@ export function ScanProgressBanner({
       </div>
       {entries.map((e) => {
         const ticker = mustGetAsset(e.assetId).ticker;
-        const pct = Math.round(e.fraction * 100);
+        const pct = e.grin ? Math.min(99, Math.round(e.fraction * 100)) : Math.round(e.fraction * 100);
         const progress = scanProgressStatus(e, observed.current!.chains[e.assetId]!, now);
+        if (e.grin && e.grin.phase !== 'scanning') {
+          const birth = e.grin.birthHeight.toLocaleString();
+          const message = e.stale
+            ? 'Grin scan progress unavailable'
+            : e.grin.phase === 'waiting-for-birth'
+              ? `Grin scan queued from block ${birth}`
+              : 'Finishing Grin scan…';
+          return <div key={e.assetId} style={{ opacity: 0.8 }}>{message}</div>;
+        }
         return (
           <div key={e.assetId}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -102,7 +111,7 @@ export function ScanProgressBanner({
               </span>
             </div>
             <div style={{ opacity: 0.65, marginTop: 3 }}>
-              {progress.remainingBlocks.toLocaleString()} blocks remaining{e.stale ? ' at last observation' : ''} ·{' '}
+              {progress.remainingBlocks.toLocaleString()} {progress.remainingBlocks === 1 ? 'block' : 'blocks'} remaining{e.stale ? ' at last observation' : ''} ·{' '}
               {progress.status === 'unavailable'
                 ? 'Last-known heights; current scan progress unavailable'
                 : progress.status === 'waiting'

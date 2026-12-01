@@ -18,9 +18,9 @@ const TIP = 4_100_000;
 const wallet = { keys: { xmr: { privateViewKey: new Uint8Array(32), privateSpendKey: new Uint8Array(32) }, wow: { privateViewKey: new Uint8Array(32), privateSpendKey: new Uint8Array(32) } }, addresses: {}, fingerprint: 'fp' } as unknown as UnlockedWallet;
 const bootstrap = { userId: 'u', restorePending: false } as unknown as BootstrapAuthResult;
 
-function run(scan: unknown, origin?: unknown) {
+function run(scan: unknown, origin?: unknown, tip = TIP) {
   const providers = {
-    grin: () => ({ getHeight: async () => ({ data: { height: TIP }, status: 200 }), scan: async () => scan }),
+    grin: () => ({ getHeight: async () => ({ data: { height: tip }, status: 200 }), scan: async () => scan }),
   } as never;
   const api = { getGrinRestoreOrigin: async () => origin ?? { error: 'none' } } as never;
   return fetchAllBalances(wallet, bootstrap, { providers, api, restorePolicy: {}, visibleAssetIds: ['grin'], grinRewindHash: REWIND });
@@ -57,4 +57,47 @@ test('a completed scan reports the mature balance, locks immature coinbase, and 
   assert.equal(b.grin.confirmed, 1_500_000_000n);
   assert.equal(b.grin.locked, 500_000_000n);
   assert.equal(b.grin.scanProgress, undefined);
+});
+
+test('Grin waits at the retained wallet birth for legacy zero cursors and same-height tips', async () => {
+  const syncing = { error: 'catching up', code: 'SCAN_SYNCING', status: 503 };
+  for (const [start_height, tip] of [[TIP - 10, TIP], [TIP, TIP], [0, 0]] as const) {
+    const b = await run(syncing, {
+      data: { version: 2, exists: true, start_height, scan_height: 0 }, status: 200,
+    }, tip);
+    assert.deepEqual(b.grin.scanProgress, {
+      scannedHeight: start_height,
+      blockchainHeight: tip,
+      fraction: 0,
+      grin: { birthHeight: start_height, phase: 'waiting-for-birth' },
+    });
+    assert.match(b.grin.error ?? '', /still scanning/);
+  }
+});
+
+test('reported Grin progress is preferred over legacy coverage but cannot complete a pending scan', async () => {
+  const syncing = { error: 'catching up', code: 'SCAN_SYNCING', status: 503 };
+  const origin = { version: 2, exists: true, start_height: TIP - 4, scan_height: 0, scan_pending: true };
+  const active = await run(syncing, { data: { ...origin, scan_progress_height: TIP - 1 }, status: 200 });
+  assert.equal(active.grin.scanProgress?.fraction, 0.75);
+  assert.equal(active.grin.scanProgress?.grin?.phase, 'scanning');
+  const atTip = await run(syncing, { data: { ...origin, scan_progress_height: TIP }, status: 200 });
+  assert.equal(atTip.grin.scanProgress?.fraction, 0.99);
+  assert.equal(atTip.grin.scanProgress?.grin?.phase, 'awaiting-coverage');
+  assert.match(atTip.grin.error ?? '', /still scanning/);
+});
+
+test('a fresh Grin scan observation survives last-known balance merging and becomes stale after a read failure', async () => {
+  const last = { ...await run({ error: 'none' }), grin: { confirmed: 2n, pending: 0n } };
+  const fresh = await run(
+    { error: 'catching up', code: 'SCAN_SYNCING', status: 503 },
+    { data: { version: 2, exists: true, start_height: TIP - 4, scan_height: TIP - 2 }, status: 200 },
+  );
+  const merged = mergeBalancesKeepLastKnown(last, fresh);
+  assert.equal(merged.grin.confirmed, 2n);
+  assert.equal(merged.grin.stale, true);
+  assert.equal(merged.grin.scanProgress?.grin?.phase, 'scanning');
+  assert.equal(merged.grin.scanProgress?.grin?.sampleStale, undefined);
+  const later = mergeBalancesKeepLastKnown(merged, await run({ error: 'offline' }));
+  assert.equal(later.grin.scanProgress?.grin?.sampleStale, true);
 });

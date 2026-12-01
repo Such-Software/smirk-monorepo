@@ -41,6 +41,7 @@ import {
   canonicalJson,
   api,
   fetchAllBalances,
+  mergeAssetBalanceKeepLastKnown,
   mergeBalancesKeepLastKnown,
   visibleAssetIds,
   withAssetVisibility,
@@ -674,7 +675,7 @@ function allAttemptedBalancesFailed(
     .map((id) => balances[id as keyof Balances])
     .filter((b): b is Balances[keyof Balances] => !!b);
   if (attempted.length === 0) return false;
-  return attempted.every((b) => !!b.error);
+  return attempted.every((b) => !!b.error && !b.scanProgress?.grin);
 }
 
 
@@ -1570,10 +1571,7 @@ function App() {
             // Keep the last-known value (flagged stale) if this fetch errored and
             // we already had a good number; don't flash the row to 0.
             const prior = base[assetId];
-            const next =
-              balance.error && prior && !prior.error
-                ? { ...prior, stale: true }
-                : balance;
+            const next = mergeAssetBalanceKeepLastKnown(prior, balance);
             return { ...prev, balances: { ...base, [assetId]: next } };
           });
         },
@@ -1700,10 +1698,7 @@ function App() {
             if (!prev || !prev.balances) return prev;
             const prior = prev.balances[assetId];
             // Keep last-known (stale) on a fetch error; don't flash the row to 0.
-            const next =
-              balance.error && prior && !prior.error
-                ? { ...prior, stale: true }
-                : balance;
+            const next = mergeAssetBalanceKeepLastKnown(prior, balance);
             return { ...prev, balances: { ...prev.balances, [assetId]: next } };
           });
         },
@@ -4383,7 +4378,7 @@ function HomeRouter({
   // the scanner reaches the chain tip, and where "0" is "waiting"
   // rather than "broken". UX needs to make that distinction obvious.
   const scanningAssets = balances
-    ? (Object.entries(balances) as Array<[string, { stale?: boolean; error?: string; scanProgress?: { scannedHeight: number; blockchainHeight: number; fraction: number } }]>).filter(
+    ? (Object.entries(balances) as Array<[string, Balances[keyof Balances]]>).filter(
         ([, b]) => b.scanProgress !== undefined,
       )
     : [];
