@@ -7,6 +7,7 @@ export interface DesktopEgress {
   enter(): Promise<void>;
   restartRequired(): boolean;
   restartDirect(): Promise<void>;
+  restartPrivate?(): Promise<void>;
 }
 
 /**
@@ -37,6 +38,10 @@ export function createDesktopEgress(
     restartRequired: () => fenced,
     async restartDirect() {
       if (fenced) await call('smirk_wallet_restart_direct');
+    },
+    async restartPrivate() {
+      if (!fenced) throw new Error('Close direct connections before restarting into Tor.');
+      await call('smirk_wallet_restart_private');
     },
   };
 }

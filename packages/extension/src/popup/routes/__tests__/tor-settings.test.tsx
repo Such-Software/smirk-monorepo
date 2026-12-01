@@ -22,7 +22,7 @@ test('with the desktop controller the section explains itself before it acts', a
   const html = render(h(TorSettings, { controller }));
   assert.match(html, /data-testid="settings-tor"/);
   // The scope of what goes over Tor is said up front, including what does not.
-  assert.match(html, /Trocador and THORChain requests/);
+  assert.match(html, /Browse, external links, updates and the local swap engine are paused/);
 });
 
 test('Connections can explain a missing native Tor capability without offering a nonfunctional toggle', async () => {
@@ -43,4 +43,13 @@ test('Tor settings find a controller installed after their module was loaded', a
     if (old) host.__smirk_private_transport__ = old;
     else delete host.__smirk_private_transport__;
   }
+});
+
+test('settings require a restart to restore a fenced Direct session', async () => {
+  const { render } = await import('preact-render-to-string');
+  const html = render(h(TorSettings, {
+    controller: { ...controller, restartRequired: () => true, restartDirect: async () => {} },
+  }));
+  assert.match(html, /Restart Smirk to use a direct connection/);
+  assert.doesNotMatch(html, /Use built-in Tor/);
 });

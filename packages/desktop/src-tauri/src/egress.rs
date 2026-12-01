@@ -121,7 +121,7 @@ mod tests {
     fn any_saved_choice_keeps_a_profile_private_until_it_is_cleared() {
         use crate::wallet_store::Mutation;
         let folder = tempfile::tempdir().unwrap();
-        let store = WalletStore::open(folder.path(), false).unwrap();
+        let store = WalletStore::open(&folder.path().canonicalize().unwrap(), false).unwrap();
         assert!(!private_choice_saved(&store));
         store
             .mutate(Mutation::Set {

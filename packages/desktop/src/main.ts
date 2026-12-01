@@ -43,6 +43,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { installEigenQuoteReader, type EigenQuote } from '../../extension/src/popup/eigenswap-quote-panel';
 import { installEigenCheckpointReader } from '../../extension/src/popup/eigenswap-checkpoint';
 import { api } from '@smirk/core';
+import { createDesktopEgress } from './private-egress';
 import { chromeChoiceStore, installPrivateTransport } from './private-transport';
 import { showStartupError, type StartupStage } from './startup-error';
 import {
@@ -109,7 +110,7 @@ async function boot(): Promise<void> {
     // it back now, and nothing goes out directly meanwhile. A build without
     // the native plugin installs nothing.
     stage = 'private transport';
-    const transport = await installPrivateTransport(api, chromeChoiceStore());
+    const transport = await installPrivateTransport(api, chromeChoiceStore(), undefined, undefined, createDesktopEgress(document));
     (globalThis as { __smirk_private_transport_startup__?: typeof transport }).__smirk_private_transport_startup__ = transport;
     (globalThis as { __smirk_browser_status__?: BrowserStatusController }).__smirk_browser_status__ = {
       enabled: () => invoke('plugin:browser-status|enabled'),

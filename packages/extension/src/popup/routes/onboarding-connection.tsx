@@ -89,6 +89,10 @@ export function OnboardingConnection({
           if (status.state !== 'off') throw Error('Tor is still active.');
         }
         await rememberDirectChoice();
+        if (controller?.restartRequired?.()) {
+          await controller.restartDirect?.();
+          return;
+        }
         onContinue();
       }
     } catch {

@@ -387,3 +387,56 @@ test('a malformed or unreadable saved choice blocks backend and relays on startu
     assert.deepEqual(plugin.calls, ['status']);
   }
 });
+
+test('desktop startup waits for the direct-feature fence and stays closed until a Direct restart', async () => {
+  const target = fakeTarget();
+  const store = fakeStore({ mode: 'managed' });
+  const plugin = fakePlugin();
+  plugin.release();
+  let fenced = false;
+  let enterDone!: () => void;
+  const entered = new Promise<void>(resolve => { enterDone = resolve; });
+  let directRestarts = 0;
+  const install = installPrivateTransport(target, store, plugin.invoke, {}, {
+    async enter() { fenced = true; await entered; },
+    restartRequired: () => fenced,
+    async restartDirect() { directRestarts++; },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(fenced);
+  assert.ok(target.transport);
+  assert.deepEqual(plugin.calls, ['status']);
+  enterDone();
+  assert.equal(await install, 'on');
+  const controller = (globalThis as typeof globalThis & {
+    __smirk_private_transport__: import('@smirk/core').PrivateTransportController;
+  }).__smirk_private_transport__;
+  await controller.disable();
+  assert.equal(store.now(), null);
+  await assert.rejects(target.transport!('https://api.example.org/api/v1/prices', {}), /not sent/);
+  assert.equal(controller.restartRequired?.(), true);
+  await controller.restartDirect?.();
+  assert.equal(directRestarts, 1);
+});
+
+test('a running Direct session restarts with its Tor choice before starting Tor requests', async () => {
+  const target = fakeTarget();
+  const store = fakeStore();
+  const plugin = fakePlugin();
+  let privateRestarts = 0;
+  await installPrivateTransport(target, store, plugin.invoke, {}, {
+    async enter() {
+      assert.deepEqual(store.now(), { mode: 'managed' });
+      await assert.rejects(target.transport!('https://api.example.org/api/v1/prices', {}), /not sent/);
+    },
+    restartRequired: () => privateRestarts > 0,
+    async restartDirect() {},
+    async restartPrivate() { privateRestarts++; },
+  });
+  const controller = (globalThis as typeof globalThis & {
+    __smirk_private_transport__: import('@smirk/core').PrivateTransportController;
+  }).__smirk_private_transport__;
+  assert.equal((await controller.enableAfterRestart?.({ mode: 'managed' }))?.state, 'starting');
+  assert.equal(privateRestarts, 1);
+  assert.deepEqual(plugin.calls, ['status']);
+});

@@ -24,11 +24,28 @@ async fn smirk_wallet_enter_private_egress(
 }
 
 #[tauri::command]
-fn smirk_wallet_restart_direct(webview: tauri::Webview, app: tauri::AppHandle) -> Result<(), String> {
+fn smirk_wallet_restart_direct(
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
     egress::require_wallet(&webview)?;
     let store = app.state::<std::sync::Arc<wallet_store::WalletStore>>();
     if egress::private_choice_saved(&store) {
         return Err("Clear the saved Tor choice before reconnecting directly.".into());
+    }
+    app.request_restart();
+    Ok(())
+}
+
+#[tauri::command]
+fn smirk_wallet_restart_private(
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    egress::require_wallet(&webview)?;
+    let store = app.state::<std::sync::Arc<wallet_store::WalletStore>>();
+    if !app.state::<egress::Egress>().private() || !egress::private_choice_saved(&store) {
+        return Err("Save the Tor choice before restarting.".into());
     }
     app.request_restart();
     Ok(())
@@ -108,14 +125,21 @@ fn main() {
         .plugin(egress::DirectPlugin(tauri_plugin_http::init()));
     builder = builder
         .plugin(smirk_desktop::browser_status::plugin())
-        .plugin(tauri::plugin::Builder::<tauri::Wry, ()>::new("wallet-egress").on_navigation(|webview, url| {
-            egress::require_direct(webview.app_handle()).is_ok()
-                || (webview.label() == "main" && smirk_desktop::application::is_bundled_main_document(url))
-        }).build());
+        .plugin(
+            tauri::plugin::Builder::<tauri::Wry, ()>::new("wallet-egress")
+                .on_navigation(|webview, url| {
+                    egress::require_direct(webview.app_handle()).is_ok()
+                        || (webview.label() == "main"
+                            && smirk_desktop::application::is_bundled_main_document(url))
+                })
+                .build(),
+        );
     builder = builder.plugin(wallet_store::plugin(Some(prepared_wallet)));
     #[cfg(not(feature = "native-first-leader"))]
     if !qualification {
-        builder = builder.plugin(egress::DirectPlugin(tauri_plugin_updater::Builder::default().build()));
+        builder = builder.plugin(egress::DirectPlugin(
+            tauri_plugin_updater::Builder::default().build(),
+        ));
     }
     #[cfg(feature = "native-first-leader")]
     {
@@ -154,6 +178,7 @@ fn main() {
             wallet_focus::smirk_wallet_app_focused,
             smirk_wallet_enter_private_egress,
             smirk_wallet_restart_direct,
+            smirk_wallet_restart_private,
             smirk_desktop::wallet_store::eigenswap::smirk_eigenswap_checkpoint,
             smirk_desktop::wallet_store::backup_folder::smirk_eigenswap_backup_folder,
             smirk_desktop::wallet_store::smirk_wallet_store_read,

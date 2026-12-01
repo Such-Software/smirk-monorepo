@@ -90,6 +90,9 @@ export function TorSettings({
     }
   };
 
+  const enable = (next: TorChoice) => controller.enableAfterRestart
+    ? controller.enableAfterRestart(next)
+    : controller.enable(next);
   const on = choice !== null || (status !== null && status.state !== 'off');
   const restartRequired = !on && controller.restartRequired?.();
   return (
@@ -119,9 +122,9 @@ export function TorSettings({
             variant="primary"
             testid="settings-tor-managed"
             disabled={busy}
-            onClick={() => void run(() => controller.enable({ mode: 'managed' }))}
+            onClick={() => void run(() => enable({ mode: 'managed' }))}
           >
-            {busy ? 'Starting…' : 'Use built-in Tor'}
+            {busy ? 'Starting…' : controller.enableAfterRestart ? 'Restart with built-in Tor' : 'Use built-in Tor'}
           </Button>
           {local.map((port) => (
             <Button
@@ -129,7 +132,7 @@ export function TorSettings({
               variant="secondary"
               testid={`settings-tor-adopt-${port}`}
               disabled={busy}
-              onClick={() => void run(() => controller.enable({ mode: 'adopt', port }))}
+              onClick={() => void run(() => enable({ mode: 'adopt', port }))}
             >
               {port === 9150 ? 'Use my Tor Browser (port 9150)' : 'Use my Tor (port 9050)'}
             </Button>

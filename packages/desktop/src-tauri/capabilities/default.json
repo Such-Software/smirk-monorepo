@@ -51,6 +51,7 @@
     "allow-smirk-wallet-app-focused",
     "allow-smirk-wallet-enter-private-egress",
     "allow-smirk-wallet-restart-direct",
+    "allow-smirk-wallet-restart-private",
     "allow-smirk-wallet-store-read",
     "allow-smirk-wallet-store-mutate"
   ]

@@ -18,6 +18,7 @@ import { refusedWebSocket, TorWebSocket, type TorWebSocketDeps } from './private
 import { setPrivateHttpRoute } from './native-http';
 import { setWebSocketRoute } from './websocket-switch';
 import { setWalletFetchRoute } from './wallet-fetch';
+import type { DesktopEgress } from './private-egress';
 
 import { advertisedOnionRoute, providerRoutes, resolveProviderRoute, routeUrl, type BackendRoutes, type PrivateTransportController,
   type TorChoice, type TorStatusView as TorStatus } from '@smirk/core';
@@ -165,8 +166,29 @@ export async function installPrivateTransport(
   store: ChoiceStore,
   invoke: Invoke = tauriInvoke as Invoke,
   socketDeps: Pick<TorWebSocketDeps, 'channel'> = {},
+  egress?: DesktopEgress,
 ): Promise<'absent' | 'off' | 'on' | 'failed'> {
   const commands = torCommands(invoke);
+  const closeRoutes = () => {
+    target.setTransport(refuseAll);
+    setPrivateHttpRoute(refuseAll);
+    setWalletFetchRoute(refuseAll);
+    setWebSocketRoute((url) => refusedWebSocket(url) as unknown as WebSocket);
+  };
+  const disableRoutes = () => {
+    if (egress?.restartRequired()) {
+      closeRoutes();
+      return;
+    }
+    target.setTransport(null);
+    setPrivateHttpRoute(null);
+    setWalletFetchRoute(null);
+    setWebSocketRoute(null);
+  };
+  const restart = egress ? {
+    restartRequired: egress.restartRequired,
+    restartDirect: egress.restartDirect,
+  } : {};
   let remembered: TorChoice | null = null;
   let startupFailure: string | undefined;
   try {
@@ -185,13 +207,12 @@ export async function installPrivateTransport(
   if (startupFailure) {
     // Keep the routes closed until a valid settings write explicitly turns
     // Tor off. A failed read does not authorize a direct connection.
-    target.setTransport(refuseAll);
-    setPrivateHttpRoute(refuseAll);
-    setWalletFetchRoute(refuseAll);
-    setWebSocketRoute((url) => refusedWebSocket(url) as unknown as WebSocket);
+    closeRoutes();
+    try { await egress?.enter(); } catch { /* Keep all routes closed while the user recovers. */ }
     const startupError = startupFailure;
     let status: TorStatus = { state: 'failed', reason: startupError };
     (globalThis as { __smirk_private_transport__?: PrivateTransportController }).__smirk_private_transport__ = {
+      ...restart,
       status: async () => status,
       choice: () => store.get(),
       probeLocal: async () => [],
@@ -199,10 +220,7 @@ export async function installPrivateTransport(
       async disable() {
         if (pluginAvailable) await commands.disable();
         await store.set(null);
-        target.setTransport(null);
-        setPrivateHttpRoute(null);
-        setWalletFetchRoute(null);
-        setWebSocketRoute(null);
+        disableRoutes();
         status = { state: 'off' };
         return status;
       },
@@ -259,6 +277,7 @@ export async function installPrivateTransport(
   const start = async (choice: TorChoice, remember = false): Promise<TorStatus> => {
     const startup = (async () => {
       if (remember) await store.set(choice);
+      await egress?.enter();
       const status =
         choice.mode === 'managed' ? await commands.enableManaged() : await commands.adopt(choice.port);
       unsubscribe?.();
@@ -300,18 +319,25 @@ export async function installPrivateTransport(
       unsubscribe?.();
       unsubscribe = null;
       backendFetch = refuseAll;
-      setPrivateHttpRoute(refuseAll);
-      setWalletFetchRoute(refuseAll);
-      target.setTransport(refuseAll);
-      setWebSocketRoute((url) => refusedWebSocket(url) as unknown as WebSocket);
+      closeRoutes();
       throw error;
     }
   };
 
   const controller: PrivateTransportController = {
+    ...restart,
     status: () => commands.status(),
     probeLocal: () => commands.probeLocal(),
     choice: () => store.get(),
+    ...(egress?.restartPrivate ? {
+      async enableAfterRestart(choice: TorChoice) {
+        await store.set(choice);
+        closeRoutes();
+        await egress.enter();
+        await egress.restartPrivate?.();
+        return { state: 'starting', fraction: 0, blocked: 'Restarting Smirk' } as const;
+      },
+    } : {}),
     async enable(choice: TorChoice) {
       return start(choice, true);
     },
@@ -321,10 +347,7 @@ export async function installPrivateTransport(
       ++routeGeneration;
       const status = await commands.disable();
       await store.set(null);
-      setPrivateHttpRoute(null);
-      setWalletFetchRoute(null);
-      target.setTransport(null);
-      setWebSocketRoute(null);
+      disableRoutes();
       return status;
     },
   };
