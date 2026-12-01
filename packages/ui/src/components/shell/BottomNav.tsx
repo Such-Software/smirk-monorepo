@@ -10,6 +10,7 @@ import { useRoute } from '../../state/hooks';
 export interface BottomNavProps {
   /** `horizontal` (popup, default) or `vertical` (sidebar). */
   orientation?: 'horizontal' | 'vertical';
+  connections?: boolean;
   /**
    * Optional per-tab badge counts. When > 0, the tab renders a small
    * pill next to its label. Today only the Inbox tab uses this (pending
@@ -37,6 +38,7 @@ const BASE_TABS: TabConfig[] = [
 // Linux/WebKitGTK. Move all nav icons to inline SVG together if a
 // future platform regresses.
 const BROWSE_TAB: TabConfig = { id: 'browse', label: 'Browse', icon: '◯' };
+const CONNECTIONS_TAB: TabConfig = { id: 'connections', label: 'Connections', icon: '↔' };
 
 // `☷` would clash with theme glyphs; `≋` (U+224B) reads as a "feed/stream" of
 // posts and sits in the Math Operators block that renders cross-platform.
@@ -62,13 +64,15 @@ function isBrowseAvailable(): boolean {
   );
 }
 
-export function BottomNav({ orientation = 'horizontal', badges }: BottomNavProps) {
+export function BottomNav({ orientation = 'horizontal', badges, connections = false }: BottomNavProps) {
   const { tab: activeTab, switchTab, navigate, route } = useRoute();
 
   const isVertical = orientation === 'vertical';
   // Personal read feeds remain available independently of the operator community feed.
   const feedTabs: TabConfig[] = [...BASE_TABS.slice(0, 3), FEED_TAB, ...BASE_TABS.slice(3)];
-  const TABS: TabConfig[] = isBrowseAvailable() ? [...feedTabs, BROWSE_TAB] : feedTabs;
+  const mainTabs = isVertical && connections
+    ? [...feedTabs.slice(0, -1), CONNECTIONS_TAB, ...feedTabs.slice(-1)] : feedTabs;
+  const tabs = isBrowseAvailable() ? [...mainTabs, BROWSE_TAB] : mainTabs;
 
   return (
     <nav
@@ -83,7 +87,7 @@ export function BottomNav({ orientation = 'horizontal', badges }: BottomNavProps
       }}
       role="tablist"
     >
-      {TABS.map((t) => {
+      {tabs.map((t) => {
         const active = t.id === activeTab;
         // Mobile UX convention: tapping the *current* tab pops to the
         // tab root (escapes any drill-down like home/send or

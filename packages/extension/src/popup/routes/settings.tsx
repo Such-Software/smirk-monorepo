@@ -16,6 +16,7 @@ import { settingsInputStyle } from '../ui-shared';
 import { writeSessionCache } from '../session-cache';
 import { clearCachedActiveNostrKey } from '../nostr-vault';
 import { browserController } from '../browser-controller';
+import { getBrowserStatusController } from '../browser-status-settings';
 import { isInjectDisabled, setInjectDisabled } from '../../background/dapp/inject-policy';
 import { chromeStoragePermissionStore } from '../../background/dapp/permissions';
 import type { WalletSession } from '../types';
@@ -1463,6 +1464,15 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
         testid="settings-nostr-nav"
       />
 
+
+      {getBrowserStatusController() && (
+        <SettingsNavRow
+          label="Connections"
+          hint="Manage Tor and connections to the browser extension"
+          onClick={() => void navigate('connections')}
+          testid="settings-connections-nav"
+        />
+      )}
 
       {/* Backend selection: point the wallet at a self-hosted smirk-backend or
           another operator's for max privacy (self-sovereign). */}

@@ -147,6 +147,7 @@ export function useRoute(): UseRouteApi {
     feed: 'feed',
     settings: 'settings',
     browse: 'browse',
+    connections: 'connections',
   });
   useEffect(() => {
     lastByTab.current[tabOf(route)] = route.current;

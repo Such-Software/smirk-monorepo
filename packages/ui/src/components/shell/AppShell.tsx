@@ -147,6 +147,7 @@ export function AppShell({
       {isPopout && (
         <SidebarNav
           label={label}
+          connections={routes.connections !== undefined}
           {...(iconUrl ? { iconUrl } : {})}
           {...(tabBadges ? { badges: tabBadges } : {})}
           {...(onOpenInTab ? { onOpenInTab } : {})}
@@ -164,7 +165,7 @@ export function AppShell({
           minWidth: 0,
         }}
       >
-        {routes[tab] ?? null}
+        {routes[tab] ?? (tab === 'connections' ? routes.settings : null)}
       </main>
 
       {!isPopout && <BottomNav {...(tabBadges ? { badges: tabBadges } : {})} />}
@@ -374,6 +375,7 @@ function BrandMark({ label, iconUrl, size }: BrandMarkProps) {
 
 function SidebarNav({
   label,
+  connections,
   iconUrl,
   badges,
   onOpenInTab,
@@ -382,6 +384,7 @@ function SidebarNav({
   identityControl,
 }: {
   label: string;
+  connections: boolean;
   iconUrl?: string;
   badges?: Partial<Record<Tab, number>>;
   onOpenInTab?: () => void;
@@ -442,7 +445,7 @@ function SidebarNav({
           </div>
         )}
       </div>
-      <BottomNav orientation="vertical" {...(badges ? { badges } : {})} />
+      <BottomNav orientation="vertical" connections={connections} {...(badges ? { badges } : {})} />
     </aside>
   );
 }

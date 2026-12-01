@@ -10,8 +10,12 @@ export interface BrowserStatusController {
   set(choice: BrowserStatusChoice): Promise<boolean>;
 }
 
+export function getBrowserStatusController(): BrowserStatusController | undefined {
+  return (globalThis as { __smirk_browser_status__?: BrowserStatusController }).__smirk_browser_status__;
+}
+
 export function BrowserStatusSettings() {
-  const controller = (globalThis as { __smirk_browser_status__?: BrowserStatusController }).__smirk_browser_status__;
+  const controller = getBrowserStatusController();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [read, setRead] = useState(false);
   const [busy, setBusy] = useState(false);

@@ -121,3 +121,38 @@ test('a shell without account actions does not show an empty control panel', asy
   assert.ok(byTestId(root, 'app-shell-sidebar'));
   assert.equal(byTestId(root, 'app-shell-account-controls'), null);
 });
+
+test('desktop-only Connections opens from the sidebar without adding a popup tab', async () => {
+  const store = new SessionStateStore(new InMemoryStorage());
+  const router = new RouteController(store);
+  const shell = (layout: 'wide' | 'popup', desktop: boolean) => h(StateProvider, { store, router,
+    children: h(AppShell, { layout, routes: {
+      home: h('p', null, 'Wallet'),
+      settings: h('p', { 'data-testid': 'general-settings' }, 'Settings'),
+      ...(desktop ? { connections: h('p', { 'data-testid': 'connection-content' }, 'Tor') } : {}),
+    } }),
+  });
+  render(shell('wide', false), root as unknown as Element);
+  await settle();
+  assert.equal(byTestId(root, 'nav-tab-connections'), null);
+
+  render(shell('wide', true), root as unknown as Element);
+  await settle();
+  const connectionTab = byTestId(root, 'nav-tab-connections')!;
+  assert.ok(connectionTab);
+  click(connectionTab);
+  await settle();
+  assert.equal((await router.get()).current, 'connections');
+  assert.ok(byTestId(root, 'connection-content'));
+  assert.equal(connectionTab.getAttribute('aria-selected'), 'true');
+
+  render(shell('popup', true), root as unknown as Element);
+  await settle();
+  assert.equal(byTestId(root, 'nav-tab-connections'), null);
+  assert.ok(byTestId(root, 'connection-content'));
+
+  render(shell('popup', false), root as unknown as Element);
+  await settle();
+  assert.equal(byTestId(root, 'nav-tab-connections'), null);
+  assert.ok(byTestId(root, 'general-settings'));
+});

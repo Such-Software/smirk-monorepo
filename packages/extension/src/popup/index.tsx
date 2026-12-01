@@ -260,6 +260,8 @@ import {
 import { adoptBackendCapabilities } from './backend-capabilities';
 import { browserController } from './browser-controller';
 import { probeBackend, BackendRoute } from './routes/backend';
+import { ConnectionsRoute } from './routes/connections';
+import { getBrowserStatusController } from './browser-status-settings';
 import { FeedRoute } from './routes/feed';
 import { SettingsRouter } from './routes/settings';
 import { ensureWasmInit } from './wasm-init';
@@ -3162,6 +3164,7 @@ function App() {
               onBackendSwitched={dropBackendSession}
             />
           ),
+          ...(getBrowserStatusController() ? { connections: <ConnectionsRoute /> } : {}),
           // `browse` is desktop-only: the desktop shell installs
           // `globalThis.__smirk_browser__` at boot and the
           // BottomNav renders the tab only when the controller is

@@ -24,3 +24,23 @@ test('with the desktop controller the section explains itself before it acts', a
   // The scope of what goes over Tor is said up front, including what does not.
   assert.match(html, /Trocador and THORChain requests/);
 });
+
+test('Connections can explain a missing native Tor capability without offering a nonfunctional toggle', async () => {
+  const { render } = await import('preact-render-to-string');
+  const html = render(h(TorSettings, { showUnavailable: true }));
+  assert.match(html, /Tor is unavailable in this desktop build/);
+  assert.doesNotMatch(html, /Use built-in Tor/);
+});
+
+test('Tor settings find a controller installed after their module was loaded', async () => {
+  const { render } = await import('preact-render-to-string');
+  const host = globalThis as typeof globalThis & { __smirk_private_transport__?: PrivateTransportController };
+  const old = host.__smirk_private_transport__;
+  host.__smirk_private_transport__ = controller;
+  try {
+    assert.match(render(h(TorSettings, {})), /Use built-in Tor/);
+  } finally {
+    if (old) host.__smirk_private_transport__ = old;
+    else delete host.__smirk_private_transport__;
+  }
+});

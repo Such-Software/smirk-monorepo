@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { Button } from '@smirk/ui';
 import {
-  privateTransport,
+  getPrivateTransportController,
   type PrivateTransportController,
   type TorChoice,
   type TorStatusView,
@@ -25,10 +25,12 @@ function describe(status: TorStatusView, choice: TorChoice | null): string {
 }
 
 /**
- * Settings → Backend → Tor (desktop builds with the private transport).
- * Rendered only when the desktop shell installed the controller.
+ * Native Tor settings, shared by Connections and the backend recovery screen.
  */
-export function TorSettings({ controller = privateTransport }: { controller?: PrivateTransportController }) {
+export function TorSettings({
+  controller = getPrivateTransportController(),
+  showUnavailable = false,
+}: { controller?: PrivateTransportController; showUnavailable?: boolean }) {
   const [status, setStatus] = useState<TorStatusView | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [choice, setChoice] = useState<TorChoice | null>(null);
@@ -64,7 +66,14 @@ export function TorSettings({ controller = privateTransport }: { controller?: Pr
     };
   }, [controller]);
 
-  if (!controller) return null;
+  if (!controller) {
+    return showUnavailable ? (
+      <section aria-label="Tor" data-testid="settings-tor">
+        <h2>Tor</h2>
+        <p role="status">Tor is unavailable in this desktop build.</p>
+      </section>
+    ) : null;
+  }
 
   const run = async (action: () => Promise<TorStatusView>) => {
     setBusy(true);
@@ -83,16 +92,16 @@ export function TorSettings({ controller = privateTransport }: { controller?: Pr
 
   const on = choice !== null || (status !== null && status.state !== 'off');
   return (
-    <section data-testid="settings-tor" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 16 }}>
+    <section aria-label="Tor" data-testid="settings-tor" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 16 }}>
       <h2 style={{ fontSize: 14, fontWeight: 600, margin: 0 }}>Tor</h2>
       <p style={{ fontSize: 12, color: muted, lineHeight: 1.45, margin: 0 }}>
         Route wallet backend requests, Trocador and THORChain requests, and connections to Nostr and swap relays through Tor. Links and dapp pages use their browser’s connection.
       </p>
-      <p data-testid="settings-tor-status" style={{ fontSize: 12.5, margin: 0 }}>
+      <p role="status" data-testid="settings-tor-status" style={{ fontSize: 12.5, margin: 0 }}>
         {status ? describe(status, choice) : unavailable ? 'Tor status is unavailable. Checking again…' : 'Checking…'}
       </p>
       {error && (
-        <p style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--smirk-warning)', margin: 0 }}>{error}</p>
+        <p role="alert" style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--smirk-warning)', margin: 0 }}>{error}</p>
       )}
       {!on && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
