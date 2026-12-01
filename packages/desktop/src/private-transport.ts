@@ -167,23 +167,37 @@ export async function installPrivateTransport(
   socketDeps: Pick<TorWebSocketDeps, 'channel'> = {},
 ): Promise<'absent' | 'off' | 'on' | 'failed'> {
   const commands = torCommands(invoke);
+  let remembered: TorChoice | null = null;
+  let startupFailure: string | undefined;
+  try {
+    remembered = await store.get();
+  } catch {
+    startupFailure = 'The saved Tor choice could not be read.';
+  }
+  let pluginAvailable = true;
   try {
     await commands.status();
   } catch {
-    if (!(await store.get())) return 'absent';
-    // A saved private route survives a missing plugin (for example after a
-    // downgrade). Keep the wallet accessible so the owner can turn it off.
+    pluginAvailable = false;
+    if (!startupFailure && !remembered) return 'absent';
+    startupFailure ??= 'Private transport is unavailable in this desktop build.';
+  }
+  if (startupFailure) {
+    // Keep the routes closed until a valid settings write explicitly turns
+    // Tor off. A failed read does not authorize a direct connection.
     target.setTransport(refuseAll);
     setPrivateHttpRoute(refuseAll);
     setWalletFetchRoute(refuseAll);
     setWebSocketRoute((url) => refusedWebSocket(url) as unknown as WebSocket);
-    let status: TorStatus = { state: 'failed', reason: 'Private transport is unavailable in this desktop build.' };
-    (globalThis as { __smirk_private_transport__?: unknown }).__smirk_private_transport__ = {
+    const startupError = startupFailure;
+    let status: TorStatus = { state: 'failed', reason: startupError };
+    (globalThis as { __smirk_private_transport__?: PrivateTransportController }).__smirk_private_transport__ = {
       status: async () => status,
       choice: () => store.get(),
       probeLocal: async () => [],
-      enable: async () => { throw new Error('Private transport is unavailable in this desktop build.'); },
+      enable: async () => { throw new Error(startupError); },
       async disable() {
+        if (pluginAvailable) await commands.disable();
         await store.set(null);
         target.setTransport(null);
         setPrivateHttpRoute(null);
@@ -316,7 +330,6 @@ export async function installPrivateTransport(
   };
   (globalThis as { __smirk_private_transport__?: unknown }).__smirk_private_transport__ = controller;
 
-  const remembered = await store.get();
   if (!remembered) return 'off';
   // The user chose Tor before: if it does not start now, requests stay
   // refused (start leaves refuseAll in place) and the wallet shows why.
@@ -344,16 +357,18 @@ function validChoice(value: unknown): TorChoice | null {
   return null;
 }
 
-/** The choice in the desktop's `chrome.storage.local` shim. A stored value
- *  that does not parse counts as no choice. */
+/** Read the saved choice without treating malformed data as an opt-out. */
 export function chromeChoiceStore(): ChoiceStore {
   const local = (globalThis as { chrome?: { storage?: { local?: chrome.storage.LocalStorageArea } } }).chrome
     ?.storage?.local;
   return {
     async get() {
-      if (!local) return null;
+      if (!local) throw new Error('private-transport: storage unavailable');
       const stored = (await local.get(CHOICE_KEY)) as Record<string, unknown>;
-      return validChoice(stored[CHOICE_KEY]);
+      if (!Object.hasOwn(stored, CHOICE_KEY)) return null;
+      const choice = validChoice(stored[CHOICE_KEY]);
+      if (!choice) throw new Error('private-transport: saved choice is invalid');
+      return choice;
     },
     async set(choice) {
       if (!local) throw new Error('private-transport: storage unavailable');

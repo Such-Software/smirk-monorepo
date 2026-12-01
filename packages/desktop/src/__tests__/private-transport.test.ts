@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { installDesktopHttp } from '../native-http';
 import { nativeFetch } from '../../../extension/src/popup/native-fetch';
-import { installPrivateTransport, routeUrl, torTransport, torCommands, type TorChoice } from '../private-transport';
+import { chromeChoiceStore, installPrivateTransport, routeUrl, torTransport, torCommands, type TorChoice } from '../private-transport';
 
 const ONION = 'http://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuvwx.onion/api/v1';
 
@@ -358,4 +358,32 @@ test('Tor learns an onion route only from the selected canonical HTTPS backend',
   ]);
   assert.deepEqual(urls, [canonical + '/health', canonical + '/prices', canonical + '/capabilities',
     onion + '/prices', 'https://api.example.org/other', 'https://another.example/api/v1/prices']);
+});
+
+test('a malformed or unreadable saved choice blocks backend and relays on startup', async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'chrome', previous);
+    else Reflect.deleteProperty(globalThis, 'chrome');
+  });
+  for (const readFailure of [false, true]) {
+    Object.defineProperty(globalThis, 'chrome', {
+      configurable: true,
+      value: { storage: { local: {
+        async get() {
+          if (readFailure) throw Error('storage offline');
+          return { smirkPrivateTransport: { mode: 'corrupted' } };
+        },
+        async remove() {},
+      } } },
+    });
+    const target = fakeTarget();
+    const plugin = fakePlugin();
+    assert.equal(await installPrivateTransport(target, chromeChoiceStore(), plugin.invoke), 'failed');
+    await assert.rejects(target.transport!('https://api.example.org/api/v1/capabilities', {}), /not sent/);
+    const socket = new WebSocket('wss://relay.example.org/');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(socket.readyState, 3);
+    assert.deepEqual(plugin.calls, ['status']);
+  }
 });

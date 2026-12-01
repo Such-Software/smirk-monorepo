@@ -105,6 +105,12 @@ async function boot(): Promise<void> {
   let stage: StartupStage = 'native HTTP';
   try {
     installDesktopHttp();
+    // Before the wallet's first backend request: a user who chose Tor gets
+    // it back now, and nothing goes out directly meanwhile. A build without
+    // the native plugin installs nothing.
+    stage = 'private transport';
+    const transport = await installPrivateTransport(api, chromeChoiceStore());
+    (globalThis as { __smirk_private_transport_startup__?: typeof transport }).__smirk_private_transport_startup__ = transport;
     (globalThis as { __smirk_browser_status__?: BrowserStatusController }).__smirk_browser_status__ = {
       enabled: () => invoke('plugin:browser-status|enabled'),
       set: choice => invoke('plugin:browser-status|set', { choice }),
@@ -133,11 +139,6 @@ async function boot(): Promise<void> {
     stage = 'browser services';
     await installBrowserController();
     await installDesktopLocalSwaps();
-    // Before the wallet's first backend request: a user who chose Tor gets
-    // it back now, and nothing goes out directly meanwhile. A build without
-    // the native plugin installs nothing.
-    stage = 'private transport';
-    const transport = await installPrivateTransport(api, chromeChoiceStore());
     if (transport !== 'absent') {
       installEigenQuoteReader((address, peer) =>
         invoke<EigenQuote>('plugin:private-transport|eigen_quote', { address, peer }));

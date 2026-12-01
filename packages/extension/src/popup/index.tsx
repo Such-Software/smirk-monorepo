@@ -137,6 +137,8 @@ import { nip05Resolver, instanceHomeDomain } from './nip05';
 import { setSwapFocusPolicy } from './swap-focus-policy';
 import { eigenCheckpointReader } from './eigenswap-checkpoint';
 import { storage, store, router, walletKeystore, sessionStorage, uiDrafts, IS_DESKTOP } from './singletons';
+import { getDesktopTransportStartup, getPrivateTransportController } from './private-transport-controller';
+import { OnboardingConnection } from './routes/onboarding-connection';
 import { writePendingImport, readPendingImport, markPendingImportAdmitted, clearPendingImport, replacePendingImportAfterReview, replacePendingCreateWithImportAfterReview, type PendingImport } from './pending-import';
 import { clearCreatedGrinOrigin, readCreatedGrinOrigin, retainCreatedGrinOrigin } from './created-grin-origin';
 import { writePendingCreate, readPendingCreate, clearPendingCreate, retainPendingCreateOrigin, type PendingCreate } from './pending-create';
@@ -735,6 +737,7 @@ function App() {
   // True once the user has pressed Create or Import. Gates the /capabilities
   // read so a cold launch touches no network. See `onBegin` on OnboardingWizard.
   const [onboardingBegun, setOnboardingBegun] = useState(false);
+  const [onboardingConnectionReady, setOnboardingConnectionReady] = useState(!IS_DESKTOP);
   const restoreContextRef = useRef<RestoreContext | null>(null);
   const pendingRestoreContextRef = useRef<RestoreContext | null>(null);
   const sessionStartEpoch = useRef(0);
@@ -1261,7 +1264,7 @@ function App() {
     // Fail-closed is unaffected: the wizard still blocks on `regResolved` before
     // committing a keystore, so a gated backend cannot be bypassed. Only the
     // START of the read moved, not the gate.
-    if (!onboardingBegun || !backendSelectionResolved) return;
+    if (!onboardingConnectionReady || !onboardingBegun || !backendSelectionResolved) return;
     const scope = backendScope(api);
     let stale = false;
     setRegResolved(false);
@@ -1301,7 +1304,7 @@ function App() {
     return () => {
       stale = true;
     };
-  }, [walletState?.kind, needsMigration, onboardingBegun, capsRetryNonce, backendSelectionResolved, onboardingBackend?.url]);
+  }, [walletState?.kind, needsMigration, onboardingConnectionReady, onboardingBegun, capsRetryNonce, backendSelectionResolved, onboardingBackend?.url]);
 
   // Shared post-register onboarding wiring: warm the bootstrap cache and surface
   // any identity this wallet already owns. Used by both the free/invite
@@ -2381,6 +2384,21 @@ function App() {
         }}
         onDone={refresh}
       />
+    );
+  }
+
+  if (walletState.kind === 'empty' && !onboardingConnectionReady) {
+    const directChoiceKey = 'smirk.onboarding.direct-connection.v1';
+    return (
+      <WalletGateLayout>
+        <OnboardingConnection
+          controller={getPrivateTransportController()}
+          startup={getDesktopTransportStartup()}
+          readDirectChoice={async () => (await storage.get(directChoiceKey)) === true}
+          rememberDirectChoice={() => storage.set(directChoiceKey, true)}
+          onContinue={() => setOnboardingConnectionReady(true)}
+        />
+      </WalletGateLayout>
     );
   }
 
