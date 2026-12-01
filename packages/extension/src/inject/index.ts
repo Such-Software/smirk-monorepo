@@ -24,6 +24,7 @@
 
 import {
   installSmirkApi,
+  PAYMENT_STATUS_UNKNOWN,
   PROTOCOL_VERSION,
   SmirkPageTransport,
   SmirkWireRequest,
@@ -32,7 +33,6 @@ import {
 
 interface PendingRequest {
   resolve: (resp: SmirkWireResponse) => void;
-  reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -72,14 +72,16 @@ window.addEventListener('message', (ev: MessageEvent) => {
 const transport: SmirkPageTransport = <M extends Parameters<SmirkPageTransport>[0]['method']>(
   req: SmirkWireRequest<M>,
 ) => {
-  return new Promise<SmirkWireResponse<M>>((resolve, reject) => {
+  return new Promise<SmirkWireResponse<M>>((resolve) => {
     const timer = setTimeout(() => {
       pending.delete(req.id);
-      reject(new Error('Smirk request timed out'));
+      resolve({
+        type: 'SMIRK_RESPONSE', v: PROTOCOL_VERSION, id: req.id,
+        error: { code: 'TIMEOUT', message: req.method === 'requestPayment' ? PAYMENT_STATUS_UNKNOWN : 'Smirk request timed out' },
+      });
     }, REQUEST_TIMEOUT_MS);
     pending.set(req.id, {
       resolve: resolve as (resp: SmirkWireResponse) => void,
-      reject,
       timer,
     });
     // Restrict to the page's own origin (P0 audit fix). The legacy

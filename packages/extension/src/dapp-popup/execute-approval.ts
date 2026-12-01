@@ -32,6 +32,7 @@ import {
   signableMessageRefusal,
   websiteChallengeOriginRefusal,
   type ApprovalRequest,
+  PAYMENT_STATUS_UNKNOWN,
   type ApprovalResult as DappApprovalResult,
   type SmirkAsset,
 } from '@such-software/smirk-dapp-api';
@@ -330,7 +331,7 @@ export async function executeApproval(
         excludeInputs,
         undefined,
         sendEffect,
-      );
+      ).catch(() => ({ ok: false as const, error: PAYMENT_STATUS_UNKNOWN, outcomeUnknown: true as const }));
 
       if (
         result.ok &&
@@ -355,6 +356,9 @@ export async function executeApproval(
           // SessionState's pendingOutgoing is typed loosely at this
           // boundary; the executor doesn't reach into the schema.
           (s.pendingOutgoing as unknown as Array<unknown>).push(entry);
+        }).catch(() => {
+          // Broadcast already returned a txid. A local cache error cannot undo it.
+          console.warn('[smirk] could not cache the submitted dapp payment');
         });
       }
 
@@ -363,7 +367,11 @@ export async function executeApproval(
         approved: true,
         result: result.ok
           ? { success: true, txid: result.txid }
-          : { success: false, error: signInExpired ? signInRequired : result.error ?? 'send failed' },
+          : {
+              success: false,
+              error: signInExpired ? signInRequired : result.error ?? 'send failed',
+              ...('outcomeUnknown' in result ? { outcomeUnknown: result.outcomeUnknown } : {}),
+            },
       };
     }
 

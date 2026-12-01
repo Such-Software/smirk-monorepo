@@ -207,3 +207,23 @@ test('the popup refuses an unsupported Grin request before session lookup or sen
   assert.equal(state.cacheReads, 0);
   assert.equal(state.sends, 0);
 });
+
+
+test('a submitted payment still returns its txid if caching Activity fails', async t => {
+  const { deps } = setup();
+  t.mock.method(console, 'warn', () => {});
+  deps.send = async () => ({ ok: true, txid: 'fixture-tx', amountAtomic: 123n, feeAtomic: 7n });
+  deps.updateState = async () => { throw Error('Storage unavailable'); };
+  assert.deepEqual(await payment('wow', deps), {
+    kind: 'requestPayment', approved: true, result: { success: true, txid: 'fixture-tx' },
+  });
+});
+
+test('an unexpected send interruption tells the site to check Activity', async () => {
+  const { deps } = setup();
+  deps.send = async () => { throw Error('Transport disconnected'); };
+  const result = await payment('wow', deps);
+  assert.ok(result.approved && result.kind === 'requestPayment' && !result.result.success);
+  assert.equal(result.result.outcomeUnknown, true);
+  assert.match(result.result.error ?? '', /check wallet Activity before trying again/i);
+});

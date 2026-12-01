@@ -26,6 +26,7 @@
 
 import {
   PROTOCOL_VERSION,
+  PAYMENT_STATUS_UNKNOWN,
   SmirkWireRequest,
   SmirkWireResponse,
 } from '@such-software/smirk-dapp-api';
@@ -104,7 +105,7 @@ function installMessageRelay(): void {
           id: data.id as number,
           error: {
             code: 'INTERNAL',
-            message: lastError?.message ?? 'no response from service worker',
+            message: data.method === 'requestPayment' ? PAYMENT_STATUS_UNKNOWN : lastError?.message ?? 'no response from service worker',
           },
         };
         // Restrict to the page's own origin (P0 audit fix). Any

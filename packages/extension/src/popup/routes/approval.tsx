@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { api, WalletLockedError, type WalletState } from '@smirk/core';
 import {
   applyTheme,
@@ -44,6 +44,30 @@ export function ApprovalApp({ approvalId }: ApprovalAppProps) {
   const [walletState, setWalletState] = useState<WalletState | null>(null);
   const [pending, setPending] = useState<PendingApproval | null>(null);
   const [missing, setMissing] = useState(false);
+  const payment = useRef<Promise<DappApprovalResult> | null>(null);
+  const paymentLifetime = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    paymentLifetime.current = controller;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    void approvalPopupBridge.readPending(approvalId).then((record) => {
+      if (record?.request.kind !== 'requestPayment' || controller.signal.aborted) return;
+      const stopAt = (record.paymentDeadline ?? record.createdAt) + 30_000;
+      // Keep the original MV3 reply channel active while this user-initiated
+      // payment is awaiting an answer from the browser or wallet.
+      const ping = () => {
+        if (Date.now() >= stopAt) clearInterval(heartbeat);
+        else void chrome.runtime.sendMessage({ type: 'PING' }).catch(() => {});
+      };
+      heartbeat = setInterval(ping, 15_000);
+      ping();
+    }).catch(() => {});
+    return () => {
+      controller.abort();
+      clearInterval(heartbeat);
+    };
+  }, [approvalId]);
 
   // Mirror the main App's theme bootstrap; without this the
   // approval popup renders with NO `--smirk-*` CSS variables set,
@@ -211,25 +235,45 @@ export function ApprovalApp({ approvalId }: ApprovalAppProps) {
     // computes signatures with the unlocked wallet, performs payments
     // / claims, and returns the result envelope to pass back to the
     // SW via `approvalPopupBridge.writeResult`.
+    const lifetime = paymentLifetime.current;
+    if (approval.kind === 'requestPayment' && (!lifetime || lifetime.signal.aborted)) {
+      throw Error('This payment approval is no longer active.');
+    }
+    const execute = () => executeApproval(request, approval, {
+      wallet,
+      authorizeOperation,
+      assertOperationSession,
+      ensureWasmInit,
+      send,
+      claimPublicTip,
+      // Only the sign-in cached for the backend this window points at.
+      readBootstrapCache: (fingerprint) => readBootstrapCache(fingerprint, api.getBaseUrl()),
+      knownBackends: rememberedBackendAccounts,
+      api,
+      loadState: () => store.load(),
+      updateState: (m) => store.update(m),
+      ...(approval.kind === 'requestPayment' && lifetime ? {
+        commitEffect: () => approvalPopupBridge.beginPayment(approvalId),
+        effectSignal: lifetime.signal,
+      } : {}),
+    });
     let result: DappApprovalResult;
     try {
-      result = await executeApproval(request, approval, {
-        wallet,
-        authorizeOperation,
-        assertOperationSession,
-        ensureWasmInit,
-        send,
-        claimPublicTip,
-        // Only the sign-in cached for the backend this window points at.
-        readBootstrapCache: (fingerprint) => readBootstrapCache(fingerprint, api.getBaseUrl()),
-        knownBackends: rememberedBackendAccounts,
-        api,
-        loadState: () => store.load(),
-        updateState: (m) => store.update(m),
-      });
+      if (approval.kind === 'requestPayment') {
+        // A failed reply write can be retried without invoking send again.
+        payment.current ??= execute().catch((error: unknown) => {
+          if (error instanceof WalletLockedError) throw error;
+          return { kind: 'requestPayment', approved: true,
+            result: { success: false, error: error instanceof Error ? error.message : 'Payment could not start.' } };
+        });
+        result = await payment.current;
+      } else {
+        result = await execute();
+      }
       if (approval.kind !== 'requestPayment' && approval.kind !== 'claimPublicTip') assertOperationSession(wallet);
     } catch (e) {
       if (!(e instanceof WalletLockedError)) throw e;
+      if (approval.kind === 'requestPayment') payment.current = null;
       // The session ended between render and tap (deadline passed while the
       // timer was throttled, or another window locked). Every session check
       // precedes a broadcast, so nothing went out and no result is written:
@@ -254,7 +298,8 @@ export function ApprovalApp({ approvalId }: ApprovalAppProps) {
       onApprove={handleApprove}
       onDeny={() => {
         // A denied step ends the flow: the next request asks for the password.
-        void clearFlowGrace().finally(() => finish({ approved: false }));
+        const result = payment.current ?? Promise.resolve({ approved: false } as const);
+        void clearFlowGrace().catch(() => {}).then(() => result).then(finish).catch(() => {});
       }}
       formatAmount={formatAmount}
     />

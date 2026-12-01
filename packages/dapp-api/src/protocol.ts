@@ -17,6 +17,8 @@
 
 export const PROTOCOL_VERSION = 1 as const;
 
+export const PAYMENT_STATUS_UNKNOWN = 'Smirk could not confirm the payment outcome. Check wallet Activity before trying again.';
+
 /** App-scoped e2ee envelope scheme. Must match `@smirk/core`'s `APP_ENC_SCHEME`
  *  (libsodium `crypto_box_seal`, x25519 sealed box). Duplicated here so this
  *  published protocol package stays decoupled from wallet internals. */
@@ -80,9 +82,12 @@ export interface SmirkPaymentRequest {
 }
 
 export interface SmirkPaymentResult {
+  /** Whether the wallet reported successful submission. Confirmation is separate. */
   success: boolean;
   txid?: string;
   error?: string;
+  /** A payment may have been submitted. Check wallet Activity before retrying. */
+  outcomeUnknown?: true;
 }
 
 export interface SmirkClaimResult {

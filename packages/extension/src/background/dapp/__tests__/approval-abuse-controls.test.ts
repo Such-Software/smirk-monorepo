@@ -26,7 +26,7 @@ import type {
   OriginPermission,
 } from '@such-software/smirk-dapp-api';
 
-import { chromePopupApprovalHandler } from '../approval';
+import { approvalPopupBridge, chromePopupApprovalHandler } from '../approval';
 import { chromeStoragePermissionStore } from '../permissions';
 
 type Changes = Record<string, { newValue?: unknown; oldValue?: unknown }>;
@@ -58,7 +58,7 @@ function installChrome() {
         }
         return out;
       },
-      async set(items: Record<string, unknown>) {
+      async set(items: Record<string, unknown>, notify = true) {
         const changes: Changes = {};
         for (const [k, v] of Object.entries(items)) {
           changes[k] = { oldValue: mem.get(k), newValue: v };
@@ -66,7 +66,7 @@ function installChrome() {
         }
         // Copy the listener list: `settle` removes its listener from inside
         // the notification, exactly as it does against real storage.
-        for (const l of [...changeListeners]) l(changes, name);
+        if (notify) for (const l of [...changeListeners]) l(changes, name);
       },
       async remove(keys: string | string[]) {
         for (const k of Array.isArray(keys) ? keys : [keys]) mem.delete(k);
@@ -189,4 +189,65 @@ test('one approval window at a time; unconnected origins are rejected, not queue
   // Drain the queued one so the test leaves nothing pending.
   chromeStub.fireWindowClosed(2);
   assert.deepEqual(await second, { approved: false });
+});
+
+
+test('a closed payment reports denial before execution and uncertainty after the password boundary', async () => {
+  const stub = installChrome();
+  const handler = chromePopupApprovalHandler();
+  const request = { kind: 'requestPayment', origin: { origin: 'https://checkout.example' },
+    asset: 'btc', amount: '1', address: 'fixture-recipient' } as const;
+
+  const denied = handler(request);
+  await tick();
+  stub.fireWindowClosed(stub.windows.created[0]!.id);
+  assert.deepEqual(await denied, { approved: false });
+
+  const interrupted = handler(request);
+  await tick();
+  const window = stub.windows.created[1]!;
+  const id = window.url.split('/').at(-1)!;
+  await approvalPopupBridge.beginPayment(id);
+  await assert.rejects(approvalPopupBridge.beginPayment(id), /no longer active/);
+  stub.fireWindowClosed(window.id);
+  const result = await interrupted;
+  assert.ok(result.approved && result.kind === 'requestPayment' && !result.result.success);
+  assert.equal(result.result.outcomeUnknown, true);
+  assert.match(result.result.error ?? '', /check wallet Activity before trying again/i);
+  assert.deepEqual(await stub.storage.session.get(), {});
+});
+
+test('a submitted payment wins the close race even when its storage event is missed', async () => {
+  const stub = installChrome();
+  const handler = chromePopupApprovalHandler();
+  const payment = handler({ kind: 'requestPayment', origin: { origin: 'https://race.example' },
+    asset: 'btc', amount: '1', address: 'fixture-recipient' });
+  await tick();
+  const window = stub.windows.created[0]!;
+  const id = window.url.split('/').at(-1)!;
+  await approvalPopupBridge.beginPayment(id);
+  const success = { kind: 'requestPayment', approved: true,
+    result: { success: true, txid: 'fixture-tx' } } as const;
+  await stub.storage.session.set({ [`smirk:dapp:approval-result:${id}`]: success }, false);
+  stub.fireWindowClosed(window.id);
+  assert.deepEqual(await payment, success);
+});
+
+
+test('a payment prompt expires before late password confirmation can start execution', async (t) => {
+  const stub = installChrome();
+  const handler = chromePopupApprovalHandler();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100_000 });
+  const payment = handler({ kind: 'requestPayment', origin: { origin: 'https://expiry.example' },
+    asset: 'btc', amount: '1', address: 'fixture-recipient' });
+  await new Promise(resolve => setImmediate(resolve));
+  const id = stub.windows.created[0]!.url.split('/').at(-1)!;
+  const record = await approvalPopupBridge.readPending(id);
+  assert.ok(record?.paymentDeadline !== undefined);
+  t.mock.timers.tick(record.paymentDeadline - Date.now());
+  await assert.rejects(approvalPopupBridge.beginPayment(id), /no longer active/);
+  const result = await payment;
+  assert.ok(result.approved && result.kind === 'requestPayment' && !result.result.success);
+  assert.match(result.result.error ?? '', /approval expired/i);
+  assert.deepEqual(await stub.storage.session.get(), {});
 });

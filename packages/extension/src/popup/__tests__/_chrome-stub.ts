@@ -34,6 +34,7 @@ function memArea() {
 
 if (!(globalThis as { chrome?: unknown }).chrome) {
   (globalThis as { chrome?: unknown }).chrome = {
+    runtime: { id: 'smirk-fixture-extension' },
     storage: {
       local: memArea(),
       session: memArea(),

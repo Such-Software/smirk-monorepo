@@ -9,12 +9,9 @@
  * making the prompt disappear mid-decision. A `chrome.windows.create`
  * popup stays open until the popup code closes it explicitly.
  *
- * **MV3 SW eviction safety.** Pending requests and the user's
- * decision both live in `chrome.storage.session`, which survives SW
- * eviction between request kick-off and resolution. The handler
- * subscribes to `chrome.storage.onChanged` for the result key,
- * which fires even if the SW was just respawned to deliver the
- * event.
+ * Pending requests and decisions live in session storage. The popup
+ * sends periodic messages while a payment window is open to keep the
+ * worker's original response channel alive.
  *
  * **Abuse control.** Every consent-gated method lands here, and
  * `chrome.windows.create({ focused: true })` steals focus, so an
@@ -32,10 +29,11 @@
  * one-window invariant is what the counters exist to protect.
  */
 
-import type {
-  ApprovalHandler,
-  ApprovalRequest,
-  ApprovalResult,
+import {
+  PAYMENT_STATUS_UNKNOWN,
+  type ApprovalHandler,
+  type ApprovalRequest,
+  type ApprovalResult,
 } from '@such-software/smirk-dapp-api';
 
 import { chromeStoragePermissionStore } from './permissions';
@@ -43,11 +41,11 @@ import { chromeStoragePermissionStore } from './permissions';
 const PENDING_PREFIX = 'smirk:dapp:approval-pending:';
 const RESULT_PREFIX = 'smirk:dapp:approval-result:';
 
-/** Approval requests can hang while the user thinks. We do NOT
- *  expire them: a user may legitimately leave the prompt open for
- *  minutes. The page-side transport has its own 5-minute timeout
- *  which converts to a USER_REJECTED error on the dapp side, but
- *  the wallet side leaves the storage record for forensics. */
+const PAYMENT_APPROVAL_WINDOW_MS = 4.5 * 60_000;
+
+function paymentStartedKey(id: string): string {
+  return `${pendingKey(id)}:started`;
+}
 
 /** How many requests may wait behind the open prompt before the rest
  *  are rejected. Small on purpose: a queued request is a window the
@@ -137,6 +135,7 @@ export interface PendingApproval {
   /** Unix ms when the SW posted the prompt. Popup may show "open
    *  for Ns" to remind the user the request is theirs. */
   createdAt: number;
+  paymentDeadline?: number;
 }
 
 export function chromePopupApprovalHandler(): ApprovalHandler {
@@ -174,7 +173,7 @@ export function chromePopupApprovalHandler(): ApprovalHandler {
           'Smirk: too many approval prompts from this site. Try again in a minute.',
         );
       }
-      return await withApprovalSlot(() => openApprovalWindow(req));
+      return await withApprovalSlot(() => openApprovalWindow(req, now));
     } finally {
       slotHolders -= 1;
     }
@@ -185,108 +184,84 @@ export function chromePopupApprovalHandler(): ApprovalHandler {
  *  wait for the decision, clean both up. Runs while holding the slot. */
 async function openApprovalWindow(
   req: ApprovalRequest,
+  requestedAt: number,
 ): Promise<ApprovalResult> {
   const id = nextId();
+  const paymentDeadline = req.kind === 'requestPayment' ? requestedAt + PAYMENT_APPROVAL_WINDOW_MS : undefined;
+  if (paymentDeadline !== undefined && Date.now() >= paymentDeadline) return expiredPayment();
   const pending: PendingApproval = {
-    id,
-    request: req,
-    createdAt: Date.now(),
+    id, request: req, createdAt: Date.now(),
+    ...(paymentDeadline === undefined ? {} : { paymentDeadline }),
   };
+  let windowId: number | undefined;
   await chrome.storage.session.set({ [pendingKey(id)]: pending });
 
-  // Open the popup as its own window scoped to this approval. The
-  // popup's route parser sees `#approval/<id>` and renders the
-  // ApprovalScreen reading from chrome.storage.session.
-  const popupUrl = chrome.runtime.getURL(`popup.html#approval/${id}`);
-  const win = await chrome.windows.create({
-    url: popupUrl,
-    type: 'popup',
-    // Reasonable wallet popup dimensions. Specific to Chromium;
-    // Firefox honors the same fields.
-    width: 420,
-    height: 640,
-    focused: true,
-  });
-
-  // Wait for the popup to write back a result. Listener fires
-  // even after SW eviction because chrome.storage.onChanged is a
-  // SW-friendly event.
   try {
-    return await waitForResult(id, win?.id);
+    const win = await chrome.windows.create({
+      url: chrome.runtime.getURL(`popup.html#approval/${id}`),
+      type: 'popup',
+      width: 420,
+      height: 640,
+      focused: true,
+    });
+    windowId = win?.id;
+    if (windowId === undefined) throw Error('Smirk could not open the approval window.');
+    return await waitForResult(id, windowId, paymentDeadline);
   } finally {
-    // Best-effort cleanup of both keys + the window. Errors here
-    // don't matter: eventually the storage shape garbage-collects
-    // itself if a popup gets killed mid-flow.
-    try {
-      await chrome.storage.session.remove([pendingKey(id), resultKey(id)]);
-    } catch {
-      /* ignore */
-    }
-    if (win?.id !== undefined) {
-      try {
-        await chrome.windows.remove(win.id);
-      } catch {
-        /* user may have closed it already */
-      }
-    }
+    if (windowId !== undefined) await chrome.windows.remove(windowId).catch(() => {});
+    await chrome.storage.session.remove([pendingKey(id), resultKey(id), paymentStartedKey(id)]).catch(() => {});
   }
 }
 
-function waitForResult(
-  id: string,
-  windowId: number | undefined,
-): Promise<ApprovalResult> {
-  return new Promise<ApprovalResult>((resolve) => {
+function expiredPayment(): ApprovalResult {
+  return { kind: 'requestPayment', approved: true, result: { success: false, error: 'The payment approval expired. Start a new request from the site.' } };
+}
+
+function unknownPayment(): ApprovalResult {
+  return { kind: 'requestPayment', approved: true, result: { success: false, error: PAYMENT_STATUS_UNKNOWN, outcomeUnknown: true } };
+}
+
+function waitForResult(id: string, windowId: number, paymentDeadline: number | undefined): Promise<ApprovalResult> {
+  return new Promise((resolve, reject) => {
     const key = resultKey(id);
+    const startedKey = paymentStartedKey(id);
     let settled = false;
-
-    const settle = (result: ApprovalResult) => {
-      if (settled) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanUp = () => {
+      if (settled) return false;
       settled = true;
+      clearTimeout(timer);
       chrome.storage.onChanged.removeListener(listener);
-      if (windowId !== undefined) {
-        chrome.windows.onRemoved.removeListener(onWindowClosed);
-      }
-      resolve(result);
+      chrome.windows.onRemoved.removeListener(onWindowClosed);
+      return true;
     };
-
-    const listener = (
-      changes: { [k: string]: chrome.storage.StorageChange },
-      area: chrome.storage.AreaName,
-    ) => {
-      if (area !== 'session') return;
-      const change = changes[key];
-      if (!change || change.newValue === undefined) return;
-      settle(change.newValue as ApprovalResult);
+    const settle = (result: ApprovalResult) => {
+      if (cleanUp()) resolve(result);
+    };
+    const handleReadError = (error: unknown) => {
+      if (paymentDeadline !== undefined) settle(unknownPayment());
+      else if (cleanUp()) reject(error);
+    };
+    const listener = (changes: Record<string, chrome.storage.StorageChange>, area: chrome.storage.AreaName) => {
+      if (area === 'session' && changes[key]?.newValue !== undefined) settle(changes[key].newValue as ApprovalResult);
+    };
+    const read = (reason: 'initial' | 'closed' | 'expired') => {
+      void chrome.storage.session.get([key, startedKey]).then((existing) => {
+        if (existing[key] !== undefined) settle(existing[key] as ApprovalResult);
+        else if (reason === 'closed') settle(paymentDeadline !== undefined && existing[startedKey] ? unknownPayment() : { approved: false });
+        else if (reason === 'expired' && !existing[startedKey]) settle(expiredPayment());
+      }).catch(handleReadError);
+    };
+    const onWindowClosed = (closedId: number) => {
+      if (closedId === windowId) read('closed');
     };
     chrome.storage.onChanged.addListener(listener);
-
-    // A window the user dismisses without deciding must not hold the
-    // approval slot (or the dapp's call) open forever: treat the close
-    // as a denial, which is also the fail-closed answer.
-    const onWindowClosed = (closedId: number) => {
-      if (closedId !== windowId) return;
-      // The popup writes its decision and closes itself ~50ms later, so
-      // the removal event can still beat the storage event. Re-read the
-      // key before calling this a denial.
-      void chrome.storage.session.get(key).then((existing) => {
-        const v = existing[key];
-        settle(v !== undefined ? (v as ApprovalResult) : { approved: false });
-      });
-    };
-    if (windowId !== undefined) {
-      chrome.windows.onRemoved.addListener(onWindowClosed);
+    chrome.windows.onRemoved.addListener(onWindowClosed);
+    if (paymentDeadline !== undefined) {
+      timer = setTimeout(() => read('expired'), Math.max(0, paymentDeadline - Date.now()));
     }
-
-    // Race condition guard: the popup may write the result BEFORE
-    // our listener registers (cold SW + fast clicker). Check
-    // immediately after subscribing.
-    void chrome.storage.session.get(key).then((existing) => {
-      const v = existing[key];
-      if (v !== undefined) {
-        settle(v as ApprovalResult);
-      }
-    });
+    // The popup can publish before the listener attaches.
+    read('initial');
   });
 }
 
@@ -296,6 +271,18 @@ export const approvalPopupBridge = {
   async readPending(id: string): Promise<PendingApproval | null> {
     const res = await chrome.storage.session.get(pendingKey(id));
     return (res[pendingKey(id)] as PendingApproval | undefined) ?? null;
+  },
+  async beginPayment(id: string): Promise<void> {
+    const [pending, started] = await Promise.all([
+      this.readPending(id),
+      chrome.storage.session.get(paymentStartedKey(id)),
+    ]);
+    if (pending?.request.kind !== 'requestPayment' || pending.paymentDeadline === undefined ||
+        Date.now() >= pending.paymentDeadline || started[paymentStartedKey(id)]) {
+      throw Error('The payment approval is no longer active.');
+    }
+    await chrome.storage.session.set({ [paymentStartedKey(id)]: true });
+    if (Date.now() >= pending.paymentDeadline) throw Error('The payment approval expired.');
   },
   async writeResult(id: string, result: ApprovalResult): Promise<void> {
     await chrome.storage.session.set({ [resultKey(id)]: result });
