@@ -1,7 +1,10 @@
 const HOST = 'cash.smirk.wallet_status';
 /** The packaged host registers the Chrome Web Store release. */
-export function supportsDesktopStatus(platform: string, extensionId: string): boolean {
-  return /^(Mac|Win|Linux)/.test(platform) && extensionId === 'mbohhckapcchfmanheggbkekofhajnci';
+export function supportsDesktopStatus(platform: string, extensionId: string, userAgent: string): boolean {
+  return /^(Mac|Win|Linux)/.test(platform)
+    && /\bChrome\//.test(userAgent)
+    && !/Android|Mobile|\b(?:Edg|OPR|Vivaldi|SamsungBrowser)\//.test(userAgent)
+    && extensionId === 'mbohhckapcchfmanheggbkekofhajnci';
 }
 
 const REQUEST_TIMEOUT_MS = 5000;

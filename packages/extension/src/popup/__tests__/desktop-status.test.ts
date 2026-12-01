@@ -64,12 +64,16 @@ test('desktop status requests only the one permitted operation and verifies the 
 
 test('only the store release on supported desktop platforms offers the desktop status check', () => {
   const store = 'mbohhckapcchfmanheggbkekofhajnci';
-  assert.equal(supportsDesktopStatus('MacIntel', store), true);
-  assert.equal(supportsDesktopStatus('Win32', store), true);
-  assert.equal(supportsDesktopStatus('Linux x86_64', store), true);
-  assert.equal(supportsDesktopStatus('iPhone', store), false);
-  assert.equal(supportsDesktopStatus('MacIntel', 'wallet@smirk.cash'), false);
-  assert.equal(supportsDesktopStatus('MacIntel', 'smirk-desktop'), false);
+  const chromium = 'Mozilla/5.0 Chrome/140.0.0.0 Safari/537.36';
+  assert.equal(supportsDesktopStatus('MacIntel', store, chromium), true);
+  assert.equal(supportsDesktopStatus('Win32', store, chromium), true);
+  assert.equal(supportsDesktopStatus('Linux x86_64', store, chromium), true);
+  assert.equal(supportsDesktopStatus('iPhone', store, chromium), false);
+  assert.equal(supportsDesktopStatus('Linux armv8l', store, chromium + ' Android Mobile'), false);
+  assert.equal(supportsDesktopStatus('Win32', store, chromium + ' Edg/140.0'), false);
+  assert.equal(supportsDesktopStatus('MacIntel', store, 'Mozilla/5.0 Firefox/140.0'), false);
+  assert.equal(supportsDesktopStatus('MacIntel', 'wallet@smirk.cash', chromium), false);
+  assert.equal(supportsDesktopStatus('MacIntel', 'smirk-desktop', chromium), false);
 });
 
 test('linked chain reads use a fixed request and accept only the five public chain flags', async t => {
