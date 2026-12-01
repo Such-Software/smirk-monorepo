@@ -9,7 +9,30 @@
 
 mod browser_plugin;
 mod wallet_focus;
-use smirk_desktop::local_swap;
+use smirk_desktop::{egress, local_swap, wallet_store};
+use tauri::Manager;
+
+#[tauri::command]
+async fn smirk_wallet_enter_private_egress(
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+    browser: tauri::State<'_, browser_plugin::BrowserPluginState>,
+) -> Result<(), String> {
+    egress::require_wallet(&webview)?;
+    app.state::<egress::Egress>().enter_private();
+    browser_plugin::smirk_browser_close(app, browser).await
+}
+
+#[tauri::command]
+fn smirk_wallet_restart_direct(webview: tauri::Webview, app: tauri::AppHandle) -> Result<(), String> {
+    egress::require_wallet(&webview)?;
+    let store = app.state::<std::sync::Arc<wallet_store::WalletStore>>();
+    if egress::private_choice_saved(&store) {
+        return Err("Clear the saved Tor choice before reconnecting directly.".into());
+    }
+    app.request_restart();
+    Ok(())
+}
 
 // No native menu bar. The wallet is a small focused tool; the items a
 // menu would carry (Close Window, clipboard, Fullscreen, Minimize,
@@ -27,7 +50,7 @@ fn main() {
         }
         return;
     }
-    let context = smirk_desktop::application::context();
+    let mut context = smirk_desktop::application::context();
     #[cfg(feature = "native-first-leader")]
     let native_first_leader = match smirk_desktop::native_first_leader::prepare(&context) {
         Ok(prepared) => prepared,
@@ -44,6 +67,20 @@ fn main() {
             std::process::exit(1);
         }
     };
+    #[cfg(feature = "native-first-leader")]
+    let prepared_wallet = native_first_leader.store();
+    #[cfg(not(feature = "native-first-leader"))]
+    let prepared_wallet = match wallet_store::prepare_desktop_store(context.config()) {
+        Ok(store) => store,
+        Err(cause) => {
+            eprintln!("Desktop startup refused: {cause}");
+            std::process::exit(1);
+        }
+    };
+    let private = egress::private_choice_saved(&prepared_wallet);
+    if private {
+        egress::restrict_wallet_csp(context.config_mut());
+    }
     // Linux/WebKitGTK: the DMA-BUF renderer + accelerated compositor
     // both lose their backing surface when a child WebviewWindow's
     // parent X11 window resizes, leaving the child rendering pure
@@ -61,27 +98,24 @@ fn main() {
         }
     }
     let mut builder = tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
+        .manage(egress::Egress::new(private))
+        .plugin(egress::DirectPlugin(tauri_plugin_shell::init()))
         // Native HTTP. The swap provider (api.trocador.app) sends no CORS header
         // for a tauri:// origin, so a webview fetch is refused outright and the
         // user sees "Load failed" on Get quote. The extension never hit this: it
         // holds <all_urls> host permissions and bypasses CORS entirely. Requests
         // routed through this plugin leave the webview and are not subject to it.
-        .plugin(tauri_plugin_http::init());
-    builder = builder.plugin(smirk_desktop::browser_status::plugin());
-    #[cfg(feature = "native-first-leader")]
-    {
-        builder = builder.plugin(smirk_desktop::wallet_store::plugin(Some(
-            native_first_leader.store(),
-        )));
-    }
-    #[cfg(not(feature = "native-first-leader"))]
-    {
-        builder = builder.plugin(smirk_desktop::wallet_store::plugin(None));
-    }
+        .plugin(egress::DirectPlugin(tauri_plugin_http::init()));
+    builder = builder
+        .plugin(smirk_desktop::browser_status::plugin())
+        .plugin(tauri::plugin::Builder::<tauri::Wry, ()>::new("wallet-egress").on_navigation(|webview, url| {
+            egress::require_direct(webview.app_handle()).is_ok()
+                || (webview.label() == "main" && smirk_desktop::application::is_bundled_main_document(url))
+        }).build());
+    builder = builder.plugin(wallet_store::plugin(Some(prepared_wallet)));
     #[cfg(not(feature = "native-first-leader"))]
     if !qualification {
-        builder = builder.plugin(tauri_plugin_updater::Builder::default().build());
+        builder = builder.plugin(egress::DirectPlugin(tauri_plugin_updater::Builder::default().build()));
     }
     #[cfg(feature = "native-first-leader")]
     {
@@ -118,6 +152,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             wallet_focus::smirk_wallet_app_focused,
+            smirk_wallet_enter_private_egress,
+            smirk_wallet_restart_direct,
             smirk_desktop::wallet_store::eigenswap::smirk_eigenswap_checkpoint,
             smirk_desktop::wallet_store::backup_folder::smirk_eigenswap_backup_folder,
             smirk_desktop::wallet_store::smirk_wallet_store_read,

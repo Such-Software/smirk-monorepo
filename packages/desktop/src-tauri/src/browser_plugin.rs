@@ -533,6 +533,7 @@ pub async fn smirk_browser_open<R: Runtime>(
     app: AppHandle<R>,
     state: tauri::State<'_, BrowserPluginState>,
 ) -> Result<(), String> {
+    smirk_desktop::egress::require_direct(&app)?;
     let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
     inner.open()?;
     push_snapshot(&app, &inner);
@@ -584,6 +585,7 @@ pub async fn smirk_browser_new_tab<R: Runtime>(
     state: tauri::State<'_, BrowserPluginState>,
     url: Option<String>,
 ) -> Result<String, String> {
+    smirk_desktop::egress::require_direct(&app)?;
     let isolated_store = smirk_desktop::application::dynamic_store(app.config())?;
     let target_url = url.clone().unwrap_or_else(|| "about:blank".to_string());
     let parsed = parse_url(&target_url)?;
@@ -622,6 +624,9 @@ pub async fn smirk_browser_new_tab<R: Runtime>(
     let app_for_navigation = app.clone();
     let tab_for_navigation = tab_id.clone();
     builder = builder.on_navigation(move |_| {
+        if smirk_desktop::egress::require_direct(&app_for_navigation).is_err() {
+            return false;
+        }
         let state: tauri::State<BrowserPluginState> = app_for_navigation.state();
         if let Ok(mut inner) = state.inner.lock() {
             for id in inner.requests.cancel_pending(&tab_for_navigation) {
@@ -766,6 +771,7 @@ pub async fn smirk_browser_navigate<R: Runtime>(
     url: String,
     tab: Option<String>,
 ) -> Result<(), String> {
+    smirk_desktop::egress::require_direct(&app)?;
     let resolved = parse_url(&url)?;
     let target_tab = {
         let mut inner = state.inner.lock().map_err(|e| e.to_string())?;
@@ -789,6 +795,7 @@ pub async fn smirk_browser_go_back<R: Runtime>(
     state: tauri::State<'_, BrowserPluginState>,
     tab: Option<String>,
 ) -> Result<(), String> {
+    smirk_desktop::egress::require_direct(&app)?;
     let webview = resolve_webview(&app, &state, tab)?;
     // Tauri 2.x's stable surface doesn't expose history navigation
     // directly. `history.back()` evaluated inside the page is the
@@ -803,6 +810,7 @@ pub async fn smirk_browser_go_forward<R: Runtime>(
     state: tauri::State<'_, BrowserPluginState>,
     tab: Option<String>,
 ) -> Result<(), String> {
+    smirk_desktop::egress::require_direct(&app)?;
     let webview = resolve_webview(&app, &state, tab)?;
     webview
         .eval("history.forward()")
@@ -816,6 +824,7 @@ pub async fn smirk_browser_reload<R: Runtime>(
     state: tauri::State<'_, BrowserPluginState>,
     tab: Option<String>,
 ) -> Result<(), String> {
+    smirk_desktop::egress::require_direct(&app)?;
     let webview = resolve_webview(&app, &state, tab)?;
     // Page-load completion restores the current measured native slot. Linux
     // uses the iframe controller and never reaches this native reload path.

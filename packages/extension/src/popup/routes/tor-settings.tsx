@@ -91,19 +91,29 @@ export function TorSettings({
   };
 
   const on = choice !== null || (status !== null && status.state !== 'off');
+  const restartRequired = !on && controller.restartRequired?.();
   return (
     <section aria-label="Tor" data-testid="settings-tor" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 16 }}>
       <h2 style={{ fontSize: 14, fontWeight: 600, margin: 0 }}>Tor</h2>
       <p style={{ fontSize: 12, color: muted, lineHeight: 1.45, margin: 0 }}>
-        Route wallet backend requests, Trocador and THORChain requests, and connections to Nostr and swap relays through Tor. Links and dapp pages use their browser’s connection.
+        Route supported wallet connections through Tor. Browse, external links, updates and the local swap engine are paused in Tor mode.
       </p>
       <p role="status" data-testid="settings-tor-status" style={{ fontSize: 12.5, margin: 0 }}>
-        {status ? describe(status, choice) : unavailable ? 'Tor status is unavailable. Checking again…' : 'Checking…'}
+        {restartRequired ? 'Restart Smirk to use a direct connection.' : status ? describe(status, choice) : unavailable ? 'Tor status is unavailable. Checking again…' : 'Checking…'}
       </p>
       {error && (
         <p role="alert" style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--smirk-warning)', margin: 0 }}>{error}</p>
       )}
-      {!on && (
+      {restartRequired && (
+        <Button variant="primary" disabled={busy} onClick={() => {
+          setBusy(true);
+          void controller.restartDirect?.().catch((cause) => {
+            setError(cause instanceof Error ? cause.message : String(cause));
+            setBusy(false);
+          });
+        }}>Restart Smirk</Button>
+      )}
+      {!on && !restartRequired && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <Button
             variant="primary"
@@ -133,7 +143,7 @@ export function TorSettings({
           disabled={busy}
           onClick={() => void run(() => controller.disable())}
         >
-          Turn off Tor
+          {controller.restartDirect ? 'Turn off Tor and restart' : 'Turn off Tor'}
         </Button>
       )}
     </section>

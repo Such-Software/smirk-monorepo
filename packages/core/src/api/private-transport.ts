@@ -17,8 +17,10 @@ export interface PrivateTransportController {
   probeLocal(): Promise<number[]>;
   /** Turns Tor on for the wallet's backend traffic and remembers the choice. */
   enable(choice: TorChoice): Promise<TorStatusView>;
-  /** Back to direct connections, and forgets the choice. */
+  /** Forget the Tor choice. Desktop may require a restart before Direct is usable. */
   disable(): Promise<TorStatusView>;
+  restartRequired?(): boolean;
+  restartDirect?(): Promise<void>;
   /** The remembered choice, if Tor is on. */
   choice(): Promise<TorChoice | null>;
 }

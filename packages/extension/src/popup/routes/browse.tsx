@@ -24,6 +24,7 @@ import { bindDocumentEffect, documentPermissions } from '../../dapp-popup/docume
 import type { BrowserControllerGlobal, IframeBrowserController } from '../browser-controller';
 import { chromeStoragePermissionStore } from '../../background/dapp/permissions';
 import { nip05HomeDomain } from '../nip05';
+import { getPrivateTransportController } from '../private-transport-controller';
 import {
   createInPopupApprovalQueue,
   createLiveWalletProvider,
@@ -64,13 +65,19 @@ import {
  * seconds after the request arrived). A user who locks mid-decision
  * gets a clear "wallet locked" error instead of a stale signature.
  */
-export function BrowseTab({
-  controller,
-  walletStateRef,
-}: {
+type BrowseTabProps = {
   controller: BrowserControllerGlobal;
   walletStateRef: { current: WalletState | null };
-}) {
+};
+
+export function BrowseTab(props: BrowseTabProps) {
+  if (getPrivateTransportController()?.restartRequired?.()) {
+    return <p role="status" style={{ padding: 16 }}>Browse requires a direct connection. Switch to Direct in Connections and restart Smirk to use it.</p>;
+  }
+  return <ActiveBrowseTab {...props} />;
+}
+
+function ActiveBrowseTab({ controller, walletStateRef }: BrowseTabProps) {
   const requiresEffectGuard=(controller as typeof controller & {requiresEffectGuard?:boolean}).requiresEffectGuard===true || !!(window as Window & {__TAURI_INTERNALS__?:unknown}).__TAURI_INTERNALS__;
   const [opened, setOpened] = useState(false);
   const [pending, setPending] = useState<DappApprovalRequest | null>(null);

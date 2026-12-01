@@ -408,6 +408,12 @@ pub fn smirk_wallet_store_mutate(
     state.mutate(mutation)
 }
 
+/// Open the same desktop profile Tauri will register, before constructing its WebView.
+pub fn prepare_desktop_store(config: &tauri::Config) -> Result<Arc<WalletStore>> {
+    let root = dirs::data_dir().ok_or_else(|| fail("wallet-store-profile-unavailable"))?;
+    WalletStore::open(&root.join(&config.identifier), false)
+}
+
 /// Plugin initialization precedes Tauri window creation. A failed load or lock
 /// prevents the app from exposing a usable storage adapter.
 pub fn plugin(prepared: Option<Arc<WalletStore>>) -> tauri::plugin::TauriPlugin<tauri::Wry> {

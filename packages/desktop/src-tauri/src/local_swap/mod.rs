@@ -212,6 +212,9 @@ pub fn smirk_local_swap_available(
         .url()
         .map_err(|_| "main wallet origin is unavailable")?;
     wallet_origin(window.label(), &url)?;
+    if crate::egress::require_direct(&app).is_err() {
+        return Ok(false);
+    }
     #[cfg(all(feature = "local-swap-engine", target_os = "macos"))]
     {
         Ok(
@@ -233,6 +236,7 @@ pub async fn smirk_local_swap_open(
     state: tauri::State<'_, LocalSwapState>,
     selection: Selection,
 ) -> Result<Review, String> {
+    crate::egress::require_direct(&app)?;
     dispatch(window, app, &state, Action::Open(selection))
         .await?
         .ok_or_else(|| "native swap view is unavailable".into())
@@ -247,6 +251,7 @@ pub async fn smirk_local_swap_command(
     operation: String,
     id: Option<String>,
 ) -> Result<Review, String> {
+    crate::egress::require_direct(&app)?;
     dispatch(
         window,
         app,
@@ -269,6 +274,7 @@ pub async fn smirk_local_swap_refresh(
     binding: Binding,
     bid_id: String,
 ) -> Result<Review, String> {
+    crate::egress::require_direct(&app)?;
     dispatch(window, app, &state, Action::Refresh { binding, bid_id })
         .await?
         .ok_or_else(|| "native swap view is unavailable".into())

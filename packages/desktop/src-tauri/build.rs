@@ -26,6 +26,9 @@ fn main() {
             .app_manifest(tauri_build::AppManifest::new().commands(&[
                 "smirk_eigenswap_checkpoint",
                 "smirk_eigenswap_backup_folder",
+                "smirk_wallet_app_focused",
+                "smirk_wallet_enter_private_egress",
+                "smirk_wallet_restart_direct",
                 "smirk_wallet_store_read",
                 "smirk_wallet_store_mutate",
                 "smirk_browser_open",

@@ -6,6 +6,7 @@
 compile_error!("native first leader cannot share a build with legacy local swap qualification");
 
 pub mod application;
+pub mod egress;
 pub mod browser_status;
 pub mod local_swap;
 
