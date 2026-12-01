@@ -137,6 +137,7 @@ import { setSwapFocusPolicy } from './swap-focus-policy';
 import { eigenCheckpointReader } from './eigenswap-checkpoint';
 import { storage, store, router, walletKeystore, sessionStorage, uiDrafts } from './singletons';
 import { writePendingImport, readPendingImport, markPendingImportAdmitted, clearPendingImport, replacePendingImportAfterReview, replacePendingCreateWithImportAfterReview, type PendingImport } from './pending-import';
+import { clearCreatedGrinOrigin, readCreatedGrinOrigin, retainCreatedGrinOrigin } from './created-grin-origin';
 import { writePendingCreate, readPendingCreate, clearPendingCreate, retainPendingCreateOrigin, type PendingCreate } from './pending-create';
 import { readSessionOnboarding, SessionOnboardingError, type SessionOnboarding } from './session-onboarding';
 import { settlePopupForLaunch, markResultShown } from './launch-restore';
@@ -784,6 +785,12 @@ function App() {
       assertOnboardingWorkScope(scope);
       await admitCreatedWalletScans(api, wallet, bootstrap, grinRewindHash ?? undefined, {
         ...(pending.startHeights ? { startHeights: pending.startHeights } : {}),
+        ...(grinRewindHash ? {
+          retainAcknowledgedGrinOrigin: (height: number) => retainCreatedGrinOrigin(storage, api, wallet.fingerprint, grinRewindHash, height, () => {
+            assertOnboardingWorkScope(scope);
+            assertOperationSession(wallet);
+          }),
+        } : {}),
         assertCurrent: () => assertOnboardingWorkScope(scope),
         retainStartHeight: async (asset, height) => {
           assertOnboardingWorkScope(scope);
@@ -1541,7 +1548,13 @@ function App() {
         resolveUtxoAddressRefs,
         visibleAssetIds: visible,
         backendUrl: scope.url,
-        ...(grinRewindHash ? { grinRewindHash } : {}),
+        ...(grinRewindHash ? {
+          grinRewindHash,
+          loadGrinCreatedOrigin: () => readCreatedGrinOrigin(storage, api, wallet.fingerprint, grinRewindHash, () => {
+            assertOnboardingWorkScope(scope);
+            assertOperationSession(wallet);
+          }),
+        } : {}),
         grinPending: grinOverlay,
         onAssetBalance: (assetId, balance) => {
           if (!scope.current()) return;
@@ -1673,7 +1686,13 @@ function App() {
         resolveUtxoAddressRefs,
         visibleAssetIds: visible,
         backendUrl: scope.url,
-        ...(grinRewindHash ? { grinRewindHash } : {}),
+        ...(grinRewindHash ? {
+          grinRewindHash,
+          loadGrinCreatedOrigin: () => readCreatedGrinOrigin(storage, api, wallet.fingerprint, grinRewindHash, () => {
+            assertOnboardingWorkScope(scope);
+            assertOperationSession(wallet);
+          }),
+        } : {}),
         grinPending: grinOverlay,
         onAssetBalance: (assetId, balance) => {
           if (!scope.current()) return;
@@ -3127,6 +3146,7 @@ function App() {
                 await clearPendingPremium(forgotten);
                 await clearPendingImport(storage, api.getBaseUrl(), forgotten);
                 await clearPendingCreate(storage, api.getBaseUrl(), forgotten);
+                await clearCreatedGrinOrigin(storage, api, forgotten);
                 clearRestoreContext();
                 await clearGrinOverlay();
                 await walletKeystore.destroy();
@@ -3326,6 +3346,7 @@ function HomeRouter({
             let resolved;
             try {
               resolved = await resolveGrinSpendable({
+                wallet,
                 mnemonic: grinKeySource(wallet),
                 rewindHash: grinRewindHashFromMnemonic(grinKeySource(wallet)),
                 overlay: grinOverlay,

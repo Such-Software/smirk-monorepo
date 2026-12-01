@@ -98,3 +98,15 @@ test('loadGrinRestorePolicy reads a backend without a restore block as unpriced'
   const p = await grinScanParams(RH, TIP, policy);
   assert.equal(p?.restorePowNonce, undefined);
 });
+
+test('created origin uses height-only on legacy and authoritative coverage on retained-origin hosts', async () => {
+  const { createdGrinScanSelection } = await import('../grin-restore-scan');
+  const origin = { startHeight: TIP - 1, assertCurrent() {} };
+  const legacy = createdGrinScanSelection(origin, { restore: PRICED } as never);
+  assert.deepEqual(await grinScanParams(RH, TIP, PRICED, legacy), {
+    rewindHash: RH, startHeight: TIP - 1,
+  });
+  const resumed = createdGrinScanSelection(origin, { features: { grin_retained_origin_v2: true }, restore: PRICED } as never);
+  assert.deepEqual(await grinScanParams(RH, TIP, PRICED, resumed), { rewindHash: RH, restoreMode: 'resume' });
+  assert.equal(await grinScanParams(RH, TIP - 2, PRICED, legacy), null);
+});

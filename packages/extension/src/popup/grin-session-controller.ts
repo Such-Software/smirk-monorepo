@@ -151,7 +151,7 @@ export class GrinSessionController {
       if (record && (record.reservationRetirement || record.phase === 'cancelled')) await this.cleanupInactive(record);
     }
     const resolver = makeGrinResolver({ mnemonic: this.source, rewindHash: grinRewindHashFromMnemonic(this.source),
-      overlay: grinOverlay, api: this.client, ...(restoreContext ? { restoreContext } : {}),
+      overlay: grinOverlay, wallet: this.options.wallet, api: this.client, ...(restoreContext ? { restoreContext } : {}),
       onValidatedScan: async outputs => {
         const observation = this.observation(outputs), retiredIds: string[] = [];
         for (const hold of holds) {
@@ -207,7 +207,7 @@ export class GrinSessionController {
       const record = await this.store.read(ref); this.assertRecordRoute(record);
       if (record.reservationRetirement) { await this.cleanupInactive(record); return grinSessionSummary(record); }
       const { scanned } = await captureGrinScan({ mnemonic: this.source, rewindHash: grinRewindHashFromMnemonic(this.source),
-        overlay: grinOverlay, api: this.client, ...(restoreContext ? { restoreContext } : {}),
+        overlay: grinOverlay, wallet: this.options.wallet, api: this.client, ...(restoreContext ? { restoreContext } : {}),
         authority: { client: this.client, provider: this.provider, readOptions: Object.freeze({ signal: this.cancellation.signal, timeoutMs: 10_000, maxResponseBytes: 2 * 1024 * 1024, assertCurrent: () => this.assertCurrent() }) } });
       this.assertCurrent();
       const observation = this.observation(scanned);

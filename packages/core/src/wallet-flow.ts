@@ -52,7 +52,7 @@ import {
   type RestorePowPolicy,
 } from './pow';
 import type { GrinPendingOverlay } from './payments/grin-pending-overlay';
-import { pricedGrinScan } from './grin-restore-scan';
+import { createdGrinScanSelection, loadGrinScanCapabilities, pricedGrinScan, type GrinCreatedOrigin, type GrinScanSelection } from './grin-restore-scan';
 
 /** Grin coinbase maturity: coinbase outputs are unspendable for 1440 blocks. */
 const GRIN_COINBASE_MATURITY = 1440;
@@ -425,6 +425,7 @@ export function mergeBalancesKeepLastKnown(
  */
 export interface FetchBalancesOptions {
   restoreContext?: RestoreContext | undefined;
+  loadGrinCreatedOrigin?: (() => Promise<GrinCreatedOrigin | undefined>) | undefined;
   /**
    * The operator's restore pricing, straight from `GET /capabilities.restore`.
    *
@@ -709,6 +710,8 @@ export async function fetchAllBalances(
             options.grinPending,
             restorePolicy,
             options.restoreContext ? grinRestoreSelection(options.restoreContext, options.api!, options.grinRewindHash) : undefined,
+            options.restoreContext ? undefined : options.loadGrinCreatedOrigin,
+            options.api,
             options.api ? readGrinScanOrigin(options.api, options.grinRewindHash) : undefined,
           )
         : Promise.resolve(zero),
@@ -1013,7 +1016,9 @@ async function fetchGrinBalance(
   rewindHash: string,
   overlay: GrinPendingOverlay | undefined,
   restorePolicy?: RestorePowPolicy | undefined,
-  selection?: { startHeight: number; restoreMode: 'resume' | 'height'; assertCurrent?: () => void } | undefined,
+  selection?: GrinScanSelection | undefined,
+  loadCreatedOrigin?: () => Promise<GrinCreatedOrigin | undefined>,
+  api?: SmirkApi,
   readOrigin?: (() => Promise<{ startHeight: number; scanHeight: number } | null>) | undefined,
 ): Promise<AssetBalance> {
   // Tip first, then the priced scan, through the one helper every grin scan
@@ -1027,6 +1032,12 @@ async function fetchGrinBalance(
   // for every wallet, not only for genuinely old ones. Verified against
   // production on 2026-08-24. The spend path kept the bare call until the
   // v0.3.1 live run, which is why both now go through `pricedGrinScan`.
+  const createdOrigin = selection ? undefined : await loadCreatedOrigin?.();
+  if (createdOrigin) {
+    const caps = api ? await loadGrinScanCapabilities(api) : null;
+    selection = createdGrinScanSelection(createdOrigin, caps);
+    restorePolicy = caps?.restore;
+  }
   const { scan: scanRes, height: heightRes } = await pricedGrinScan(
     providers.grin(),
     rewindHash,

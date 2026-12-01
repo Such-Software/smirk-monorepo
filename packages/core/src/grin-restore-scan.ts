@@ -14,6 +14,7 @@
  */
 
 import type { ApiResponse, BoundedReadOptions } from './api/client';
+import type { BackendCapabilities } from './api';
 import type { GrinScanResult } from './chain/types';
 import { loadCapabilities, type CapabilitiesApi } from './api/capabilities-cache';
 import type { GrinChainProvider } from './chain/provider';
@@ -28,6 +29,23 @@ export interface GrinScanParams {
   startHeight?: number | undefined;
   restorePowNonce?: number | undefined;
   restoreMode?: 'resume' | 'height' | undefined;
+}
+
+export type GrinScanSelection = { startHeight: number; restoreMode?: 'resume' | 'height'; assertCurrent?: () => void }
+  | { startHeight?: never; restoreMode: 'resume'; assertCurrent?: () => void };
+export interface GrinCreatedOrigin { readonly startHeight: number; assertCurrent(): void }
+
+/** A verified Create origin is used only on the backend it came from. Servers
+ * with retained-origin support choose their own saved coverage, which another
+ * device may have expanded; old servers get the original height-only wire. */
+export function createdGrinScanSelection(origin: GrinCreatedOrigin, caps: BackendCapabilities | null): GrinScanSelection {
+  origin.assertCurrent();
+  if (!caps) throw new Error('Could not verify the Grin scan policy. Retry the balance check.');
+  if (caps.features?.grin_retained_origin_v2 === true ||
+      (caps.restore?.planning?.version === 1 && caps.restore.planning.deferred_import === true)) {
+    return { restoreMode: 'resume', assertCurrent: origin.assertCurrent };
+  }
+  return { startHeight: origin.startHeight, assertCurrent: origin.assertCurrent };
 }
 
 /**
@@ -48,15 +66,19 @@ export async function grinScanParams(
   rewindHash: string,
   tip: number,
   restorePolicy: RestorePowPolicy | null | undefined,
-  selection?: { startHeight: number; restoreMode: 'resume' | 'height'; assertCurrent?: () => void } | undefined,
+  selection?: GrinScanSelection | undefined,
 ): Promise<GrinScanParams | null> {
   if (selection) {
+    if (selection.startHeight === undefined) {
+      selection.assertCurrent?.();
+      return { rewindHash, restoreMode: selection.restoreMode };
+    }
     if (!Number.isSafeInteger(selection.startHeight) || selection.startHeight < 0) return null;
-    if (restorePolicy?.pow_days_per_bit && !(Number.isSafeInteger(tip) && tip >= selection.startHeight)) return null;
+    if ((!selection.restoreMode || restorePolicy?.pow_days_per_bit) && !(Number.isSafeInteger(tip) && tip >= selection.startHeight)) return null;
     const bits = restorePolicy ? requiredRestorePowBits('grin', selection.startHeight, tip, restorePolicy) : 0;
     const nonce = await solveRestorePow('grin', rewindHash, selection.startHeight, bits);
     selection.assertCurrent?.();
-    return { rewindHash, startHeight: selection.startHeight, restoreMode: selection.restoreMode, ...(nonce !== undefined ? { restorePowNonce: nonce } : {}) };
+    return { rewindHash, startHeight: selection.startHeight, ...(selection.restoreMode ? { restoreMode: selection.restoreMode } : {}), ...(nonce !== undefined ? { restorePowNonce: nonce } : {}) };
   }
   // Ordinary v1 scans require a retained origin. Only explicit Create completion
   // invokes the separate birthdated near-tip creation path.
@@ -92,7 +114,7 @@ export async function pricedGrinScan(
   grin: Pick<GrinChainProvider, 'scan' | 'getHeight'>,
   rewindHash: string,
   restorePolicy: RestorePowPolicy | null | undefined,
-  selection?: { startHeight: number; restoreMode: 'resume' | 'height'; assertCurrent?: () => void } | undefined,
+  selection?: GrinScanSelection | undefined,
   readOptions?: BoundedReadOptions,
 ): Promise<PricedGrinScan> {
   selection?.assertCurrent?.();
@@ -115,12 +137,13 @@ export async function pricedGrinScan(
   selection?.assertCurrent?.();
   const scan = await grin.scan(params, readOptions);
   readOptions?.assertCurrent?.();
+  selection?.assertCurrent?.();
   return { height, scan };
 }
 
 /**
- * The backend's restore policy for a scan that must be priced correctly, or
- * `null` when it cannot be known.
+ * The backend capabilities that define the supported Grin scan wire and price,
+ * or `null` when they cannot be known.
  *
  * Awaits the cached `/capabilities` load rather than peeking: the popup loads
  * capabilities asynchronously, and a synchronous peek that saw `null` is what
@@ -128,18 +151,18 @@ export async function pricedGrinScan(
  * or not yet answered fetch) gets one forced refetch before we give up, since a
  * transient failure is otherwise cached for the whole session.
  *
- * A backend that answers `/capabilities` without a `restore` block predates
- * restore pricing and prices nothing, so that maps to an empty policy, which
- * {@link grinScanParams} treats as free.
  */
-export async function loadGrinRestorePolicy(api: CapabilitiesApi, readOptions?: BoundedReadOptions): Promise<RestorePowPolicy | null> {
+export async function loadGrinScanCapabilities(api: CapabilitiesApi, readOptions?: BoundedReadOptions): Promise<BackendCapabilities | null> {
   if (readOptions !== undefined) {
     readOptions.assertCurrent?.();
     const response = await (api as CapabilitiesApi & { getCapabilities(read?: BoundedReadOptions): ReturnType<CapabilitiesApi['getCapabilities']> }).getCapabilities(readOptions);
     readOptions.assertCurrent?.();
-    return response.data ? response.data.restore ?? {} : null;
+    return response.data ?? null;
   }
-  const caps = (await loadCapabilities(api)) ?? (await loadCapabilities(api, { force: true }));
-  if (!caps) return null;
-  return caps.restore ?? {};
+  return (await loadCapabilities(api)) ?? (await loadCapabilities(api, { force: true }));
+}
+
+export async function loadGrinRestorePolicy(api: CapabilitiesApi, readOptions?: BoundedReadOptions): Promise<RestorePowPolicy | null> {
+  const caps = await loadGrinScanCapabilities(api, readOptions);
+  return caps ? caps.restore ?? {} : null;
 }

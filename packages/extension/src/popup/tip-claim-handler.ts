@@ -1488,6 +1488,7 @@ async function sweepGrin(
   const overlay = grinOverlay;
   try {
     await resolveGrinSpendable({
+      wallet,
       mnemonic: grinKeySource(wallet),
       rewindHash: grinRewindHashFromMnemonic(grinKeySource(wallet)),
       overlay,

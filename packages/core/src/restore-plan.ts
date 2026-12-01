@@ -401,6 +401,8 @@ export interface CreateScanOptions {
   /** Public origins retained before any legacy scanner creation request. */
   startHeights?: Partial<Record<RestoreAsset, number>>;
   retainStartHeight?: (asset: RestoreAsset, height: number) => Promise<void>;
+  /** Called after a legacy Grin scanner acknowledges an origin for this Create. */
+  retainAcknowledgedGrinOrigin?: (height: number) => Promise<void>;
 }
 /** Explicit Create completion only, before caching the session. Planning-capable
  * servers retain a separate origin intent before upstream registration. Legacy
@@ -445,15 +447,32 @@ export async function admitCreatedWalletScans(api: SmirkApi, wallet: UnlockedWal
       assertCurrent();
     }
     if (asset === 'grin') {
+      let acknowledgedStart = startHeight;
       if (!grinRewindHash) throw new Error('Grin creation needs the unlocked wallet scan identity.');
       const scan = await api.scanGrin({ rewindHash: grinRewindHash, ...(startHeight !== undefined ? { startHeight } : {}), ...(nonce !== undefined ? { restorePowNonce: nonce } : {}) });
       assertCurrent();
-      if (scan.code === 'SCAN_SYNCING' && !planning && supportsGrinRetainedOrigin(caps)) {
-        const origin = await retainedGrinOrigin(api, pin, grinRewindHash, false); assertCurrent();
-        if (origin.startHeight !== startHeight) throw new Error('Grin has not retained the acknowledged creation origin. Retry Create completion.');
-      } else if (planning && scan.code === 'SCAN_SYNCING') {
+      const retainedOrigin = !planning && supportsGrinRetainedOrigin(caps);
+      if (planning && scan.code === 'SCAN_SYNCING') {
         await confirmGrinAcknowledgement(api, pin, caps, grinRewindHash); assertCurrent();
-      } else if (scan.error || !scan.data || !Array.isArray(scan.data.outputs)) throw new Error('Grin did not acknowledge the new wallet scan. Retry Create completion.');
+      } else if (!(retainedOrigin && scan.code === 'SCAN_SYNCING')
+        && (scan.error || !scan.data || !Array.isArray(scan.data.outputs))) {
+        throw new Error('Grin did not acknowledge the new wallet scan. Retry Create completion.');
+      }
+      if (retainedOrigin && (scan.code === 'SCAN_SYNCING' || options.retainAcknowledgedGrinOrigin)) {
+        const origin = await retainedGrinOrigin(api, pin, grinRewindHash, false); assertCurrent();
+        if (startHeight === undefined || origin.startHeight > startHeight) {
+          throw new Error('Grin has not retained the acknowledged creation origin. Retry Create completion.');
+        }
+        acknowledgedStart = origin.startHeight;
+      }
+      // Earlier outputs from a legacy response without origin evidence mean
+      // this account was not known to be fresh. Keep its ordinary coverage.
+      const verifiedHeight = acknowledgedStart;
+      if (verifiedHeight !== undefined &&
+          (retainedOrigin || !scan.data?.outputs?.some(output => output.height < verifiedHeight))) {
+        await options.retainAcknowledgedGrinOrigin?.(verifiedHeight);
+        assertCurrent();
+      }
     } else {
       const viewKey = bytesToHex(wallet.keys[asset].privateViewKey);
       const registration = await api.registerLws(bootstrap.userId, asset, wallet.addresses[asset], viewKey, startHeight, undefined, nonce);

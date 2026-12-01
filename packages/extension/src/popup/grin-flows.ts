@@ -20,7 +20,8 @@ import {
   api,
   ChromeLocalStorage,
   chainProviders,
-  loadGrinRestorePolicy,
+  createdGrinScanSelection,
+  loadGrinScanCapabilities,
   pricedGrinScan,
   grinRestoreSelection,
   type RestoreContext,
@@ -30,7 +31,10 @@ import {
   type GrinPendingStore,
   type GrinScanOutput,
   type SlatepackChannels,
+  type UnlockedWallet,
+  type GrinCreatedOrigin,
 } from '@smirk/core';
+import { readCreatedGrinOrigin } from './created-grin-origin';
 import { GrinSessionRefusal } from '@smirk/core/internal/wallet-authority';
 import { assertGrinController, type GrinSessionController } from './grin-session-controller';
 import type { GrinSessionRef, GrinSessionSummary } from '@smirk/core/internal/wallet-authority';
@@ -175,6 +179,7 @@ export interface GrinScanAuthority { client: SmirkApi; provider: GrinChainProvid
 
 export interface GrinScanDeps {
   authority?: GrinScanAuthority;
+  wallet?: UnlockedWallet;
   /** Runs on the complete validated priced scan, before any filtering/cache removal. */
   onValidatedScan?: (outputs: readonly GrinScanOutput[]) => Promise<readonly string[]>;
   restoreContext?: RestoreContext | undefined;
@@ -232,20 +237,29 @@ export async function captureGrinScan(deps: GrinScanDeps): Promise<{ scanned: Gr
   // cached capabilities, never a synchronous peek, and refuse rather than send
   // a scan we cannot price.
   deps.authority?.readOptions.assertCurrent?.();
+  const route = deps.authority?.client ?? api;
   const client = deps.authority?.client ?? deps.api ?? api;
-  const selection = deps.restoreContext ? grinRestoreSelection(deps.restoreContext, client, deps.rewindHash) : undefined;
-  const restorePolicy = await loadGrinRestorePolicy(client, deps.authority?.readOptions);
+  const wallet = deps.wallet;
+  let createdOrigin: GrinCreatedOrigin | undefined;
+  if (!deps.restoreContext && wallet) {
+    const { storage, walletKeystore } = await import('./singletons');
+    createdOrigin = await readCreatedGrinOrigin(storage, route, wallet.fingerprint, deps.rewindHash,
+      deps.authority?.readOptions.assertCurrent ?? (() => walletKeystore.assertUnlockedWallet(wallet)));
+  }
+  const caps = await loadGrinScanCapabilities(client, deps.authority?.readOptions);
   deps.authority?.readOptions.assertCurrent?.();
-  if (!restorePolicy) {
+  if (!caps) {
     throw new Error(
       "Failed to scan Grin outputs: this backend's restore policy (GET /capabilities) " +
         'could not be loaded, so the scan cannot be priced; check the connection and try again',
     );
   }
+  const selection = deps.restoreContext ? grinRestoreSelection(deps.restoreContext, client, deps.rewindHash)
+    : createdOrigin ? createdGrinScanSelection(createdOrigin, caps) : undefined;
   const { scan: scanRes, height: heightRes } = await pricedGrinScan(
     deps.authority?.provider ?? chainProviders.grin(),
     deps.rewindHash,
-    restorePolicy,
+    caps.restore ?? {},
     selection,
     deps.authority?.readOptions,
   );

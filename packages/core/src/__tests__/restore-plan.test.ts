@@ -507,3 +507,24 @@ test('only incomplete Grin generations are pending when scan height is below the
     assert(f.calls.every(call => !['plan', 'scan', 'register'].includes(call.method)));
   }
 });
+
+test('legacy Create retains authoritative earlier Grin coverage when another device widened it', async () => {
+  const f = retainedOnlyFixture(), kept: number[] = [];
+  await admitCreatedWalletScans(f.api, wallet, { userId: 'fixture', isNew: true, creationRequested: true }, rewind, {
+    startHeights: { xmr: 0, wow: 0, grin: 5 }, retainStartHeight: async () => {},
+    retainAcknowledgedGrinOrigin: async height => { kept.push(height); },
+  });
+  assert.deepEqual(kept, [0]);
+});
+
+test('legacy Create without retained-origin evidence never narrows a known older Grin output', async () => {
+  const f = fixture(), kept: number[] = [];
+  f.api.getCapabilities = async () => ({ data: { ...f.caps, restore: { policy: 'bounded', max_depth_days: 365 } } });
+  f.api.getLwsBalance = async () => ({ data: { start_height: 0 } }) as never;
+  f.api.scanGrin = async () => ({ data: { outputs: [{ height: 4 }], total_balance: 0, last_pmmr_index: 0 } }) as never;
+  await admitCreatedWalletScans(f.api, wallet, { userId: 'fixture', isNew: false, creationRequested: true }, rewind, {
+    startHeights: { xmr: 0, wow: 0, grin: 5 }, retainStartHeight: async () => {},
+    retainAcknowledgedGrinOrigin: async height => { kept.push(height); },
+  });
+  assert.deepEqual(kept, []);
+});
