@@ -12,15 +12,17 @@ export function watchDesktopAutoLock(options: {
   const { target, minutes, appFocused, lock, now = Date.now } = options;
   let lastInput = options.startedAt ?? now();
   let stopped = false;
-  let pending = false;
   let expired = false;
+  let focusReadStarted: number | undefined;
+  let focusReadId = 0;
+  let focusUnavailableSince: number | undefined;
 
   function stop() {
     stopped = true;
     target.clearInterval(interval);
     for (const event of events) target.removeEventListener(event, onInput, true);
     target.removeEventListener('blur', onBlur);
-    target.removeEventListener('focus', check);
+    target.removeEventListener('focus', onFocus);
     target.document.removeEventListener('visibilitychange', check);
   }
 
@@ -39,6 +41,17 @@ export function watchDesktopAutoLock(options: {
     checkLock(true);
   }
 
+  function webviewFocused() {
+    return target.document.hasFocus() && target.document.visibilityState !== 'hidden';
+  }
+
+  function onFocus() {
+    focusReadId++;
+    focusReadStarted = undefined;
+    focusUnavailableSince = undefined;
+    check();
+  }
+
   function checkLock(justBlurred: boolean) {
     if (stopped || expired) return;
     const value = clampAutoLockMinutes(minutes());
@@ -46,13 +59,32 @@ export function watchDesktopAutoLock(options: {
       if (now() - lastInput >= value * 60_000) expire();
       return;
     }
-    if (pending || (!justBlurred && target.document.hasFocus())) return;
-    pending = true;
+    if (!justBlurred && webviewFocused()) return;
+    const at = now();
+    if (focusReadStarted !== undefined) {
+      if (at - focusReadStarted >= 1_000 && !webviewFocused()) expire();
+      return;
+    }
+    focusReadStarted = at;
+    const id = ++focusReadId;
     // Native ownership distinguishes a separate Smirk window or system picker
     // from switching to another app, even if the wallet webview stays blurred.
-    void appFocused().catch(() => false).then(focused => {
-      pending = false;
+    void appFocused().then(focused => {
+      if (id !== focusReadId) return;
+      focusReadStarted = undefined;
+      focusUnavailableSince = undefined;
       if (!focused && clampAutoLockMinutes(minutes()) === 0) expire();
+    }, () => {
+      if (id !== focusReadId) return;
+      focusReadStarted = undefined;
+      // A failed IPC does not mean another app took focus. A persistently
+      // unavailable native result falls back to sustained webview blur.
+      if (webviewFocused()) {
+        focusUnavailableSince = undefined;
+        return;
+      }
+      focusUnavailableSince ??= at;
+      if (now() - focusUnavailableSince >= 500 && clampAutoLockMinutes(minutes()) === 0) expire();
     });
   }
 
@@ -70,7 +102,7 @@ export function watchDesktopAutoLock(options: {
   const events = ['pointerdown', 'pointerup', 'pointermove', 'keydown', 'keyup', 'click', 'wheel', 'touchstart', 'submit'];
   for (const event of events) target.addEventListener(event, onInput, { capture: true });
   target.addEventListener('blur', onBlur);
-  target.addEventListener('focus', check);
+  target.addEventListener('focus', onFocus);
   target.document.addEventListener('visibilitychange', check);
   const interval = target.setInterval(check, 500);
   check();
@@ -81,5 +113,8 @@ export async function desktopAppFocused(): Promise<boolean> {
   const native = (window as Window & {
     __TAURI_INTERNALS__?: { invoke: (name: string) => Promise<boolean> };
   }).__TAURI_INTERNALS__;
-  return native ? native.invoke('smirk_wallet_app_focused') : false;
+  if (!native) throw Error('Native app focus is unavailable.');
+  const focused: unknown = await native.invoke('smirk_wallet_app_focused');
+  if (typeof focused !== 'boolean') throw Error('Native app focus is invalid.');
+  return focused;
 }

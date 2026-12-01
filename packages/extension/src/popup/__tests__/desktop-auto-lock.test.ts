@@ -3,7 +3,7 @@ import test from 'node:test';
 import { DEFAULT_SESSION_STATE, InMemoryStorage, SessionStateStore } from '@smirk/core';
 import { watchDesktopAutoLock } from '../desktop-auto-lock';
 
-function fixture(value: number) {
+function fixture(value: number, readFocus?: () => Promise<boolean>) {
   let now = 0;
   let focused = true;
   let checks: (() => void) | undefined;
@@ -20,7 +20,7 @@ function fixture(value: number) {
     target,
     minutes: () => minutes,
     now: () => now,
-    appFocused: async () => nativeFocus,
+    appFocused: () => readFocus ? readFocus() : Promise.resolve(nativeFocus),
     lock: () => { lockCount++; },
   };
   let nativeFocus = true;
@@ -36,6 +36,7 @@ function fixture(value: number) {
     tick: () => checks?.(), locked: () => lockCount,
     change: (value: number) => { minutes = value; },
     blur: () => { focused = false; wallet.dispatchEvent(new Event('blur')); },
+    focus: () => { focused = true; wallet.dispatchEvent(new Event('focus')); },
     foreground: (value: boolean) => { nativeFocus = value; },
   };
 }
@@ -101,4 +102,35 @@ test('desktop starts at five minutes and preserves explicit values across reload
     await desktop.update(s => { s.ui.autoLockMinutes = minutes; });
     assert.equal((await open().load()).ui.autoLockMinutes, minutes);
   }
+});
+
+test('transient native IPC failure cannot lock a wallet whose webview regains focus', async () => {
+  let fail!: (reason: Error) => void;
+  const f = fixture(0, () => new Promise((_resolve, reject) => { fail = reject; }));
+  f.blur();
+  f.focus();
+  f.elapsed(1_000);
+  fail(Error('temporary IPC failure'));
+  await new Promise(setImmediate);
+  f.tick();
+  assert.equal(f.locked(), 0);
+});
+
+test('unavailable native focus locks conservatively after sustained webview blur', async () => {
+  const f = fixture(0, async () => { throw Error('IPC unavailable'); });
+  f.blur();
+  await new Promise(setImmediate);
+  assert.equal(f.locked(), 0);
+  f.elapsed(500);
+  f.tick();
+  await new Promise(setImmediate);
+  assert.equal(f.locked(), 1);
+});
+
+test('a native focus IPC that never returns cannot keep a blurred wallet unlocked', () => {
+  const f = fixture(0, () => new Promise(() => {}));
+  f.blur();
+  f.elapsed(1_000);
+  f.tick();
+  assert.equal(f.locked(), 1);
 });

@@ -28,6 +28,7 @@ import { BackendRoute } from './backend';
 import { supportsDesktopStatus } from '../desktop-status';
 import { DesktopStatusSettings } from './desktop-status-settings';
 import { OperationAuthSettings } from '../operation-auth-settings';
+import { DesktopAutoLockChoices } from './desktop-autolock-choices';
 
 /**
  * The auto-lock dropdown options. `0` = lock immediately on popup close
@@ -1132,45 +1133,49 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
       <h2 style={{ fontSize: 16, marginTop: 0 }}>Settings</h2>
 
       <section style={{ marginTop: 16 }}>
-        <label
-          style={{
-            display: 'block',
-            fontSize: 12,
-            opacity: 0.8,
-            marginBottom: 6,
-          }}
-        >
-          {IS_DESKTOP ? 'Auto-lock wallet' : 'Auto-lock wallet after'}
-        </label>
-        <select
-          data-testid="settings-autolock-select"
-          value={String(autoLockMinutes)}
-          onChange={(e) => void setAutoLock(Number((e.target as HTMLSelectElement).value))}
-          style={{
-            width: '100%',
-            padding: '8px 10px',
-            background: 'rgba(255,255,255,0.04)',
-            color: 'inherit',
-            border: '1px solid rgba(255,255,255,0.12)',
-            borderRadius: 6,
-            fontFamily: 'inherit',
-            fontSize: 13,
-          }}
-        >
-          {(IS_DESKTOP ? [
-            { value: 0, label: 'Immediately when Smirk loses focus' },
-            { value: DESKTOP_AUTO_LOCK_MINUTES, label: '5 minutes of inactivity' },
-            ...AUTO_LOCK_OPTIONS.slice(1).map(o => ({ ...o, label: o.label + ' of inactivity' })),
-          ] : AUTO_LOCK_OPTIONS).map((o) => (
-            <option
-              key={o.value}
-              value={String(o.value)}
-              data-testid={o.value === 0 ? 'settings-autolock-immediately' : undefined}
+        {IS_DESKTOP ? (
+          <DesktopAutoLockChoices
+            value={autoLockMinutes}
+            options={[
+              { value: 0, label: 'Immediately when you switch apps' },
+              { value: DESKTOP_AUTO_LOCK_MINUTES, label: '5 minutes of inactivity' },
+              ...AUTO_LOCK_OPTIONS.slice(1).map(option => ({ ...option, label: option.label + ' of inactivity' })),
+            ]}
+            onChange={(minutes) => void setAutoLock(minutes)}
+          />
+        ) : (
+          <>
+            <label htmlFor="settings-autolock" style={{ display: 'block', fontSize: 12, opacity: 0.8, marginBottom: 6 }}>
+              Auto-lock wallet after
+            </label>
+            <select
+              id="settings-autolock"
+              data-testid="settings-autolock-select"
+              value={String(autoLockMinutes)}
+              onChange={(e) => void setAutoLock(Number(e.currentTarget.value))}
+              style={{
+                width: '100%',
+                padding: '8px 10px',
+                background: 'rgba(255,255,255,0.04)',
+                color: 'inherit',
+                border: '1px solid rgba(255,255,255,0.12)',
+                borderRadius: 6,
+                fontFamily: 'inherit',
+                fontSize: 13,
+              }}
             >
-              {o.label}
-            </option>
-          ))}
-        </select>
+              {AUTO_LOCK_OPTIONS.map(option => (
+                <option
+                  key={option.value}
+                  value={String(option.value)}
+                  data-testid={option.value === 0 ? 'settings-autolock-immediately' : undefined}
+                >
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </>
+        )}
         {!IS_DESKTOP && autoLockMinutes !== 0 && (
           <p
             style={{
