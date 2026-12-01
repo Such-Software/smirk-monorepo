@@ -6,7 +6,7 @@ import {sha256} from '@noble/hashes/sha256';
 import {bytesToHex} from '@noble/hashes/utils';
 import {formatAmountWithTicker} from '@smirk/ui';
 import {assertOperationSession} from './operation-auth';
-import {confirmAction} from './action-dialog';
+import {confirmPaymentFee} from './action-dialog';
 export type FeeAsset='btc'|'ltc'|'xmr'|'wow';
 export interface ExactFeePlan {readonly asset:FeeAsset;readonly destination:string;readonly amountAtomic:string;readonly maxFeeAtomic:string}
 export interface SendFeeScope {readonly signal?:AbortSignal;current():void}
@@ -39,7 +39,7 @@ export async function approveExactFeeWith(scope:SendFeeScope,plan:ExactFeePlan,i
   return Object.freeze({assertCurrent,consume(actualPlan:string){assertCurrent(actualPlan);if(consumed)throw new PaymentFeeRefusal('This payment approval was already used.');consumed=true;}});
 }
 export function approveExactFee(scope:SendFeeScope,plan:ExactFeePlan,internalPlan:string):Promise<ExactFeeApproval>{
-  return approveExactFeeWith(scope,plan,internalPlan,confirmAction);
+  return approveExactFeeWith(scope,plan,internalPlan,confirmPaymentFee);
 }
 
 /** Controlled sends reuse the owning reviewed mandate, never an ambient UI bypass. */

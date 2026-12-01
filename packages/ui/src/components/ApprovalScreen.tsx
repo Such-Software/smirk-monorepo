@@ -557,6 +557,9 @@ function PaymentBody({
           {address}
         </div>
       </Section>
+      <p style={{ margin: 0, fontSize: 13, color: 'var(--smirk-fg-muted)' }}>
+        After approving, review the network fee in Smirk and select Send payment.
+      </p>
       {memo && (
         <Section title="Memo">
           <div style={{ fontSize: 13, color: 'var(--smirk-fg)' }}>{memo}</div>
@@ -834,7 +837,7 @@ function ApprovalActions({
   return (
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))', gap: 8 }}>
       <Button variant="secondary" onClick={() => !busy && onDeny()} disabled={busy}>
-        {busy ? 'Working…' : 'Deny'}
+        {busy && request.kind !== 'requestPayment' ? 'Working…' : 'Deny'}
       </Button>
       <Button
         variant="primary"
@@ -878,7 +881,7 @@ function ApprovalActions({
           }
         }}
       >
-        {busy ? 'Working…' : 'Approve'}
+        {busy ? (request.kind === 'requestPayment' ? 'Payment in progress…' : 'Working…') : 'Approve'}
       </Button>
     </div>
   );

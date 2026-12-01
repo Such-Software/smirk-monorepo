@@ -192,7 +192,7 @@ test('one approval window at a time; unconnected origins are rejected, not queue
 });
 
 
-test('a closed payment reports denial before execution and uncertainty after the password boundary', async () => {
+test('a closed payment reports denial before execution and uncertainty after the broadcast boundary', async () => {
   const stub = installChrome();
   const handler = chromePopupApprovalHandler();
   const request = { kind: 'requestPayment', origin: { origin: 'https://checkout.example' },
@@ -207,6 +207,7 @@ test('a closed payment reports denial before execution and uncertainty after the
   await tick();
   const window = stub.windows.created[1]!;
   const id = window.url.split('/').at(-1)!;
+  await approvalPopupBridge.assertPaymentActive(id);
   await approvalPopupBridge.beginPayment(id);
   await assert.rejects(approvalPopupBridge.beginPayment(id), /no longer active/);
   stub.fireWindowClosed(window.id);
@@ -234,7 +235,7 @@ test('a submitted payment wins the close race even when its storage event is mis
 });
 
 
-test('a payment prompt expires before late password confirmation can start execution', async (t) => {
+test('a payment prompt expires before late fee confirmation can start execution', async (t) => {
   const stub = installChrome();
   const handler = chromePopupApprovalHandler();
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100_000 });

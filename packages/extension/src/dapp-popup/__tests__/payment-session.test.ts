@@ -6,6 +6,9 @@ import type { ApprovalRequest } from '@such-software/smirk-dapp-api';
 import { executeApproval, type ExecuteApprovalDeps } from '../execute-approval';
 import { readBootstrapCache } from '../../popup/bootstrap-cache';
 import { sessionStorage } from '../../popup/singletons';
+import { approveExactFee } from '../../popup/send-fee-consent';
+import { actionDialogFixture } from '../../popup/__tests__/action-dialog-fixture';
+import { buttonsByText, click } from '../../../../ui/src/components/__tests__/mini-dom';
 
 type Asset = 'btc' | 'ltc' | 'xmr' | 'wow';
 const wallet = { fingerprint: 'fixture-wallet' } as UnlockedWallet;
@@ -221,9 +224,55 @@ test('a submitted payment still returns its txid if caching Activity fails', asy
 
 test('an unexpected send interruption tells the site to check Activity', async () => {
   const { deps } = setup();
-  deps.send = async () => { throw Error('Transport disconnected'); };
+  deps.send = async (_wallet, params) => {
+    await params.beforeBroadcast?.();
+    throw Error('Transport disconnected');
+  };
   const result = await payment('wow', deps);
   assert.ok(result.approved && result.kind === 'requestPayment' && !result.result.success);
   assert.equal(result.result.outcomeUnknown, true);
   assert.match(result.result.error ?? '', /check wallet Activity before trying again/i);
+});
+
+test('website payment awaits separate exact fee consent after the password step', async () => {
+  const { deps } = setup();
+  const fixture = actionDialogFixture();
+  const signal = new AbortController().signal;
+  let passwordConfirmed = false;
+  let broadcasts = 0;
+  deps.effectSignal = signal;
+  deps.commitEffect = async () => { assert.equal(passwordConfirmed, true); };
+  deps.beforePaymentBroadcast = async () => { broadcasts++; };
+  deps.send = async (_wallet, params, _excluded, _control, effect) => {
+    // No wallet credentials or network: model only the send handler's
+    // authorization boundary, then open the actual exact-fee consent UI.
+    passwordConfirmed = true;
+    await effect!.commit();
+    const plan = 'fixture exact plan';
+    const feeApproval = await approveExactFee({ signal, current() {} }, {
+      asset: 'wow', destination: params.toAddress, amountAtomic: params.amountAtomic.toString(),
+      maxFeeAtomic: '7',
+    }, plan);
+    feeApproval.consume(plan);
+    await params.beforeBroadcast?.();
+    return { ok: true, txid: 'fixture-tx' };
+  };
+  try {
+    const pending = payment('wow', deps);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(passwordConfirmed, true);
+    assert.equal(broadcasts, 0);
+    assert.match(fixture.body.textContent, /Review payment fee/);
+    assert.match(fixture.body.textContent, /Maximum network fee/);
+    const confirm = buttonsByText(fixture.body, /^Send payment$/)[0];
+    assert.ok(confirm);
+    assert.equal(confirm.getAttribute('data-testid'), 'action-dialog-continue');
+    click(confirm);
+    assert.deepEqual(await pending, {
+      kind: 'requestPayment', approved: true, result: { success: true, txid: 'fixture-tx' },
+    });
+    assert.equal(broadcasts, 1);
+  } finally {
+    fixture.close();
+  }
 });

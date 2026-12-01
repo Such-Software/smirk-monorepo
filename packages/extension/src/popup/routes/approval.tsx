@@ -51,6 +51,8 @@ export function ApprovalApp({ approvalId }: ApprovalAppProps) {
     const controller = new AbortController();
     paymentLifetime.current = controller;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
+    const abort = () => controller.abort();
+    window.addEventListener('pagehide', abort, { once: true });
     void approvalPopupBridge.readPending(approvalId).then((record) => {
       if (record?.request.kind !== 'requestPayment' || controller.signal.aborted) return;
       const stopAt = (record.paymentDeadline ?? record.createdAt) + 30_000;
@@ -64,7 +66,8 @@ export function ApprovalApp({ approvalId }: ApprovalAppProps) {
       ping();
     }).catch(() => {});
     return () => {
-      controller.abort();
+      abort();
+      window.removeEventListener('pagehide', abort);
       clearInterval(heartbeat);
     };
   }, [approvalId]);
@@ -253,7 +256,8 @@ export function ApprovalApp({ approvalId }: ApprovalAppProps) {
       loadState: () => store.load(),
       updateState: (m) => store.update(m),
       ...(approval.kind === 'requestPayment' && lifetime ? {
-        commitEffect: () => approvalPopupBridge.beginPayment(approvalId),
+        commitEffect: async () => { await approvalPopupBridge.assertPaymentActive(approvalId); },
+        beforePaymentBroadcast: () => approvalPopupBridge.beginPayment(approvalId),
         effectSignal: lifetime.signal,
       } : {}),
     });

@@ -272,7 +272,7 @@ export const approvalPopupBridge = {
     const res = await chrome.storage.session.get(pendingKey(id));
     return (res[pendingKey(id)] as PendingApproval | undefined) ?? null;
   },
-  async beginPayment(id: string): Promise<void> {
+  async assertPaymentActive(id: string): Promise<number> {
     const [pending, started] = await Promise.all([
       this.readPending(id),
       chrome.storage.session.get(paymentStartedKey(id)),
@@ -281,8 +281,12 @@ export const approvalPopupBridge = {
         Date.now() >= pending.paymentDeadline || started[paymentStartedKey(id)]) {
       throw Error('The payment approval is no longer active.');
     }
+    return pending.paymentDeadline;
+  },
+  async beginPayment(id: string): Promise<void> {
+    const deadline = await this.assertPaymentActive(id);
     await chrome.storage.session.set({ [paymentStartedKey(id)]: true });
-    if (Date.now() >= pending.paymentDeadline) throw Error('The payment approval expired.');
+    if (Date.now() >= deadline) throw Error('The payment approval expired.');
   },
   async writeResult(id: string, result: ApprovalResult): Promise<void> {
     await chrome.storage.session.set({ [resultKey(id)]: result });

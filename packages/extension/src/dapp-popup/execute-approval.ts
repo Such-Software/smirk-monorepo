@@ -56,6 +56,7 @@ export interface ExecuteApprovalDeps {
   wallet: UnlockedWallet;
   commitEffect?: () => Promise<void>;
   effectSignal?: AbortSignal;
+  beforePaymentBroadcast?: () => Promise<void>;
   authorizeOperation(kind: 'send' | 'sign', wallet: UnlockedWallet, description: string): Promise<void>;
   assertOperationSession(wallet: UnlockedWallet): void;
   /** Idempotent WASM init. The approval window doesn't always go
@@ -76,6 +77,7 @@ export interface ExecuteApprovalDeps {
       toAddress: string;
       feeRateSatPerVb: number;
       sweep: boolean;
+      beforeBroadcast?: () => Promise<void>;
     },
     excludeInputs?: Set<string>,
     control?: undefined,
@@ -89,7 +91,7 @@ export interface ExecuteApprovalDeps {
         inputs?: string[];
         inputsTotalAtomic?: bigint;
       }
-    | { ok: false; error: string }
+    | { ok: false; error: string; submissionUnknown?: true }
   >;
   claimPublicTip: (
     wallet: UnlockedWallet,
@@ -319,7 +321,14 @@ export async function executeApproval(
         }
       }
 
-      const result = await deps.send(
+      let broadcastStarted = false;
+      const beforeBroadcast = async () => {
+        assertPaymentScope();
+        await deps.beforePaymentBroadcast?.();
+        assertPaymentScope();
+        broadcastStarted = true;
+      };
+      const result: Awaited<ReturnType<ExecuteApprovalDeps['send']>> = await deps.send(
         deps.wallet,
         {
           fromAssetId: req.asset,
@@ -327,11 +336,12 @@ export async function executeApproval(
           toAddress: req.address,
           feeRateSatPerVb,
           sweep: false,
+          beforeBroadcast,
         },
         excludeInputs,
         undefined,
         sendEffect,
-      ).catch(() => ({ ok: false as const, error: PAYMENT_STATUS_UNKNOWN, outcomeUnknown: true as const }));
+      ).catch(() => ({ ok: false as const, error: 'Payment could not be completed.' }));
 
       if (
         result.ok &&
@@ -369,8 +379,8 @@ export async function executeApproval(
           ? { success: true, txid: result.txid }
           : {
               success: false,
-              error: signInExpired ? signInRequired : result.error ?? 'send failed',
-              ...('outcomeUnknown' in result ? { outcomeUnknown: result.outcomeUnknown } : {}),
+              error: broadcastStarted || result.submissionUnknown ? PAYMENT_STATUS_UNKNOWN : signInExpired ? signInRequired : result.error,
+              ...(broadcastStarted || result.submissionUnknown ? { outcomeUnknown: true as const } : {}),
             },
       };
     }

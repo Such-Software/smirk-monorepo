@@ -5,7 +5,12 @@ let requestOpen = false;
 
 /** A hidden document no longer cancels the dialog (tab switch, screenshot tools, popup blur); pagehide and abort still do.
  * Explicit in-app consent works in native WebViews without a browser dialog delegate. */
-function requestAction(message: string, confirmation: boolean, signal?: AbortSignal): Promise<boolean> {
+function requestAction(
+  message: string,
+  confirmation: boolean,
+  signal?: AbortSignal,
+  labels = { title: confirmation ? 'Confirm action' : 'Message', proceed: confirmation ? 'Continue' : 'Close' },
+): Promise<boolean> {
   if (requestOpen || typeof document === 'undefined' || typeof window === 'undefined'
     || !document.body || signal?.aborted) return Promise.resolve(false);
   requestOpen = true;
@@ -54,11 +59,11 @@ function requestAction(message: string, confirmation: boolean, signal?: AbortSig
         <div ref={element => { panel = element; }} role="dialog" aria-modal="true" aria-labelledby="action-dialog-title" aria-describedby="action-dialog-message"
           data-testid="action-dialog" onKeyDown={event => event.stopPropagation()}
           style={{ maxWidth: 400, width: '100%', padding: 20, borderRadius: 10, background: 'var(--smirk-bg, #18181b)', color: 'var(--smirk-fg, #fff)', border: '1px solid var(--smirk-border, #444)' }}>
-          <h2 id="action-dialog-title" style={{ marginTop: 0, fontSize: 17 }}>{confirmation ? 'Confirm action' : 'Message'}</h2>
+          <h2 id="action-dialog-title" style={{ marginTop: 0, fontSize: 17 }}>{labels.title}</h2>
           <p id="action-dialog-message" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 13 }}>{message}</p>
           <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
             {confirmation && <button ref={element => { cancel = element; }} type="button" data-testid="action-dialog-cancel" onClick={() => finish(false)}>Cancel</button>}
-            <button ref={element => { proceed = element; }} type="button" data-testid="action-dialog-continue" onClick={() => finish(confirmation)}>{confirmation ? 'Continue' : 'Close'}</button>
+            <button ref={element => { proceed = element; }} type="button" data-testid="action-dialog-continue" onClick={() => finish(confirmation)}>{labels.proceed}</button>
           </div>
         </div>
       </div>, host);
@@ -69,6 +74,10 @@ function requestAction(message: string, confirmation: boolean, signal?: AbortSig
 
 export function confirmAction(message: string, signal?: AbortSignal): Promise<boolean> {
   return requestAction(message, true, signal);
+}
+
+export function confirmPaymentFee(message: string, signal?: AbortSignal): Promise<boolean> {
+  return requestAction(message, true, signal, { title: 'Review payment fee', proceed: 'Send payment' });
 }
 
 export async function showMessage(message: string, signal?: AbortSignal): Promise<void> {
