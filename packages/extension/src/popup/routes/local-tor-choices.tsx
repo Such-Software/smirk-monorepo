@@ -64,7 +64,7 @@ export function LocalTorChoices({ detection, disabled, testId, restart, onAdopt 
 }) {
   return <div style={{ display: 'grid', gap: 6 }}>
     <p style={{ margin: 0, fontSize: 12, color: 'var(--smirk-fg-muted)' }}>
-      Use a local SOCKS listener you know belongs to Tor. Detection checks the listener only.
+      Choose a port you know belongs to Tor. Detection only checks for a SOCKS listener.
     </p>
     {LOCAL_SOCKS_PORTS.map(port => {
       const available = detection.state === 'sample' && detection.ports.includes(port);
@@ -74,9 +74,9 @@ export function LocalTorChoices({ detection, disabled, testId, restart, onAdopt 
       return onAdopt
         ? <Button key={port} variant="secondary" testid={`${testId}-${port}`}
             disabled={disabled || !available} onClick={() => onAdopt(port)}>
-            {restart ? 'Restart with' : 'Use'} local SOCKS ({port}) · {state}
+            {restart ? 'Restart with my Tor' : 'Use my Tor'} ({port}) · {state}
           </Button>
-        : <p key={port} style={{ margin: 0, fontSize: 12 }}>Local SOCKS ({port}) · {state}</p>;
+        : <p key={port} style={{ margin: 0, fontSize: 12 }}>Local port {port} · {state}</p>;
     })}
   </div>;
 }

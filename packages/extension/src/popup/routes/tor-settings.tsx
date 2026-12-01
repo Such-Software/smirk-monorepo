@@ -17,9 +17,10 @@ function describe(status: TorStatusView, choice: TorChoice | null): string {
     case 'starting':
       return `Starting Tor… ${Math.round(status.fraction * 100)}%${status.blocked ? ` (${status.blocked})` : ''}`;
     case 'ready':
-      return status.adopted && choice?.mode === 'adopt'
+      if (!status.adopted) return 'On, through Smirk’s built-in Tor.';
+      return choice?.mode === 'adopt'
         ? `Using local SOCKS on port ${choice.port}.`
-        : 'On, through Smirk’s built-in Tor.';
+        : 'Using a local SOCKS listener.';
     case 'failed':
       if (choice?.mode === 'adopt') return `Local SOCKS on port ${choice.port} is unavailable. Requests stay on that route.`;
       return `Tor could not start: ${status.reason}. Requests to the backend are not sent until Tor works or you turn it off.`;
@@ -58,19 +59,17 @@ export function TorSettings({
     const current = () => !stale && generation === action.current;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
-      let delay = 5000;
-      try {
-        const [next, remembered] = await Promise.all([controller.status(), controller.choice()]);
-        if (!current()) return;
-        setStatus(next);
-        setChoice(remembered);
-        setUnavailable(false);
-        delay = next.state === 'starting' ? 1500 : remembered?.mode === 'adopt' ? 3000 : 15000;
-      } catch {
-        if (!current()) return;
-        setStatus(null);
-        setUnavailable(true);
-      }
+      const [next, remembered] = await Promise.allSettled([controller.status(), controller.choice()]);
+      if (!current()) return;
+      if (remembered.status === 'fulfilled') setChoice(remembered.value);
+      const known = next.status === 'fulfilled'
+        && (next.value.state !== 'off' || remembered.status === 'fulfilled');
+      const value = known ? next.value : null;
+      setStatus(value);
+      setUnavailable(!known);
+      const delay = !value ? 5000 : value.state === 'starting' ? 1500
+        : (value.state === 'ready' && value.adopted) || (remembered.status === 'fulfilled' && remembered.value?.mode === 'adopt')
+          ? 3000 : 15000;
       timer = setTimeout(() => void refresh(), delay);
     };
     void refresh();

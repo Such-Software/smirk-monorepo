@@ -160,11 +160,11 @@ test('first use adopts only the explicitly selected and freshly detected port', 
     assert.match(f.host.textContent, /9150\) · Detected/);
     assert.doesNotMatch(f.host.textContent, /Tor Browser/);
     available = false;
-    await f.press('Use local SOCKS \\(9150\\) · Detected');
+    await f.press('Use my Tor \\(9150\\) · Detected');
     assert.deepEqual(enabled, []);
     assert.match(f.host.textContent, /stopped answering/);
     available = true;
-    await f.press('Use local SOCKS \\(9150\\) · Detected');
+    await f.press('Use my Tor \\(9150\\) · Detected');
     assert.deepEqual(enabled, [{ mode: 'adopt', port: 9150 }]);
     assert.deepEqual(f.events, ['setup admitted']);
   } finally {

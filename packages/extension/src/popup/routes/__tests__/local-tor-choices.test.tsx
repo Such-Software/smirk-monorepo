@@ -28,9 +28,9 @@ test('the visible detector refreshes, drops retired replies on hide, and resumes
   }
   try {
     await act(async () => render(h(Page, {}), host));
-    assert.match(f.body.textContent, /9050\) · Checking/);
+    assert.match(f.body.textContent, /9050 · Checking/);
     await act(async () => waiting[0]!([9050]));
-    assert.match(f.body.textContent, /9050\) · Detected/);
+    assert.match(f.body.textContent, /9050 · Detected/);
     await act(async () => t.mock.timers.tick(3_000));
     assert.equal(waiting.length, 2);
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
@@ -38,12 +38,12 @@ test('the visible detector refreshes, drops retired replies on hide, and resumes
     await act(async () => waiting[1]!([9150]));
     await act(async () => t.mock.timers.tick(6_000));
     assert.equal(waiting.length, 2);
-    assert.doesNotMatch(f.body.textContent, /9150\) · Detected/);
+    assert.doesNotMatch(f.body.textContent, /9150 · Detected/);
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
     await act(async () => f.emit('visibilitychange'));
     await act(async () => waiting[2]!([9150]));
-    assert.match(f.body.textContent, /9050\) · Not detected/);
-    assert.match(f.body.textContent, /9150\) · Detected/);
+    assert.match(f.body.textContent, /9050 · Not detected/);
+    assert.match(f.body.textContent, /9150 · Detected/);
   } finally {
     render(null, host);
     f.close();
@@ -70,7 +70,7 @@ test('Connections shows an adopted listener going offline and recovering without
     await act(async () => render(h(TorSettings, { controller }), host));
     await act(async () => {});
     assert.match(f.body.textContent, /Using local SOCKS on port 9050/);
-    assert.match(f.body.textContent, /9050\) · Detected/);
+    assert.match(f.body.textContent, /9050 · Detected/);
     available = false;
     await act(async () => t.mock.timers.tick(3_000));
     await act(async () => {});
@@ -82,7 +82,7 @@ test('Connections shows an adopted listener going offline and recovering without
     await act(async () => t.mock.timers.tick(3_000));
     await act(async () => {});
     assert.match(f.body.textContent, /Using local SOCKS on port 9050/);
-    assert.match(f.body.textContent, /9050\) · Detected/);
+    assert.match(f.body.textContent, /9050 · Detected/);
     assert.deepEqual(changed, []);
   } finally {
     render(null, host);
@@ -106,8 +106,8 @@ test('Connections uses the fenced restart flow only after the selected listener 
   try {
     await act(async () => render(h(TorSettings, { controller }), host));
     await act(async () => {});
-    assert.match(f.body.textContent, /Restart with local SOCKS \(9150\) · Detected/);
-    const button = buttonsByText(f.body, /Restart with local SOCKS \(9150\)/)[0]!;
+    assert.match(f.body.textContent, /Restart with my Tor \(9150\) · Detected/);
+    const button = buttonsByText(f.body, /Restart with my Tor \(9150\)/)[0]!;
     available = false;
     await act(async () => { assert.equal(click(button), true); });
     await act(async () => {});
@@ -117,6 +117,25 @@ test('Connections uses the fenced restart flow only after the selected listener 
     await act(async () => { assert.equal(click(button), true); });
     await act(async () => {});
     assert.deepEqual(restarted, [{ mode: 'adopt', port: 9150 }]);
+  } finally {
+    render(null, host);
+    f.close();
+  }
+});
+
+test('an unreadable preference leaves the native refusal visible and allows explicit recovery', async () => {
+  const f = actionDialogFixture();
+  const host = f.body as unknown as Element;
+  const controller: PrivateTransportController = {
+    ...base,
+    async status() { return { state: 'failed', reason: 'The saved Tor choice could not be read' }; },
+    async choice() { throw Error('unreadable'); },
+  };
+  try {
+    await act(async () => render(h(TorSettings, { controller }), host));
+    await act(async () => {});
+    assert.match(f.body.textContent, /Requests to the backend are not sent/);
+    assert.equal(buttonsByText(f.body, /Turn off Tor/).length, 1);
   } finally {
     render(null, host);
     f.close();
