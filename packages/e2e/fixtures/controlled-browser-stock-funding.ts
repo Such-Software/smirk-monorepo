@@ -5,12 +5,12 @@ import { walletWasmArtifactDigest } from '@smirk/wasm';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 import { storage, walletKeystore } from '../../extension/src/popup/singletons';
-import { readOperationPolicy } from '../../extension/src/popup/operation-auth';
+import { authorizeSwapSettlement, readOperationPolicy } from '../../extension/src/popup/operation-auth';
 import { initializeControlledFundingWallet } from './controlled-browser-funding-wallet';
 import { readControlledFundingLedgers, controlledFundingLedgerFailure } from './controlled-browser-funding-ledgers';
 import { send } from '../../extension/src/popup/send-handler';
 import { currentControlledBrowserFundingSelection, controlledBrowserFundingWowLedgerSelected } from '../../../scripts/lib/controlled-browser-funding-selection';
-import { enterOrdinaryWowSpend } from '../../extension/src/popup/ordinary-wow-enrollment';
+import { enterOrdinaryPrivacySpend } from '../../extension/src/popup/ordinary-wow-enrollment';
 import { createInputAssessmentGuard, fundingTransport, FundingRefusal } from '../../../scripts/lib/controlled-funding-network';
 import { browserFundingSink, FUNDING_BRIDGE_NAME, fundingBridgeCanonical } from '../../../scripts/lib/controlled-browser-funding-wire';
 import { existingWalletSession } from '../../../scripts/lib/existing-wallet-auth';
@@ -188,7 +188,12 @@ async function prepare(admission: ReturnType<typeof currentControlledBrowserFund
             if (controlledBrowserFundingWowLedgerSelected(admission.policySha256)) {
                 const installationAttempted=ledgerReadback.wow.mode==='missing';
                 enrollmentReadback=Object.freeze({schema:1,kind:'controlled-wow-enrollment',attempted:installationAttempted,state:'unknown',financialAuthority:false});
-                const wow = await enterOrdinaryWowSpend(owned, controller!.signal);
+                // This separately selected qualification lane still records explicit enrollment consent.
+                if (installationAttempted) {
+                    await authorizeSwapSettlement(owned, 'Confirm your password to send WOW and save payment recovery details on this device.', controller!.signal);
+                    current();
+                }
+                const wow = await enterOrdinaryPrivacySpend(owned, 'wow', controller!.signal);
                 try { current(); wow.assertCurrent(); need(wow.mode === 'ledger', 'browser_funding_wow_ledger_required'); }
                 finally { await wow.close(); }
                 current(); ledgerReadback=await readControlledFundingLedgers(walletKeystore,owned,current);current();

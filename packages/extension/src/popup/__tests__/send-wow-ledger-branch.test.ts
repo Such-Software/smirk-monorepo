@@ -152,6 +152,12 @@ test('privacy spend errors describe the selected coin and how to check its payme
     assert.match(failed.error,/Check Activity/);
     assert.doesNotMatch(failed.error,/operation_lifetime_or_module_changed/);
   }
+  refusal = 'enrollment_password_unlock_required';
+  for (const asset of ['xmr', 'wow']) {
+    const failed = await send({}, {fromAssetId:asset,amountAtomic:1n,toAddress:'recipient',feeRateSatPerVb:1,sweep:false});
+    assert.equal(failed.ok, false);
+    assert.match(failed.error, new RegExp('Lock Smirk, then unlock it with your password and try the ' + asset.toUpperCase() + ' payment again'));
+  }
   refusal = 'backend_selection_required';
   const missing = await send({}, {fromAssetId:'xmr',amountAtomic:1n,toAddress:'recipient',feeRateSatPerVb:1,sweep:false});
   assert.equal(missing.refusalCode, refusal);

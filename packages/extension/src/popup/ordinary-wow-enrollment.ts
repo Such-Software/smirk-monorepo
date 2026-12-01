@@ -1,18 +1,11 @@
-/** Open the current wallet's WOW admission, with explicit first-use enrollment. */
+/** Open protected XMR or WOW payment records for an authorized ordinary payment. */
 import { api, BACKEND_CONFIG_KEY, chainProviders, smirkBackendBinding, WalletKeystore, type UnlockedWallet,type NativePrivacyAsset } from '@smirk/core';
 import { assertPrivacySpendAdmission, WowLedgerRefusal, type WowSpendAdmission } from '@smirk/core/internal/wallet-authority';
 import { lwsProviderGeneration } from '@smirk/core/internal/wallet-authority';
-import { authorizePrivacyLedgerEnrollment, assertOperationSession } from './operation-auth';
+import { assertOperationSession } from './operation-auth';
 import { storage, walletKeystore } from './singletons';
 
-export class WowEnrollmentConfirmationRefusal extends Error {
-  constructor(cause: unknown,asset:NativePrivacyAsset='wow') { super(`${asset.toUpperCase()} payment setup was not confirmed. No payment was sent.`, { cause }); }
-}
-
-/** Missing state is installed only after a fresh password confirmation. Existing or uncertain state is never replaced. */
-export function enterOrdinaryWowSpend(wallet:UnlockedWallet,cancelSignal?:AbortSignal):Promise<WowSpendAdmission> {
- return enterOrdinaryPrivacySpend(wallet,'wow',cancelSignal);
-}
+/** Install missing records in a full session. Existing or uncertain state is never replaced. */
 export async function enterOrdinaryPrivacySpend(wallet: UnlockedWallet, asset:NativePrivacyAsset, cancelSignal?: AbortSignal): Promise<WowSpendAdmission> {
   if(asset!=='wow'&&asset!=='xmr')throw new Error('Unsupported payment asset.');
   assertOperationSession(wallet);
@@ -41,9 +34,6 @@ export async function enterOrdinaryPrivacySpend(wallet: UnlockedWallet, asset:Na
     catch (error) {
       current();
       if (!(error instanceof WowLedgerRefusal) || error.cause !== 'ledger_enrollment_required') throw error;
-      try { await authorizePrivacyLedgerEnrollment(wallet,asset,signal); }
-      catch (error) { current(); throw new WowEnrollmentConfirmationRefusal(error,asset); }
-      current();
       await walletKeystore.installPrivacySpendLedger(wallet,asset,signal); current();
       admission = await gate.enter(wallet, signal);
       current();

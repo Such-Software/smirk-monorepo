@@ -52,6 +52,10 @@ that initialization. Metadata-only and earlier financial wallet-equality checks 
 their own scope. Authenticated ledger mode observation closes both readonly leases
 before any send. Only the branded WOW enrollment-required refusal reports a missing
 ledger; other errors refuse. It never installs a ledger or enables an ordinary producer.
+The separately selected WOW installation proof records explicit consent in its own
+qualification prompt. Ordinary WOW and XMR sends use the wallet's send confirmation
+policy once. Their first protected payment requires a full unlock and still presents
+the exact fee for review.
 
 `controlled-funding-inline-proof.mjs --wallet-pkg ABS --out ABS` exercises public native
 initialization in Chromium and verifies that later popup initialization fetches no old

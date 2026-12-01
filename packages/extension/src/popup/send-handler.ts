@@ -27,7 +27,7 @@ import { admitControlledSend, CheckpointRefusal, controlledFailure, sanitizeCont
 import { readUtxoScan } from './receive-utxo';
 import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
-import { enterOrdinaryPrivacySpend, WowEnrollmentConfirmationRefusal } from './ordinary-wow-enrollment';
+import { enterOrdinaryPrivacySpend } from './ordinary-wow-enrollment';
 import {
   WalletKeystore,
   createUtxoSpendPlan,
@@ -1175,7 +1175,9 @@ export async function send(
       ? 'Could not read your saved server selection. Check Settings > Backend and try again.'
       : error instanceof WowLedgerRefusal && error.cause === 'operation_capacity'
       ? `Saved ${symbol} payment history has reached its limit. New payments are unavailable; unfinished saved payments can still be reviewed.`
-      : error instanceof WowLedgerRefusal || error instanceof WowEnrollmentConfirmationRefusal ? error.message : `${symbol} payment unavailable: unlock the wallet and check its saved payment records.` };}
+      : error instanceof WowLedgerRefusal && error.cause === 'enrollment_password_unlock_required'
+      ? `Lock Smirk, then unlock it with your password and try the ${symbol} payment again.`
+      : error instanceof WowLedgerRefusal ? error.message : `${symbol} payment unavailable: unlock the wallet and check its saved payment records.` };}
     if (fields.fromAssetId !== 'ltc'&&fields.fromAssetId!=='btc') throw error;
     if (error instanceof LtcLedgerRefusal && error.cause === 'enrollment_password_unlock_required')
       return { ok: false, error: 'Unlock the wallet with its password to set up payment protection for this asset.' };
