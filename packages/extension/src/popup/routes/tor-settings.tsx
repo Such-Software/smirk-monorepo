@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button } from '@smirk/ui';
+import { LocalTorChoices, requireLocalSocks, useLocalSocks, type LocalSocksPort } from './local-tor-choices';
 import {
   getPrivateTransportController,
   type PrivateTransportController,
@@ -17,9 +18,10 @@ function describe(status: TorStatusView, choice: TorChoice | null): string {
       return `Starting Tor… ${Math.round(status.fraction * 100)}%${status.blocked ? ` (${status.blocked})` : ''}`;
     case 'ready':
       return status.adopted && choice?.mode === 'adopt'
-        ? `On, through your Tor on port ${choice.port}.`
+        ? `Using local SOCKS on port ${choice.port}.`
         : 'On, through Smirk’s built-in Tor.';
     case 'failed':
+      if (choice?.mode === 'adopt') return `Local SOCKS on port ${choice.port} is unavailable. Requests stay on that route.`;
       return `Tor could not start: ${status.reason}. Requests to the backend are not sent until Tor works or you turn it off.`;
   }
 }
@@ -34,37 +36,49 @@ export function TorSettings({
   const [status, setStatus] = useState<TorStatusView | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [choice, setChoice] = useState<TorChoice | null>(null);
-  const [local, setLocal] = useState<number[]>([]);
+  const local = useLocalSocks(controller);
+  const action = useRef(0);
+  const acting = useRef(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!controller) return;
+    setStatus(null);
+    setChoice(null);
+    setBusy(false);
+    setError(null);
+    setUnavailable(false);
+    return () => { action.current++; acting.current = false; };
+  }, [controller]);
+
+  useEffect(() => {
+    if (!controller || busy) return;
     let stale = false;
+    const generation = action.current;
+    const current = () => !stale && generation === action.current;
     let timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
       let delay = 5000;
       try {
         const [next, remembered] = await Promise.all([controller.status(), controller.choice()]);
-        if (stale) return;
+        if (!current()) return;
         setStatus(next);
         setChoice(remembered);
         setUnavailable(false);
-        delay = next.state === 'starting' ? 1500 : 15000;
+        delay = next.state === 'starting' ? 1500 : remembered?.mode === 'adopt' ? 3000 : 15000;
       } catch {
-        if (stale) return;
+        if (!current()) return;
         setStatus(null);
         setUnavailable(true);
       }
       timer = setTimeout(() => void refresh(), delay);
     };
     void refresh();
-    void controller.probeLocal().then((ports) => !stale && setLocal(ports), () => {});
     return () => {
       stale = true;
       clearTimeout(timer);
     };
-  }, [controller]);
+  }, [controller, busy]);
 
   if (!controller) {
     return showUnavailable ? (
@@ -75,18 +89,31 @@ export function TorSettings({
     ) : null;
   }
 
-  const run = async (action: () => Promise<TorStatusView>) => {
+  const run = async (change: (current: () => boolean) => Promise<TorStatusView | void>) => {
+    if (acting.current) return;
+    acting.current = true;
+    const generation = ++action.current;
     setBusy(true);
     setError(null);
     try {
-      setStatus(await action());
-      setUnavailable(false);
-      setChoice(await controller.choice());
+      const next = await change(() => generation === action.current);
+      if (generation !== action.current) return;
+      if (next) {
+        const remembered = await controller.choice();
+        if (generation !== action.current) return;
+        setStatus(next);
+        setChoice(remembered);
+        setUnavailable(false);
+      }
     } catch (cause) {
-      setChoice(await controller.choice().catch(() => null));
-      setError(cause instanceof Error ? cause.message : String(cause));
+      if (generation === action.current) {
+        setError(cause instanceof Error ? cause.message : 'The Tor setting could not be applied.');
+      }
     } finally {
-      setBusy(false);
+      if (generation === action.current) {
+        acting.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -95,6 +122,12 @@ export function TorSettings({
     : controller.enable(next);
   const on = choice !== null || (status !== null && status.state !== 'off');
   const restartRequired = !on && controller.restartRequired?.();
+  const canChangeTor = !on || status?.state === 'failed' || status?.state === 'off';
+  const adopt = (port: LocalSocksPort) => void run(async current => {
+    await requireLocalSocks(controller, port);
+    if (!current()) return;
+    return enable({ mode: 'adopt', port });
+  });
   return (
     <section aria-label="Tor" data-testid="settings-tor" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 16 }}>
       <h2 style={{ fontSize: 14, fontWeight: 600, margin: 0 }}>Tor</h2>
@@ -108,37 +141,24 @@ export function TorSettings({
         <p role="alert" style={{ fontSize: 12, lineHeight: 1.45, color: 'var(--smirk-warning)', margin: 0 }}>{error}</p>
       )}
       {restartRequired && (
-        <Button variant="primary" disabled={busy} onClick={() => {
-          setBusy(true);
-          void controller.restartDirect?.().catch((cause) => {
-            setError(cause instanceof Error ? cause.message : String(cause));
-            setBusy(false);
-          });
-        }}>Restart Smirk</Button>
+        <Button variant="primary" disabled={busy}
+          onClick={() => void run(() => controller.restartDirect?.() ?? Promise.resolve())}>
+          Restart Smirk
+        </Button>
       )}
-      {!on && !restartRequired && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <Button
-            variant="primary"
-            testid="settings-tor-managed"
-            disabled={busy}
-            onClick={() => void run(() => enable({ mode: 'managed' }))}
-          >
-            {busy ? 'Starting…' : controller.enableAfterRestart ? 'Restart with built-in Tor' : 'Use built-in Tor'}
-          </Button>
-          {local.map((port) => (
-            <Button
-              key={port}
-              variant="secondary"
-              testid={`settings-tor-adopt-${port}`}
-              disabled={busy}
-              onClick={() => void run(() => enable({ mode: 'adopt', port }))}
-            >
-              {port === 9150 ? 'Use my Tor Browser (port 9150)' : 'Use my Tor (port 9050)'}
-            </Button>
-          ))}
-        </div>
+      {canChangeTor && !restartRequired && (
+        <Button
+          variant="primary"
+          testid="settings-tor-managed"
+          disabled={busy || status === null}
+          onClick={() => void run(() => enable({ mode: 'managed' }))}
+        >
+          {controller.enableAfterRestart ? 'Restart with built-in Tor' : 'Use built-in Tor'}
+        </Button>
       )}
+      <LocalTorChoices detection={local} disabled={busy || status === null} testId="settings-tor-adopt"
+        restart={!!controller.enableAfterRestart}
+        {...(canChangeTor && !restartRequired ? { onAdopt: adopt } : {})} />
       {on && (
         <Button
           variant="secondary"

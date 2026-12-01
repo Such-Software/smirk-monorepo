@@ -39,8 +39,8 @@ use tokio::{
     sync::Mutex,
 };
 
-/// Where a Tor the user already runs listens: tor's default and Tor
-/// Browser's. Nothing else is adopted.
+/// Loopback ports reserved for detecting a user-selected SOCKS listener.
+/// A port number and handshake are not proof of the listener's identity.
 pub const LOCAL_TOR_PORTS: [u16; 2] = [9050, 9150];
 /// The largest response body handed back to the wallet.
 const MAX_BODY: usize = 16 * 1024 * 1024;
@@ -56,7 +56,7 @@ const SIDECAR_START_TIMEOUT: Duration = Duration::from_secs(30);
 const SIDECAR: &str = "smirk-connector";
 
 /// Whether a SOCKS5 server answers at `address`: a greeting offering no
-/// authentication must come back accepted. No answer is no Tor.
+/// authentication must come back accepted. This does not identify Tor.
 async fn probe(address: SocketAddr, within: Duration) -> bool {
     let attempt = async {
         let mut stream = TcpStream::connect(address).await?;
@@ -144,14 +144,14 @@ pub enum StatusView {
         /// Why it is stuck, when known.
         blocked: Option<String>,
     },
-    /// Requests can go out.
+    /// The selected route is ready to accept requests.
     Ready {
-        /// A Tor the user runs, not ours.
+        /// A user-selected local SOCKS listener.
         adopted: bool,
     },
-    /// The embedded client failed; requests fail until it is started again.
+    /// The selected route is unavailable. The choice stays selected.
     Failed {
-        /// arti's reason.
+        /// An availability reason.
         reason: String,
     },
 }
@@ -337,13 +337,36 @@ pub fn route_origin(text: &str) -> Result<String> {
     Ok(url.origin().ascii_serialization())
 }
 
+async fn owner_status(owner: &Owner) -> StatusView {
+    loop {
+        let address = {
+            let inner = owner.0.lock().await;
+            match &inner.mode {
+                Mode::Adopted(address) => *address,
+                mode => return view(mode),
+            }
+        };
+        let answering = probe(address, PROBE_TIMEOUT).await;
+        let inner = owner.0.lock().await;
+        match &inner.mode {
+            Mode::Adopted(current) if *current != address => continue,
+            Mode::Adopted(_) if !answering => {
+                return StatusView::Failed {
+                    reason: format!("Local SOCKS on port {} is unavailable.", address.port()),
+                };
+            }
+            mode => return view(mode),
+        }
+    }
+}
+
 #[tauri::command]
 async fn status(webview: tauri::Webview, state: tauri::State<'_, Owner>) -> Result<StatusView> {
     caller(&webview)?;
-    Ok(view(&state.0.lock().await.mode))
+    Ok(owner_status(&state).await)
 }
 
-/// Which of the known local Tor ports answer as SOCKS5 right now.
+/// Which of the supported loopback ports answer as SOCKS5 right now.
 #[tauri::command]
 async fn probe_local(webview: tauri::Webview) -> Result<Vec<u16>> {
     caller(&webview)?;
@@ -836,6 +859,34 @@ mod tests {
         ] {
             assert!(route_origin(refused).is_err(), "{refused}");
         }
+    }
+
+    #[tokio::test]
+    async fn adopted_listener_reports_outage_and_recovery_without_releasing_its_route() {
+        use tokio::net::TcpListener;
+
+        async fn respond(listener: TcpListener) {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut greeting = [0; 3];
+            socket.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting, [5, 1, 0]);
+            socket.write_all(&[5, 0]).await.unwrap();
+        }
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let owner = Owner::default();
+        owner.0.lock().await.mode = Mode::Adopted(address);
+        let (status, ()) = tokio::join!(owner_status(&owner), respond(listener));
+        assert_eq!(status, StatusView::Ready { adopted: true });
+
+        assert!(matches!(owner_status(&owner).await, StatusView::Failed { .. }));
+        assert_eq!(socks_address(&owner).await.unwrap(), address);
+
+        let listener = TcpListener::bind(address).await.unwrap();
+        let (status, ()) = tokio::join!(owner_status(&owner), respond(listener));
+        assert_eq!(status, StatusView::Ready { adopted: true });
+        assert_eq!(socks_address(&owner).await.unwrap(), address);
     }
 
     #[test]

@@ -215,7 +215,10 @@ export async function installPrivateTransport(
       ...restart,
       status: async () => status,
       choice: () => store.get(),
-      probeLocal: async () => [],
+      async probeLocal() {
+        if (!pluginAvailable) throw Error(startupError);
+        return commands.probeLocal();
+      },
       enable: async () => { throw new Error(startupError); },
       async disable() {
         if (pluginAvailable) await commands.disable();

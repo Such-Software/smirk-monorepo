@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import { h, render } from 'preact';
 import { useState } from 'preact/hooks';
 import { act } from 'preact/test-utils';
-import { installMiniDom, miniDocument, buttonsByText, click } from '../../../../../ui/src/components/__tests__/mini-dom';
+import { miniDocument, buttonsByText, click } from '../../../../../ui/src/components/__tests__/mini-dom';
 import { OnboardingConnection } from '../onboarding-connection';
+import { actionDialogFixture } from '../../__tests__/action-dialog-fixture';
 import type { DesktopTransportStartup, PrivateTransportController, TorStatusView } from '../../private-transport-controller';
 
 const off: TorStatusView = { state: 'off' };
@@ -14,7 +15,7 @@ const starting: TorStatusView = { state: 'starting', fraction: 0.1, blocked: nul
 const ready: TorStatusView = { state: 'ready', adopted: false };
 
 function fixture(startup: DesktopTransportStartup, overrides: Partial<PrivateTransportController> = {}, savedDirect = false) {
-  const restore = installMiniDom();
+  const dom = actionDialogFixture();
   const host = miniDocument.createElement('div');
   const element = host as unknown as Element;
   const events: string[] = [];
@@ -54,7 +55,7 @@ function fixture(startup: DesktopTransportStartup, overrides: Partial<PrivateTra
       assert.ok(!events.includes('setup admitted'));
     },
     host, events,
-    close() { render(null, element); restore(); },
+    close() { render(null, element); dom.close(); },
   };
 }
 
@@ -84,7 +85,7 @@ test('Tor startup holds Create, Import and server probing until the native circu
   });
   try {
     await f.mount();
-    await f.press('Use Tor');
+    await f.press('Use built-in Tor');
     assert.match(f.host.textContent, /Connecting to Tor/);
     f.assertBlocked();
     await act(async () => t.mock.timers.tick(1_000));
@@ -107,7 +108,7 @@ test('an unavailable remembered Tor stays paused on restart despite an old direc
     await f.mount();
     f.assertBlocked();
     assert.match(f.host.textContent, /Tor is unavailable/);
-    await f.press('Retry Tor');
+    await f.press('Use built-in Tor');
     f.assertBlocked();
     await f.press('Continue without Tor');
     assert.deepEqual(f.events, ['disable Tor', 'save direct', 'setup admitted']);
@@ -142,5 +143,31 @@ test('a previous direct choice or a ready remembered Tor resumes setup without a
     } finally {
       f.close();
     }
+  }
+});
+
+test('first use adopts only the explicitly selected and freshly detected port', async () => {
+  let available = true;
+  const enabled: unknown[] = [];
+  const f = fixture('off', {
+    async probeLocal() { return available ? [9150] : []; },
+    async enable(choice) { enabled.push(choice); return ready; },
+  });
+  try {
+    await f.mount();
+    f.assertBlocked();
+    assert.match(f.host.textContent, /9050\) · Not detected/);
+    assert.match(f.host.textContent, /9150\) · Detected/);
+    assert.doesNotMatch(f.host.textContent, /Tor Browser/);
+    available = false;
+    await f.press('Use local SOCKS \\(9150\\) · Detected');
+    assert.deepEqual(enabled, []);
+    assert.match(f.host.textContent, /stopped answering/);
+    available = true;
+    await f.press('Use local SOCKS \\(9150\\) · Detected');
+    assert.deepEqual(enabled, [{ mode: 'adopt', port: 9150 }]);
+    assert.deepEqual(f.events, ['setup admitted']);
+  } finally {
+    f.close();
   }
 });
