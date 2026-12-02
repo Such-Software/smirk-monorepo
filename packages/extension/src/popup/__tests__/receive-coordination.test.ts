@@ -1,8 +1,8 @@
 import './_chrome-stub';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { InMemoryStorage, type BackendCapabilities } from '@smirk/core';
-import { CoordinatedReceiveIndex, receiveAllocationPolicy } from '../receive-coordination';
+import { api, InMemoryStorage, type BackendCapabilities } from '@smirk/core';
+import { CoordinatedReceiveIndex, receiveAllocationPolicy, requestCoordinatedReceive } from '../receive-coordination';
 
 const assets = ['btc', 'ltc', 'xmr', 'wow'] as const;
 const backendUrl = 'https://receive-fixture.invalid/api/v1';
@@ -79,4 +79,18 @@ test('an allocator response cannot substitute a different scope', async () => {
   await assert.rejects(issuer.allocate(options), /invalid receive address reservation/);
   assert.equal(await issuer.current(options.readLegacy), 12);
   assert.equal(await issuer.allocate({ ...options, reserve: async () => ({ ...await options.reserve(), allocation_scope: scope }) }), 13);
+});
+
+test('a scanner catching up explains how to retry the same receive request', async t => {
+  t.mock.method(api, 'request', async () => ({
+    status: 503, code: 'SCAN_SYNCING', error: 'Scanner is catching up',
+  }));
+  const issuer = new CoordinatedReceiveIndex(new InMemoryStorage(), 'wallet', 'xmr');
+  const options = {
+    backendUrl, scope, max: 199, assertCurrent, readLegacy: async () => 0,
+    reserve: (pending: Parameters<typeof requestCoordinatedReceive>[1]) =>
+      requestCoordinatedReceive({ asset: 'xmr', address: 'fixture', view_key: 'fixture' }, pending),
+  };
+  await assert.rejects(issuer.allocate(options), /still scanning your wallet history/);
+  assert.equal(await issuer.current(options.readLegacy), 0);
 });

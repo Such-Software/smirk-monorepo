@@ -128,6 +128,8 @@ export async function requestCoordinatedReceive(identity: AllocationIdentity, pe
     body: JSON.stringify({ ...identity, local_floor: pending.localFloor, request_id: pending.requestId, allocation_scope: pending.scope }),
   });
   if (result.status === 409 && result.code === 'RECEIVE_RANGE_EXHAUSTED') throw new ReceiveRangeExhausted();
+  if (result.status === 503 && result.code === 'SCAN_SYNCING')
+    throw new Error('The server is still scanning your wallet history. Wait for the scan to catch up, then try again on this server.');
   if (result.error || !result.data)
     throw new Error('The receive request was not confirmed. Try again on this server to resume it.');
   return result.data;
