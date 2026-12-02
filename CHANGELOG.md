@@ -1,6 +1,6 @@
 # Changelog
 
-> Status: stable · Updated 2026-11-29 · Applies to: Smirk client source
+> Status: stable · Updated 2026-12-02 · Applies to: Smirk client source
 
 All notable user-facing changes to Smirk Wallet.
 
@@ -15,13 +15,14 @@ the public `smirk-backend-core` repo and aren't echoed here.
 
 ## [Unreleased]
 
-- Bitcoin and Litecoin can issue a new receive address when the selected backend advertises support for that coin. The wallet checks receive and change history so funds on discovered addresses remain available to spend.
+- Request a fresh Bitcoin or Litecoin address, or a Monero or Wownero subaddress, on a server that supports it. Wallets using the same server can request addresses from separate devices.
 - Import can check saved Monero and Wownero scan origins or use an explicit block height when the backend advertises restore planning and its policy permits the height.
 - BasicSwap discovery and relay selection support all five stock Nostr relays.
 - Feed shows available author names and groups replies into conversations. The relay picker lets you choose a listed relay or enter your own.
 - Desktop users can look up an EigenSwap maker’s BTC/XMR quote over Tor. EigenSwap trading is not available yet.
 - Wallet themes apply to the desktop shell.
-- Windows and Linux desktop builds add Chrome and Brave registration for the Chrome Web Store extension. Desktop status and backend chain checks through Tor require separate session grants.
+- Desktop setup offers built-in Tor, a local Tor proxy, or a direct connection. Connections shows when the selected local proxy goes offline.
+- On Windows and Linux, allow Chrome or Brave in Desktop Connections to check Desktop from the extension before creating or importing a wallet. The extension signs payments locally. A separate grant lets it check supported chains through Desktop Tor.
 
 ## [0.3.3]
 
