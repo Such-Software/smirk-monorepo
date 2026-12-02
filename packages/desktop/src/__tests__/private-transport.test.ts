@@ -174,9 +174,12 @@ test('a remembered choice with a missing plugin stays closed until the user disa
 test('a remembered choice is back on before the first request, which waits for Tor', async () => {
   const target = fakeTarget();
   const plugin = fakePlugin();
-  const installing = installPrivateTransport(target, fakeStore({ mode: 'managed' }), plugin.invoke);
+  const resumed: TorChoice[] = [];
+  const installing = installPrivateTransport(target, fakeStore({ mode: 'managed' }), plugin.invoke, {}, undefined,
+    choice => resumed.push(choice));
   // While Tor starts, a request is held, not sent directly.
   await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(resumed, [{ mode: 'managed' }]);
   assert.ok(target.transport, 'a transport is in place before Tor is up');
   const request = target.transport!('https://api.example.org/api/v1/prices', {});
   plugin.release();

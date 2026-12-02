@@ -6,3 +6,10 @@ html[data-surface="desktop"] body {
   width: 100%;
   height: 100%;
 }
+
+#desktop-startup {
+  margin: 0;
+  padding: 3rem 1rem;
+  text-align: center;
+  font: 500 1rem/1.5 system-ui, sans-serif;
+}

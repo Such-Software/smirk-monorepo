@@ -1,54 +1,26 @@
-/** Initial sign-in status. Pending authentication may continue in the worker;
- * retained restore choices are rechecked when the wallet reopens. */
-export function BootstrappingPlaceholder({
-  dogeImageUrl,
-}: {
+import { useEffect, useState } from 'preact/hooks';
+import type { PrivateTransportController } from '../private-transport-controller';
+
+/** Wallet-server sign-in after the local wallet has opened. */
+export function BootstrappingPlaceholder({ dogeImageUrl, transport }: {
   dogeImageUrl: string;
+  transport: PrivateTransportController | undefined;
 }) {
+  const [torSelected, setTorSelected] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void transport?.choice().then(choice => { if (active) setTorSelected(!!choice); }, () => {});
+    return () => { active = false; };
+  }, [transport]);
   return (
-    <div
-      data-testid="bootstrapping-placeholder"
-      style={{
-        padding: '48px 16px 16px',
-        textAlign: 'center',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        gap: 18,
-      }}
-    >
-      <div
-        aria-hidden="true"
-        style={{
-          animation: 'smirk-bootstrap-bounce 0.9s ease-in-out infinite',
-        }}
-      >
-        <img
-          src={dogeImageUrl}
-          alt=""
-          style={{ width: 140, height: 'auto', display: 'block' }}
-        />
+    <div data-testid="bootstrapping-placeholder"
+      style={{ padding: '48px 16px 16px', textAlign: 'center', display: 'grid', justifyItems: 'center', gap: 12 }}>
+      <img class="smirk-startup-doge" src={dogeImageUrl} alt="" width={140} style={{ height: 'auto' }} />
+      <div role="status" style={{ fontSize: 16, lineHeight: 1.5 }}>
+        Signing in to your wallet server…
+        {torSelected && <div style={{ fontSize: 14 }}>Sign-in can take longer over Tor.</div>}
       </div>
-      <div style={{ fontSize: 14, fontWeight: 600, opacity: 0.9 }}>
-        Setting up wallet…
-      </div>
-      <div
-        style={{
-          fontSize: 11,
-          opacity: 0.55,
-          maxWidth: 280,
-          lineHeight: 1.4,
-        }}
-      >
-        Signing in and verifying scan admission. You can close this window;
-        retained setup choices resume when you reopen it.
-      </div>
-      <style>{`
-        @keyframes smirk-bootstrap-bounce {
-          0%, 100% { transform: translateY(0) rotate(-3deg); }
-          50%      { transform: translateY(-12px) rotate(3deg); }
-        }
-      `}</style>
+      <style>{`@media (prefers-reduced-motion: reduce) { .smirk-startup-doge { display: none; } }`}</style>
     </div>
   );
 }

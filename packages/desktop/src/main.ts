@@ -103,6 +103,7 @@ async function installBrowserController(): Promise<void> {
 // `render(<App />, root)` at module evaluation. Catch any throw so
 // we can show a recovery hint instead of a blank window.
 async function boot(): Promise<void> {
+  const startupMessage = document.getElementById('desktop-startup');
   let stage: StartupStage = 'native HTTP';
   try {
     installDesktopHttp();
@@ -110,7 +111,11 @@ async function boot(): Promise<void> {
     // it back now, and nothing goes out directly meanwhile. A build without
     // the native plugin installs nothing.
     stage = 'private transport';
-    const transport = await installPrivateTransport(api, chromeChoiceStore(), undefined, undefined, createDesktopEgress(document));
+    const transport = await installPrivateTransport(api, chromeChoiceStore(), undefined, undefined, createDesktopEgress(document), choice => {
+      if (startupMessage) startupMessage.textContent = choice.mode === 'managed'
+        ? 'Connecting to Tor…' : 'Connecting to your local Tor proxy…';
+    });
+    if (startupMessage) startupMessage.textContent = 'Opening Smirk…';
     (globalThis as { __smirk_private_transport_startup__?: typeof transport }).__smirk_private_transport_startup__ = transport;
     (globalThis as { __smirk_browser_status__?: BrowserStatusController }).__smirk_browser_status__ = {
       enabled: () => invoke('plugin:browser-status|enabled'),
@@ -152,6 +157,8 @@ async function boot(): Promise<void> {
     console.error(`[smirk-desktop] Startup failed at ${stage}.`);
     const root = document.getElementById('root');
     if (root) showStartupError(root, stage);
+  } finally {
+    startupMessage?.remove();
   }
 }
 

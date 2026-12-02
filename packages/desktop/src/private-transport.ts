@@ -167,6 +167,7 @@ export async function installPrivateTransport(
   invoke: Invoke = tauriInvoke as Invoke,
   socketDeps: Pick<TorWebSocketDeps, 'channel'> = {},
   egress?: DesktopEgress,
+  onResumeTor?: (choice: TorChoice) => void,
 ): Promise<'absent' | 'off' | 'on' | 'failed'> {
   const commands = torCommands(invoke);
   const closeRoutes = () => {
@@ -360,6 +361,7 @@ export async function installPrivateTransport(
   // The user chose Tor before: if it does not start now, requests stay
   // refused (start leaves refuseAll in place) and the wallet shows why.
   try {
+    onResumeTor?.(remembered);
     await start(remembered);
     return 'on';
   } catch {

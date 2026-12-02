@@ -2962,6 +2962,7 @@ function App() {
     }
     return (
       <BootstrappingPlaceholder
+        transport={IS_DESKTOP ? getPrivateTransportController() : undefined}
         dogeImageUrl={chrome.runtime.getURL('doge-mining.webp')}
       />
     );
