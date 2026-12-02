@@ -1,4 +1,6 @@
 import './_chrome-stub';
+import { prepareSyntheticPrivacySpendFixture } from './_wow-spend-fixture';
+import { installUtxoIndexedDbFixture } from './utxo-indexeddb-fixture';
 import {installFeeConsentDom} from './fee-consent-dom';
 import { generateMnemonicPhrase } from '@smirk/core';
 import { before, test } from 'node:test';
@@ -106,9 +108,12 @@ test('session subtrees exclude the BIP32 master root and BIP39 seed', async () =
 test('the actual Litecoin send dispatcher succeeds after popup restore without a mnemonic', async (t) => {
   const feeUi = installFeeConsentDom(); t.after(() => feeUi.close());
   let approvals = 0;
+  await prepareSyntheticPrivacySpendFixture(t, []);
+  t.after(installUtxoIndexedDbFixture());
   await walletKeystore.destroy();
   await clearSessionCache();
   const fresh = await walletKeystore.createWallet({ mnemonic: MNEMONIC, password: 'test-only', iterations: 1_000 });
+  await walletKeystore.installUtxoSpendLedger(fresh, 'ltc');
   const expiry = await writeSessionCache(fresh, 240);
   await walletKeystore.lock();
   const wallet = (await tryRestoreSessionCache())!;
@@ -138,10 +143,33 @@ test('the actual Litecoin send dispatcher succeeds after popup restore without a
   await clearSessionCache();
 });
 
-test('a lock during Litecoin input lookup prevents signing and broadcast', async (t) => {
+test('an unenrolled restored session requests a password unlock before looking up inputs', async t => {
+  await prepareSyntheticPrivacySpendFixture(t, []);
+  t.after(installUtxoIndexedDbFixture());
   await walletKeystore.destroy();
   await clearSessionCache();
-  const wallet = await walletKeystore.createWallet({ mnemonic: MNEMONIC, password: 'test-only', iterations: 1_000 });
+  t.after(async () => { await walletKeystore.destroy(); await clearSessionCache(); });
+  const fresh = await walletKeystore.createWallet({ mnemonic: generateMnemonicPhrase(), password: 'test-only', iterations: 1_000 });
+  await writeSessionCache(fresh, 60);
+  await walletKeystore.lock();
+  const wallet = (await tryRestoreSessionCache())!;
+  assert.ok(wallet && !wallet.mnemonic);
+  const provider = chainProviders.utxo('ltc');
+  const lookup = t.mock.method(provider, 'listOutputs', async () => { throw Error('Unexpected lookup'); });
+  const broadcast = t.mock.method(provider, 'broadcast', async () => { throw Error('Unexpected broadcast'); });
+  const result = await send(wallet, { fromAssetId: 'ltc', amountAtomic: 10_000n, toAddress: wallet.addresses.ltc, feeRateSatPerVb: 2, sweep: false });
+  assert.equal(result.ok, false);
+  assert.match(result.ok ? '' : result.error, /unlock.*password/i);
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.equal(broadcast.mock.callCount(), 0);
+});
+
+test('a lock during Litecoin input lookup prevents signing and broadcast', async (t) => {
+  await prepareSyntheticPrivacySpendFixture(t, []);
+  t.after(installUtxoIndexedDbFixture());
+  await walletKeystore.destroy();
+  await clearSessionCache();
+  const wallet = await walletKeystore.createWallet({ mnemonic: generateMnemonicPhrase(), password: 'test-only', iterations: 1_000 });
   await writeSessionCache(wallet, 60);
   const provider = chainProviders.utxo('ltc');
   let lookedUp = false;
@@ -156,7 +184,7 @@ test('a lock during Litecoin input lookup prevents signing and broadcast', async
     fromAssetId: 'ltc', amountAtomic: 10_000n, toAddress: wallet.addresses.ltc,
     feeRateSatPerVb: 2, sweep: false,
   });
-  assert.equal(lookedUp, true);
+  assert.equal(lookedUp, true, result.ok ? undefined : result.error);
   assert.equal(result.ok, false);
   assert.equal(broadcast, false);
   await walletKeystore.destroy();
