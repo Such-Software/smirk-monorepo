@@ -156,12 +156,13 @@ async function run({
       const token = randomBytes(32).toString('hex');
       const abortedProvisioning = { xmr: 0, wow: 0 },
         duringVerification = { xmr: 0, wow: 0 };
+      let completedIdentityReads = 0;
       let observing = false,
         exactReads = 0,
         wrongChainReads = 0,
         confirmationsFixture = false,
         unexpectedRequests = 0;
-      await context.route(/^https?:/, (route) => {
+      await context.route(/^https?:/, async (route) => {
         const request = route.request(),
           url = new URL(request.url());
         if (
@@ -247,6 +248,15 @@ async function run({
           return route.abort();
         }
         if (url.origin !== endpoint || request.method() !== 'GET') return route.abort();
+        if (url.pathname === '/api/v1/auth/me') {
+          if (url.search || request.headers().authorization !== 'Bearer ' + token) return route.abort();
+          await route.fulfill({
+            json: { id: 'offline-test', username: null, nostr_pubkey: null },
+            headers: { 'access-control-allow-origin': '*' },
+          });
+          completedIdentityReads++;
+          return;
+        }
         return route.fulfill({
           json: url.pathname.endsWith('/capabilities')
             ? { contract_version: 1, features: {}, chains: {} }
@@ -412,6 +422,10 @@ async function run({
         await expect(section.getByTestId('native-saved-observe-deposit')).toBeEnabled();
         await expect(section.getByTestId('native-saved-check-first')).toBeVisible();
         await expect(section.getByTestId('native-saved-dispatch-claim')).toBeDisabled();
+        // Each installed wallet reads its header identity, Nostr link and claimed handle on unlock.
+        // Finish those three authenticated startup reads before enforcing the deposit-only boundary.
+        stage = build + ' complete wallet startup identity reads';
+        await expect.poll(() => completedIdentityReads).toBeGreaterThanOrEqual(3);
         stage = build + ' verify original deposit against unavailable synthetic evidence';
         observing = true;
         await section.getByTestId('native-saved-observe-deposit').click();
