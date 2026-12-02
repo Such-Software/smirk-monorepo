@@ -72,6 +72,8 @@ test('extension connection options are collapsed and each probe needs its own cl
 
 test('welcome offers a status check before wallet setup and explains when to import', t => {
   const { calls } = setup(t);
+  // Chrome exposes connectNative only after the optional permission is granted.
+  Reflect.deleteProperty(chrome.runtime, 'connectNative');
   const view = html(h(ExtensionConnectionOptions, { welcome: true }));
   assert.match(view, /Already use Smirk Desktop/);
   assert.match(view, /same wallet here, choose Import existing/);

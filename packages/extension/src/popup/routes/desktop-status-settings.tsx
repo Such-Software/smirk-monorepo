@@ -16,7 +16,7 @@ export function ExtensionConnectionOptions({ welcome = false }: { welcome?: bool
   const runtime = chrome.runtime;
   if (runtime?.id === 'smirk-desktop' || /Android|Mobile|iPhone|iPad|iPod/.test(userAgent)) return null;
   const supported = supportsDesktopStatus(platform, runtime?.id ?? '', userAgent)
-    && typeof runtime?.connectNative === 'function' && typeof chrome.permissions?.request === 'function';
+    && typeof chrome.permissions?.request === 'function';
   const content = <>
     <p>{welcome
       ? 'To use the same wallet here, choose Import existing and enter its recovery phrase. Choose Create new wallet for a separate wallet.'
