@@ -5,6 +5,7 @@ import { probeDesktopStatus, probeDesktopChains, supportsDesktopStatus, type Des
 const feedback: Record<DesktopStatusResult, string> = {
   available: 'Smirk Desktop is running. This extension handles its own swaps and signing.',
   unavailable: 'You can continue in this extension. To check again, open Smirk Desktop and allow your browser in Connections → Browser extension status.',
+  reopen: 'Browser access granted. Reopen the extension, then run the check again.',
   denied: 'To check the desktop app, allow browser access to native applications when prompted.',
   'host-unavailable': 'The browser could not reach the Smirk status helper. In Smirk Desktop, open Connections → Browser extension status and allow your browser.',
   invalid: 'The helper returned an unrecognized reply. Check that the browser helper and desktop app are compatible.',
@@ -50,7 +51,8 @@ export function DesktopStatusSettings({ welcome = false }: { welcome?: boolean }
       if (backend) {
         const result = await probeDesktopChains(operation.signal);
         if (!operation.signal.aborted) {
-          setStatus(null);
+          setStatus(result === 'reopen' ? 'reopen' : null);
+          if (result === 'reopen') return;
           setChains(typeof result === 'object' ? (result.chains.length ? 'Enabled chains: ' + result.chains.join(', ') : 'This backend reports no enabled chains.')
             : result === 'unavailable' ? 'Enable Tor and allow backend chain checks in Smirk Desktop for the selected backend.' : feedback[result]);
         }
@@ -73,5 +75,6 @@ export function DesktopStatusSettings({ welcome = false }: { welcome?: boolean }
     {!welcome && <Button variant="secondary" testid="check-desktop-chains" disabled={status === 'checking'} onClick={() => void check(true)}>Check chains via Desktop Tor</Button>}
     {chains && <p role="status" data-testid="desktop-chains-result">{chains}</p>}
     {status && status !== 'checking' && <p role="status" data-testid="desktop-status-result">{feedback[status]}</p>}
+    {status === 'reopen' && <Button variant="secondary" onClick={() => window.location.reload()}>Reload extension page</Button>}
   </section>;
 }

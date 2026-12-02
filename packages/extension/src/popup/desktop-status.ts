@@ -9,7 +9,7 @@ export function supportsDesktopStatus(platform: string, extensionId: string, use
 
 const REQUEST_TIMEOUT_MS = 5000;
 
-export type DesktopStatusResult = 'available' | 'unavailable' | 'denied' | 'host-unavailable' | 'invalid' | 'timeout';
+export type DesktopStatusResult = 'available' | 'unavailable' | 'reopen' | 'denied' | 'host-unavailable' | 'invalid' | 'timeout';
 
 function replyStatus(raw: unknown): DesktopStatusResult {
   if (!raw || typeof raw !== 'object' || Object.keys(raw).length !== 2) return 'invalid';
@@ -38,15 +38,17 @@ export function probeDesktopChains(signal: AbortSignal): Promise<ChainRead> {
 }
 
 async function nativeRead<T>(signal: AbortSignal, action: string, parse: (raw: unknown) => T, timeout: number):
-  Promise<T | 'denied' | 'host-unavailable' | 'timeout'> {
+  Promise<T | 'reopen' | 'denied' | 'host-unavailable' | 'timeout'> {
   try {
     if (!await chrome.permissions.request({ permissions: ['nativeMessaging'] })) return 'denied';
   } catch { return 'denied'; }
   signal.throwIfAborted();
+  // Chromium may expose newly granted native APIs only on the next page load.
+  if (typeof chrome.runtime.connectNative !== 'function') return 'reopen';
   let port: chrome.runtime.Port;
   try { port = chrome.runtime.connectNative(HOST); }
   catch { return 'host-unavailable'; }
-  return new Promise<T | 'denied' | 'host-unavailable' | 'timeout'>((resolve, reject) => {
+  return new Promise<T | 'reopen' | 'denied' | 'host-unavailable' | 'timeout'>((resolve, reject) => {
     const finish = () => {
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
