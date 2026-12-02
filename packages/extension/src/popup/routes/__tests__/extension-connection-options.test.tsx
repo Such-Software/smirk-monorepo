@@ -70,6 +70,16 @@ test('extension connection options are collapsed and each probe needs its own cl
   render(null, root);
 });
 
+test('welcome offers a status check before wallet setup and explains when to import', t => {
+  const { calls } = setup(t);
+  const view = html(h(ExtensionConnectionOptions, { welcome: true }));
+  assert.match(view, /Already use Smirk Desktop/);
+  assert.match(view, /same wallet here, choose Import existing/);
+  assert.match(view, /Check Smirk Desktop/);
+  assert.doesNotMatch(view, /<details|check-desktop-chains/);
+  assert.deepEqual(calls, []);
+});
+
 test('unsupported browser keeps the Direct explanation without native permission controls', t => {
   setup(t, storeId, chromium + ' Edg/140.0');
   const disclosure = html(h(ExtensionConnectionOptions, {}));

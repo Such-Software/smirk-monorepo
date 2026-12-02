@@ -11,20 +11,31 @@ const feedback: Record<DesktopStatusResult, string> = {
   timeout: 'The desktop check timed out. Open Smirk Desktop and try again.',
 };
 
-export function ExtensionConnectionOptions() {
+export function ExtensionConnectionOptions({ welcome = false }: { welcome?: boolean } = {}) {
   const { platform, userAgent } = navigator;
   const runtime = chrome.runtime;
   if (runtime?.id === 'smirk-desktop' || /Android|Mobile|iPhone|iPad|iPod/.test(userAgent)) return null;
   const supported = supportsDesktopStatus(platform, runtime?.id ?? '', userAgent)
     && typeof runtime?.connectNative === 'function' && typeof chrome.permissions?.request === 'function';
+  const content = <>
+    <p>{welcome
+      ? 'To use the same wallet here, choose Import existing and enter its recovery phrase. Choose Create new wallet for a separate wallet.'
+      : 'The extension signs payments locally and connects directly to its wallet server. For wallet connections over Tor, use Smirk Desktop.'}</p>
+    {supported
+      ? <DesktopStatusSettings welcome={welcome} />
+      : <p>Checking Desktop requires the Smirk Chrome Web Store extension in Chrome or Brave.</p>}
+  </>;
+  if (welcome) return <section aria-labelledby="welcome-desktop" data-testid="welcome-desktop" style={{ width: '100%', textAlign: 'left' }}>
+    <h2 id="welcome-desktop" style={{ margin: 0, fontSize: 18 }}>Already use Smirk Desktop?</h2>
+    {content}
+  </section>;
   return <details data-testid="extension-connection-options">
     <summary style={{ cursor: 'pointer' }}>Connection options</summary>
-    <p>The extension connects directly to its wallet server by default. For wallet connections over Tor, use Smirk Desktop.</p>
-    {supported && <DesktopStatusSettings />}
+    {content}
   </details>;
 }
 
-export function DesktopStatusSettings() {
+export function DesktopStatusSettings({ welcome = false }: { welcome?: boolean } = {}) {
   const [status, setStatus] = useState<DesktopStatusResult | 'checking' | null>(null);
   const [chains, setChains] = useState('');
   const pending = useRef<AbortController | null>(null);
@@ -54,11 +65,12 @@ export function DesktopStatusSettings() {
     }
   };
   return <section data-testid="desktop-status-settings">
-    <p>With sharing enabled in Smirk Desktop, you can check its status or read your server’s enabled chains through Desktop Tor. The extension’s wallet connection stays direct.</p>
+    <p>{welcome ? 'To check Desktop, first allow your browser in Desktop → Connections → Browser extension status. The extension signs locally and connects directly.'
+      : 'In Desktop, open Connections → Browser extension status and allow your browser. Checking status works with any wallet.'}</p>
     <Button variant="secondary" testid="check-desktop-status" disabled={status === 'checking'} onClick={() => void check()}>
       {status === 'checking' ? 'Checking…' : 'Check Smirk Desktop'}
     </Button>
-    <Button variant="secondary" testid="check-desktop-chains" disabled={status === 'checking'} onClick={() => void check(true)}>Check chains via Desktop Tor</Button>
+    {!welcome && <Button variant="secondary" testid="check-desktop-chains" disabled={status === 'checking'} onClick={() => void check(true)}>Check chains via Desktop Tor</Button>}
     {chains && <p role="status" data-testid="desktop-chains-result">{chains}</p>}
     {status && status !== 'checking' && <p role="status" data-testid="desktop-status-result">{feedback[status]}</p>}
   </section>;

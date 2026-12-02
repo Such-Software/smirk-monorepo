@@ -46,7 +46,7 @@ export function BrowserStatusSettings() {
   return <section aria-label="Browser extension status">
     <h2>Browser extension status</h2>
     <p>{enabled ? 'The Smirk extension in every registered browser can check that Desktop is running until you stop sharing or quit.'
-      : 'Choose a browser to register. Turning on sharing lets the Smirk extension in every registered browser see when Desktop is running. Your wallet data stays here.'}</p>
+      : 'Choose a browser to register. Turning on sharing lets the Smirk extension in every registered browser see when Desktop is running. The extension can check status with any wallet, even before setup. Payments are signed in the wallet that starts them.'}</p>
     {enabled === false && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
       <Button disabled={busy} onClick={() => void change('chrome')}>Allow Chrome</Button>
       <Button disabled={busy} onClick={() => void change('brave')}>Allow Brave</Button>

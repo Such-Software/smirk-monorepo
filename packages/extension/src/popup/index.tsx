@@ -2407,7 +2407,8 @@ function App() {
     return (
       <WalletGateLayout>
       <OnboardingWizard
-        welcomeFooter={<>{!IS_DESKTOP && <ExtensionConnectionOptions />}<PortableFollowerRecoveryLink /></>}
+        welcomeConnection={!IS_DESKTOP && <ExtensionConnectionOptions welcome />}
+        welcomeFooter={<PortableFollowerRecoveryLink />}
         // Creating a wallet shows a phrase the user must save, which usually
         // means leaving this window; the action popup is destroyed on blur and
         // the phrase goes with it, and pressing create again mints a different

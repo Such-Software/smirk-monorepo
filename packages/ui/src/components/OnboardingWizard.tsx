@@ -158,6 +158,7 @@ export interface OnboardingWizardProps {
   /** Advertised policy from the explicitly selected server. No network work in the UI. */
   restorePolicy?: ImportRestorePolicy;
   /** Secondary actions shown only at the entry to the wizard. */
+  welcomeConnection?: ComponentChildren;
   welcomeFooter?: ComponentChildren;
   /**
    * Whether the backend's registration policy has actually been RESOLVED (a
@@ -397,6 +398,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
       )}
       {step.kind === 'welcome' && (
         <Welcome
+          connection={props.welcomeConnection}
           onCreate={startCreate}
           onImport={startImport}
           {...(props.backendPicker
@@ -564,11 +566,13 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
 // ============================================================================
 
 function Welcome({
+  connection,
   onCreate,
   onImport,
   onChooseBackend,
   backendPicker,
 }: {
+  connection?: ComponentChildren;
   onCreate: () => void;
   onImport: () => void;
   onChooseBackend?: () => void;
@@ -596,6 +600,7 @@ function Welcome({
           Non-custodial. You hold the keys.
         </p>
       </div>
+      {connection}
       {backendPicker && (
         <div data-testid="onboarding-server-choice" style={{ width: '100%', textAlign: 'left', border: '1px solid var(--smirk-border)', borderRadius: 8, padding: 12, boxSizing: 'border-box' }}>
           <WalletServerSummary selection={backendPicker} />
