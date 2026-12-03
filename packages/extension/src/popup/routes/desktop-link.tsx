@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import { Button } from '@smirk/ui';
 import { DESKTOP_LINK_KEY, readDesktopLink, type DesktopLink } from '../../desktop-link-state';
-import { desktopLinkAction, forgetDesktopLink, pairingCode, startDesktopLink, supportsDesktopLink } from '../desktop-link';
+import { DesktopLinkSetupError, desktopLinkAction, forgetDesktopLink, pairingCode, startDesktopLink, supportsDesktopLink } from '../desktop-link';
 import { canHostOnboarding, openOnboardingTab } from '../onboarding-surface';
 
 export function StartDesktopLink({ assertEmpty }: { assertEmpty: () => Promise<void> }) {
@@ -21,8 +21,8 @@ export function StartDesktopLink({ assertEmpty }: { assertEmpty: () => Promise<v
       // Newly granted native APIs may appear only in a fresh extension page.
       // The pending pairing code is already saved, so this resumes the same link.
       if (typeof chrome.runtime.connectNative !== 'function') window.location.reload();
-    } catch {
-      setError('Desktop pairing requires an empty extension wallet. Check browser permissions and try again.');
+    } catch (cause) {
+      setError(cause instanceof DesktopLinkSetupError ? cause.message : 'Couldn’t start pairing. Reopen the extension and try again.');
     } finally { setBusy(false); }
   }
   return <div>

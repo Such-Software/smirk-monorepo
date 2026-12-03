@@ -55,7 +55,7 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   await assert.rejects(startDesktopLink(async () => { throw Error('existing wallet'); }), /existing wallet/);
   assert.equal(await readDesktopLink(), null);
   profileBusy = true;
-  await assert.rejects(startDesktopLink(async () => {}), /recovery is active/);
+  await assert.rejects(startDesktopLink(async () => {}), /recovery in the other window/);
   assert.equal(secrets.size, 0);
   profileBusy = false;
   await startDesktopLink(async () => {});

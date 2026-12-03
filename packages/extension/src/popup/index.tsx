@@ -140,7 +140,7 @@ import { storage, store, router, walletKeystore, sessionStorage, uiDrafts, IS_DE
 import { getDesktopTransportStartup, getPrivateTransportController } from './private-transport-controller';
 import { OnboardingConnection } from './routes/onboarding-connection';
 import { DesktopLinkGate, StartDesktopLink } from './routes/desktop-link';
-import { withLocalWalletMode } from './desktop-link';
+import { DesktopLinkSetupError, withLocalWalletMode } from './desktop-link';
 import { writePendingImport, readPendingImport, markPendingImportAdmitted, clearPendingImport, replacePendingImportAfterReview, replacePendingCreateWithImportAfterReview, type PendingImport } from './pending-import';
 import { clearCreatedGrinOrigin, readCreatedGrinOrigin, retainCreatedGrinOrigin } from './created-grin-origin';
 import { writePendingCreate, readPendingCreate, clearPendingCreate, retainPendingCreateOrigin, type PendingCreate } from './pending-create';
@@ -2411,9 +2411,9 @@ function App() {
         extensionWelcome={!IS_DESKTOP}
         desktopLinkAction={!IS_DESKTOP && <StartDesktopLink assertEmpty={async () => {
           if ((await walletKeystore.getState()).kind !== 'empty' || await detectLegacyWallet(storage))
-            throw new Error('Pairing requires an empty wallet profile.');
+            throw new DesktopLinkSetupError('This browser profile already has a wallet. Pair Desktop in a new browser profile.');
           for (const key of ['smirk_native_settlement_quarantine_v1', 'smirk_follower_recovery_only_v1']) {
-            if ((await storage.readPresence?.(key))?.present !== false) throw new Error('Wallet recovery is active.');
+            if ((await storage.readPresence?.(key))?.present !== false) throw new DesktopLinkSetupError('Finish wallet recovery before pairing Desktop.');
           }
         }} />}
         welcomeFooter={<PortableFollowerRecoveryLink />}

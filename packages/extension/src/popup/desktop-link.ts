@@ -8,6 +8,9 @@ const HOST = 'cash.smirk.wallet_signer';
 const TOKEN_KEY = 'smirk.desktopLink.bearer.v1';
 const hex32 = /^[a-f0-9]{64}$/;
 
+/** A refusal suitable for display while the user is choosing a wallet mode. */
+export class DesktopLinkSetupError extends Error {}
+
 export function supportsDesktopLink(): boolean {
   return typeof chrome !== 'undefined' && typeof navigator !== 'undefined' &&
     !/Win/i.test(navigator.platform) &&
@@ -43,7 +46,7 @@ export async function startDesktopLink(assertEmptyProfile: () => Promise<void>):
   await navigator.locks.request(DESKTOP_LINK_KEY, async () => {
     if (await readDesktopLink()) return;
     await navigator.locks.request(WALLET_SPEND_PROFILE_LOCK, { mode: 'exclusive', ifAvailable: true }, async lock => {
-      if (!lock) throw new Error('Wallet setup or recovery is active in another window.');
+      if (!lock) throw new DesktopLinkSetupError('Finish wallet setup or recovery in the other window, then try again.');
       await assertEmptyProfile();
       localStorage.setItem(TOKEN_KEY, freshHex());
       try {
