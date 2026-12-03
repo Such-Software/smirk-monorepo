@@ -68,7 +68,7 @@ function LinkScreen({ link }: { link: DesktopLink }) {
   }
   return <main class="native-swap-stack" style={{ padding: 20 }} data-testid="keyless-desktop-screen">
     <h1>Desktop link</h1>
-    <p>Your wallet stays in Smirk Desktop. This browser can request its primary Bitcoin receive address. Use Desktop for payments and swaps.</p>
+    <p>Your keys stay in Smirk Desktop. Review and send Bitcoin payments there.</p>
     {link.stage === 'pending' && <><p>In Desktop → Connections, register your browser for pairing. Match the code before approving.</p>
       {code && <p>Pairing code <strong data-testid="desktop-link-code">{code}</strong></p>}</>}
     {canHostOnboarding() ? <>

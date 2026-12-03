@@ -18,7 +18,9 @@ reuses their work items; it does not restate them.
 
 **Create separate wallet** generates new keys in the extension. **Import recovery phrase** restores an existing wallet into the extension. Either choice lets the extension sign locally. Importing a desktop wallet gives both installations spending authority.
 
-To keep spending keys exclusively in Smirk Desktop, use the desktop app. Desktop status sharing is optional. It lets a supported extension check that the app is running. It grants no access to the desktop wallet or its signing keys.
+**Link to Smirk Desktop** pairs Chrome or Brave on Linux or macOS with a desktop wallet. Register the browser under Connections in Desktop, then choose Link in the extension and compare the pairing code in both windows. The extension can request the primary Bitcoin receive address or open a Bitcoin payment draft. Desktop asks before sharing the address and handles fee review, signing and broadcast. Spending keys stay in Desktop.
+
+Desktop status sharing is a separate permission for checking whether the app is running.
 
 ## Current reach
 
