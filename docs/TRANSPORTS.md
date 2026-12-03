@@ -14,6 +14,12 @@ with the route changed below `fetch`, the connection card, and the order of
 Tor routes for the extension. This document builds on those decisions and
 reuses their work items; it does not restate them.
 
+## Extension wallet setup
+
+**Create separate wallet** generates new keys in the extension. **Import recovery phrase** restores an existing wallet into the extension. Either choice lets the extension sign locally. Importing a desktop wallet gives both installations spending authority.
+
+To keep spending keys exclusively in Smirk Desktop, use the desktop app. Desktop status sharing is optional. It lets a supported extension check that the app is running. It grants no access to the desktop wallet or its signing keys.
+
 ## Current reach
 
 Desktop private-transport builds can send Trocador and THORChain HTTP reads
@@ -114,7 +120,7 @@ Notes:
   WebAssembly now ships its own relay gateway with onion-service support;
   whether its WebRTC link works from an extension origin is untested.
 
-## Connected mode
+## Proposed connected mode
 
 A desktop app that stays on can do more than carry streams.
 
