@@ -94,3 +94,21 @@ test('a scanner catching up explains how to retry the same receive request', asy
   await assert.rejects(issuer.allocate(options), /still scanning your wallet history/);
   assert.equal(await issuer.current(options.readLegacy), 0);
 });
+
+test('a grant overtaken by local history retires its request so the next press can advance', async () => {
+  const issuer = new CoordinatedReceiveIndex(new InMemoryStorage(), 'wallet', 'btc');
+  const requests: string[] = [];
+  let localFloor = 0;
+  const options = {
+    backendUrl, scope, max: 999, assertCurrent, readLegacy: async () => localFloor,
+    reserve: async (pending: { localFloor: number; requestId: string }) => {
+      requests.push(pending.requestId);
+      return { asset: 'btc', version: 2, allocation_scope: scope, max_index: 999, index: pending.localFloor + 1 };
+    },
+    registerLocally: async (index: number) => { localFloor = Math.max(3, localFloor); return index > localFloor; },
+  };
+  await assert.rejects(issuer.allocate(options), /history has passed/);
+  assert.equal(await issuer.current(options.readLegacy), 0);
+  assert.equal(await issuer.allocate(options), 4);
+  assert.notEqual(requests[0], requests[1]);
+});

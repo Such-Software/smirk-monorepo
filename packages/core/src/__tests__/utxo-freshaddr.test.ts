@@ -427,5 +427,7 @@ test('allocator reservations must fit independent BIP84 history and do not auto-
   assert.equal(await book.currentReceiveIndex(), 0);
   await book.recordAllocatedReceive(GAP_LIMIT, () => undefined);
   await book.markReceiveUsed(GAP_LIMIT, undefined, false, false);
+  assert.equal(await book.recordAllocatedReceive(GAP_LIMIT, () => undefined), false);
+  assert.equal(await book.recordAllocatedReceive(GAP_LIMIT - 1, () => undefined), false);
   assert.equal(await book.currentReceiveIndex(), GAP_LIMIT);
 });

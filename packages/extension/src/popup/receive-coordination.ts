@@ -85,7 +85,7 @@ export class CoordinatedReceiveIndex {
     max: number;
     readLegacy: () => Promise<number>;
     reserve: (pending: Pending) => Promise<Grant>;
-    registerLocally?: (index: number) => Promise<void>;
+    registerLocally?: (index: number) => Promise<boolean>;
     assertCurrent: () => void;
   }): Promise<number> {
     return locks().request(this.key, { mode: 'exclusive' }, async () => {
@@ -115,7 +115,12 @@ export class CoordinatedReceiveIndex {
           grant.max_index !== max ||
           !index(grant.index) || grant.index <= pending.localFloor || grant.index > max)
         throw new Error('The server returned an invalid receive address reservation.');
-      await options.registerLocally?.(grant.index);
+      if (await options.registerLocally?.(grant.index) === false) {
+        // The local scan has passed this grant. Replaying its request ID can
+        // only return the same leaf. A new request must start above the book.
+        await this.write({ version: 1, index: displayed }, assertCurrent);
+        throw new Error('Wallet history has passed this receive address. Request a fresh address to continue.');
+      }
       await this.write({ version: 1, index: grant.index }, assertCurrent);
       return grant.index;
     });

@@ -289,13 +289,14 @@ export class UtxoAddressBook {
   }
 
   /** Preserve a server-reserved receive leaf in the ordinary wallet scan set. */
-  async recordAllocatedReceive(index: number, assertCurrent: () => void): Promise<void> {
-    await this.runExclusive((state) => {
+  async recordAllocatedReceive(index: number, assertCurrent: () => void): Promise<boolean> {
+    return this.runExclusive((state) => {
       assertCurrent();
-      if (!Number.isSafeInteger(index) || index <= state.usedReceiveHigh || index < state.receiveHigh ||
+      if (!Number.isSafeInteger(index) || index < 0 ||
           index >= 0x80000000 || index > state.usedReceiveHigh + GAP_LIMIT)
         throw new GapLimitError(index, state.usedReceiveHigh);
-      return { next: index === state.receiveHigh ? state : { ...state, receiveHigh: index }, result: undefined };
+      if (index <= state.usedReceiveHigh || index < state.receiveHigh) return { next: state, result: false };
+      return { next: index === state.receiveHigh ? state : { ...state, receiveHigh: index }, result: true };
     });
   }
 

@@ -93,7 +93,7 @@ export async function issueUtxoReceiveAddress(wallet: UnlockedWallet, asset: Utx
       // live BIP84 discovery window before exposing a farther receive address.
       await discoverUtxoAddresses(book, asset, xpub, (addresses) => api.getUtxoActivityMulti(asset, addresses, limit),
         assertCurrent, true, { advanceReceiveDisplay: false });
-      await book.recordAllocatedReceive(reserved, assertCurrent);
+      return book.recordAllocatedReceive(reserved, assertCurrent);
     },
   });
   assertCurrent();
