@@ -21,7 +21,7 @@ export async function buildMessagesHarness() {
          export * from ${source('../../core/src/messaging/sender.ts')};
          export { encodeNpub } from ${source('../../core/src/nostr/identity.ts')};
          export { formatNostrAuthority } from ${source('../../core/src/nostr/authority.ts')};` }));
-    b.onResolve({ filter: /^\.\.\/(operation-auth|nostr-vault|nip05|ui-shared)$/ }, args =>
+    b.onResolve({ filter: /^\.\.\/(singletons|operation-auth|nostr-vault|nip05|ui-shared)$/ }, args =>
       args.importer.endsWith('/routes/messages.tsx') ? { path: stub } : undefined);
   } };
   const outDir = dirname(messagesPageFile);

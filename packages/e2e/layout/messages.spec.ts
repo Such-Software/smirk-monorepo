@@ -197,3 +197,17 @@ test('burst restriction is local, temporary and does not discard an over-burst d
   await page.getByTestId('dm-send-btn').click();
   await expect.poll(() => page.evaluate(() => window.__messagesHarness.sends.length)).toBe(4);
 });
+
+for (const width of [380, 1018]) {
+  test(`reply keeps the composer reachable at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 600 });
+    const id = await aliceMessage(page, 'An incoming message with a long identifier: ' + 'x'.repeat(100));
+    await item(page, id).getByRole('button', { name: 'Reply', exact: true }).click();
+    const composer = page.getByTestId('dm-text-input');
+    await expect(composer).toBeFocused();
+    await expect(composer).toBeInViewport();
+    expect(await page.evaluate(() =>
+      Math.max(document.documentElement.scrollWidth, document.getElementById('root')!.scrollWidth)
+    )).toBeLessThanOrEqual(width + 1);
+  });
+}

@@ -3,6 +3,11 @@ import { encodeNpub, type NostrIdentity } from '../../core/src/nostr/identity';
 import { setMessagingProvider } from '../../core/src/messaging/registry';
 import type { DirectMessage } from '../../core/src/messaging/types';
 
+import { InMemoryStorage } from '../../core/src/state/platform';
+import { UiDraftStore } from '../../extension/src/popup/ui-drafts';
+
+export const uiDrafts = new UiDraftStore(new InMemoryStorage());
+
 const identity = (digit: string): NostrIdentity => ({ account: -1, pubkeyHex: digit.repeat(64),
   npub: encodeNpub(Uint8Array.from({ length: 32 }, () => parseInt(digit + digit, 16))),
   // Intentionally invalid: any accidental signing must fail, not produce a real event.
