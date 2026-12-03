@@ -128,12 +128,13 @@ for (const theme of listThemes()) for (const viewport of viewports) {
         await expect(give).toBeVisible();
         await expectControlReachable(give);
         await give.fill('0.001');
-        const advanced = page.getByText('Advanced settings · fees and offer duration',{exact:true});
+        const advanced = page.getByText('Fees, relays and offer duration',{exact:true});
         await advanced.click();
         await expectControlReachable(page.getByTestId('native-draft-relays'));
         await expectThemeRadius(page.locator('.native-swap-card').first(),theme.tokens.radiusLg);
       }
       if (view === 'settlement') {
+        await page.locator('summary').filter({ hasText: /^Recovery$/ }).click();
         const candidate = page.getByTestId('native-settlement-wow-transaction');
         await expectControlReachable(candidate);
         await candidate.fill('a'.repeat(64));
@@ -157,8 +158,8 @@ for (const theme of listThemes()) for (const viewport of viewports) {
         await expectReadable(page.getByTestId('native-received-wow-check'));
       }
       if (view === 'maker') {
-        await expect(page.getByText('Collect and verify a bid',{exact:true})).toBeVisible();
-        await expectReadable(page.getByRole('heading',{name:'Collect and verify a bid'}));
+        await expect(page.getByText('Choose a bid',{exact:true})).toBeVisible();
+        await expectReadable(page.getByRole('heading',{name:'Choose a bid'}));
       }
       if (view === 'consent') {
         await expect(page.getByRole('dialog')).toBeVisible();
@@ -180,7 +181,7 @@ for (const theme of listThemes()) for (const viewport of viewports) {
         }
       }
       await expectNoHorizontalOverflow(page);
-      expect(await page.locator('main').evaluate(element => element.scrollWidth <= element.clientWidth + 1), 'active shell content has no hidden horizontal overflow').toBe(true);
+      expect(await page.locator('main').evaluate(element => element.scrollWidth <= element.clientWidth + 1), `${view} fits the shell content width`).toBe(true);
       await captureLayoutSurface(page, `${theme.id}-${viewport.width}-${view}`);
       if (view === 'consent') {
         await page.getByTestId('settlement-cancel').click();
