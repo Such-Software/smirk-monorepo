@@ -346,3 +346,10 @@ select option {
 .linked-wallet details[open] > :not(summary) { margin-bottom: 0.75rem; }
 .linked-wallet form, .linked-wallet form label { display: grid; gap: 0.5rem; }
 .linked-wallet form input { min-width: 0; font: inherit; }
+
+/* The linked wallet can open before a local wallet theme is applied. */
+html:not([class*='smirk-theme-']) .linked-wallet {
+  --smirk-accent: #7645d8;
+  --smirk-accent-fg: #fff;
+  --smirk-border: #606069;
+}
