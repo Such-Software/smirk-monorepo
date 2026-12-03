@@ -1,7 +1,7 @@
 {
   "name": "@smirk/swap",
   "version": "0.3.4",
-  "description": "Swap orchestration: Trocador quotes and trades, THORChain vault deposits with a swap memo. Native atomic swaps remain unimplemented.",
+  "description": "Swap adapters for Trocador trades, THORChain vault deposits, and backend-mediated NonLogs orders.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

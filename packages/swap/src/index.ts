@@ -1,12 +1,9 @@
 /**
  * `@smirk/swap`: swap orchestration layer.
  *
- * The wallet UI talks to a `Swap`. This package owns the interface and
- * the aggregator-style implementations. `TrocadorSwap` is the one that
- * ships in v0.3; `ThorchainSwap` routes BTC, LTC and (once THORChain
- * lists it) XMR through THORChain vault deposits. Native peer-to-peer
- * adaptor-signature implementations land in v0.4+ and will delegate the
- * cryptography to the `swap-core` Rust crate via `@smirk/wasm`.
+ * The wallet UI uses the Swap interface for Trocador trades, THORChain
+ * vault deposits, and NonLogs orders through the selected backend.
+ * Native BasicSwap code lives in packages/core and the desktop Rust engine.
  *
  * @example
  * ```ts

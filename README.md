@@ -18,7 +18,7 @@ The desktop and browser extension source targets the v0.3.4 release.
 | `crates/smirk-wasm/` | Working: single WASM bundle exposing Monero/Wownero/Grin crypto to JS |
 | `crates/grin-ext/` | Working: seed derivation, slatepack address (Grim-verified), Schnorr (single + multi-party + adaptor), slate v4 (JSON + compact binary), Pedersen + Bulletproofs, slatepack codec (armor + bin + age encryption), kernels (incl. NRD), full slate construction (standard + invoice flow), transaction wire-format assembly, payment proofs, 6 high-level wallet orchestrators, cross-validated against `grin_wallet_libwallet` 5.4.0 |
 | `crates/btc-ext/` | Working: BIP32/BIP39 derivation, P2WPKH (BIP84) + P2TR (BIP86) addresses for BTC + LTC, PSBT construction + signing + extraction. Built on rust-bitcoin |
-| `crates/swap-core/` | Experimental BasicSwap message codec; settlement implementation pending |
+| `crates/swap-core/` | BasicSwap message codec. The desktop protocol engine lives in `crates/basicswap-desktop-engine/` |
 | `packages/wasm/` | Working: `@smirk/wasm` TS bindings around the WASM crypto bundle (BTC PSBT, XMR/WOW signing, full Grin surface incl. wallet orchestrators) |
 | `packages/core/` | Working: shared TS lib (API client, crypto, BIP-137 signing, address codecs, HD derivation, session-state + wizard scaffold, pendingOutgoing reconciliation, wallet-flow composition) |
 | `packages/assets/` | Working: `@smirk/assets` registry: pure-data definitions (decimals, family, capabilities, networks) for every chain Smirk supports. |
@@ -27,7 +27,7 @@ The desktop and browser extension source targets the v0.3.4 release.
 | `packages/extension/` | Working: Chrome MV3 + Firefox MV3. Keystore + wallet-flow + lockscreen, send (BTC/LTC/XMR/WOW/Grin), receive, social tipping (two-phase create), per-asset detail screen, tri-state balance (confirmed/pending/locked), pendingOutgoing reconciliation. `window.smirk` dapp injection (connect, isConnected, disconnect, getPublicKeys, getAddresses, signMessage for BTC+LTC, requestPayment, claimPublicTip, getBackend) plus a standard NIP-07 `window.nostr` provider (getPublicKey, signEvent, nip04/nip44 encrypt + decrypt, installed only when no other signer claimed the slot) and app-scoped sealed-box keys, with per-origin permissions + standalone approval-window flow + global privacy toggle in Settings. |
 | `packages/dapp-browser/` | Working: `@smirk/dapp-browser` embedded-browser shell abstraction. Platform-agnostic `DappBrowserController` + `MockController`; UI consumers (`BrowserShell`, `BrowserUrlBar`, `BrowserTabStrip`) live in `@smirk/ui`. |
 | `packages/keymap/` | Working: `@smirk/keymap` cross-platform keyboard-shortcut registry (per-platform bindings, action enum, runtime dispatcher). |
-| `packages/swap/` | Working: `@smirk/swap` swap orchestration. `TrocadorSwap` quote/start/status implementation; `ThorchainSwap` and native atomic swaps remain unimplemented. |
+| `packages/swap/` | Provider swaps through Trocador, THORChain vault deposits, and backend-mediated NonLogs orders. Available routes depend on provider and backend support. |
 | `packages/desktop/` | Working: `@smirk/desktop` Tauri 2.x wallet shell + embedded dapp browser. Wraps the extension popup via a `chrome.*` shim (storage backed by the fixed native snapshot owner). Each browser tab is a borderless `WebviewWindow` positioned over the wallet UI's frame slot. |
 | `packages/mobile/` | v0.3.3 internal swap-review prototype with synthetic requests. The public mobile wallet remains a v0.4 target. |
 
