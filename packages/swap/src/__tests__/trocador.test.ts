@@ -166,3 +166,14 @@ describe('TrocadorSwap.start passthrough wiring', () => {
     assert.equal(url.searchParams.get('passthrough'), null);
   });
 });
+
+it('keeps a trade trackable after an unrecognized provider status', async () => {
+  let status = 'provider_review';
+  const adapter = trocadorWithFetchStub(async () =>
+    Response.json([{ trade_id: 'TRADE-XYZ', status }]));
+  await assert.rejects(adapter.status('TRADE-XYZ'), { code: 'network_error' });
+  status = 'confirming';
+  assert.deepEqual(await adapter.status('TRADE-XYZ'), {
+    state: 'pending', reason: 'awaiting_confirmations',
+  });
+});

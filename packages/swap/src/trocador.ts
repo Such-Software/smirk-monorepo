@@ -446,7 +446,7 @@ function mapStatus(t: TrocadorTradeResponse): SwapStatus {
     case 'error':
       return { state: 'failed', reason: 'Trocador reported error' };
     default:
-      return { state: 'failed', reason: `Unknown Trocador status: ${t.status}` };
+      throw asSwapError('network_error', 'Trocador returned an unrecognized trade status.');
   }
 }
 
