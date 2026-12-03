@@ -1944,6 +1944,8 @@ function statusLabel(swap: SwapInFlight): string {
           return swap.depositTxid ? 'Deposit recorded · waiting for provider' : 'Waiting for your deposit';
         case 'awaiting_confirmations':
           return 'Deposit confirming on-chain';
+        case 'status_unknown':
+          return 'Provider status unknown. Checking again.';
         case 'in_progress':
           return 'Provider exchanging — sending your output';
       }

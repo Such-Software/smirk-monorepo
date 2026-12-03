@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { InMemoryStorage, SessionStateStore } from '@smirk/core';
 import type { SwapInFlight } from '@smirk/ui';
 
-import { fetchTrocadorSwapStatus, startRetainedTrocadorTrade, SWAP_TRACKED_AT, type SwapStatusDeps } from '../swap-status';
+import { mapBackendStatus, fetchTrocadorSwapStatus, startRetainedTrocadorTrade, SWAP_TRACKED_AT, type SwapStatusDeps } from '../swap-status';
 
 const A = 'http://127.0.0.1:18701/api/v1';
 const B = 'http://127.0.0.1:18702/api/v1';
@@ -148,4 +148,8 @@ test('confirmation losing its initiating generation during load never starts a p
   await assert.rejects(confirmation, /no longer active/);
   assert.equal(starts, 0);
   store.destroy();
+});
+
+test('resuming a trade with an unfamiliar mirrored status keeps it trackable', () => {
+  assert.deepEqual(mapBackendStatus('provider_review'), { state: 'pending', reason: 'status_unknown' });
 });

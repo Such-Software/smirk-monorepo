@@ -155,8 +155,8 @@ export function mapBackendStatus(
       // when we know it, so case (b) users can watch the right
       // chain.
       const refundHint = extra?.refundAddress
-        ? ` If you deposited, funds will be returned to ${extra.refundAddress}.`
-        : ' If you deposited, funds will be returned to your refund address.';
+        ? ` If you deposited, check the trade with the provider and watch ${extra.refundAddress} for a refund.`
+        : ' If you deposited, check the trade with the provider and watch your refund address.';
       return {
         state: 'failed', code: 'expired',
         reason: `Quote expired or provider could not complete in time.${refundHint}`,
@@ -165,17 +165,7 @@ export function mapBackendStatus(
     case 'error':
       return { state: 'failed', reason: 'Provider reported error' };
     default:
-      // Unknown status from the backend mirror. Surface it as a
-      // failure with the raw value so the user (and Smirk support)
-      // can act on it, rather than silently parking on
-      // "in_progress" which the wizard renders as "Provider
-      // exchanging" forever: that's how the 2026-06-04 audit
-      // found a future-Trocador-status would manifest as a stuck
-      // visual on a swap that actually completed.
-      return {
-        state: 'failed',
-        reason: `Unknown provider status: ${status || '(empty)'}`,
-      };
+      return { state: 'pending', reason: 'status_unknown' };
   }
 }
 

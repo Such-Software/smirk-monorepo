@@ -62,7 +62,7 @@ export interface SwapQuote {
 }
 
 export type SwapStatus =
-  | { state: 'pending'; reason: 'awaiting_deposit' | 'awaiting_confirmations' | 'in_progress' }
+  | { state: 'pending'; reason: 'awaiting_deposit' | 'awaiting_confirmations' | 'in_progress' | 'status_unknown' }
   | { state: 'completed'; outboundTxId: string; toAmount: AtomicAmount }
   | { state: 'refunded'; refundTxId: string; reason: string }
   | { state: 'failed'; reason: string; code?: 'expired' };
