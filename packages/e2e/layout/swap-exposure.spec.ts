@@ -1,5 +1,6 @@
 import { test, expect, type Page, type Route } from '@playwright/test';
 import { build } from 'esbuild';
+import { closedPrivateNativeModule } from '../fixtures/closed-private-native-module';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -49,6 +50,7 @@ test.beforeAll(async () => {
       'import.meta.env': JSON.stringify({ VITE_TROCADOR_API_KEY: 'harness-dummy-key', MODE: 'production', DEV: false, PROD: true }),
     },
     plugins: [
+      closedPrivateNativeModule(join(here, '../../..')),
       {
         // The WASM bundle is not needed to render the Swap tab, and is not
         // built everywhere this suite runs. Any call into it fails loudly.
