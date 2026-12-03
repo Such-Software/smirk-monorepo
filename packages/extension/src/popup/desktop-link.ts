@@ -1,0 +1,171 @@
+import { secp256k1 } from '@noble/curves/secp256k1';
+import { bitcoinMessageHash, btcAddress, bytesToHex } from '@smirk/core';
+import { DESKTOP_LINK_KEY, DESKTOP_LINK_ORIGIN, readDesktopLink } from '../desktop-link-state';
+import { supportsDesktopStatus } from './desktop-status';
+
+const HOST = 'cash.smirk.wallet_signer';
+const TOKEN_KEY = 'smirk.desktopLink.bearer.v1';
+const hex32 = /^[a-f0-9]{64}$/;
+
+export function supportsDesktopLink(): boolean {
+  return typeof chrome !== 'undefined' && typeof navigator !== 'undefined' &&
+    !/Win/i.test(navigator.platform) &&
+    supportsDesktopStatus(navigator.platform, chrome.runtime?.id ?? '', navigator.userAgent) &&
+    globalThis.location?.origin === DESKTOP_LINK_ORIGIN;
+}
+
+function token(): string {
+  const value = localStorage.getItem(TOKEN_KEY);
+  if (!value || !hex32.test(value)) throw new Error('The saved desktop link credential is unavailable. Revoke this browser in Desktop.');
+  return value;
+}
+
+function freshHex(): string {
+  return bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+export async function pairingCode(): Promise<string> {
+  const bytes = new TextEncoder().encode('smirk-desktop-pair-v1:' + token());
+  return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).slice(0, 8);
+}
+
+export async function withLocalWalletMode<T>(work: () => Promise<T>): Promise<T> {
+  if (!supportsDesktopLink()) return work();
+  return navigator.locks.request(DESKTOP_LINK_KEY, async () => {
+    if (await readDesktopLink()) throw new Error('Disconnect the desktop link before creating a local wallet.');
+    return work();
+  });
+}
+
+export async function startDesktopLink(assertEmptyProfile: () => Promise<void>): Promise<void> {
+  if (!supportsDesktopLink()) throw new Error('Desktop pairing is unavailable in this browser.');
+  await navigator.locks.request(DESKTOP_LINK_KEY, async () => {
+    if (await readDesktopLink()) return;
+    await assertEmptyProfile();
+    localStorage.setItem(TOKEN_KEY, freshHex());
+    await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { stage: 'pending' } });
+  });
+}
+
+type Action = 'pair' | 'status' | 'signProof' | 'revoke';
+type Reply = { state: 'paired' | 'unpaired' | 'unavailable' | 'denied' } |
+  { state: 'signed'; address: string; signature: string };
+
+function parseReply(value: unknown): Reply {
+  if (value && typeof value === 'object') {
+    const r = value as Record<string, unknown>;
+    if (r.version === 1 && Object.keys(r).length === 2 &&
+        (r.state === 'paired' || r.state === 'unpaired' || r.state === 'unavailable' || r.state === 'denied'))
+      return { state: r.state };
+    if (r.version === 1 && Object.keys(r).length === 5 && r.state === 'signed' && r.asset === 'btc' &&
+        typeof r.address === 'string' && /^bc1q[a-z0-9]{38}$/.test(r.address) &&
+        typeof r.signature === 'string' && /^[A-Za-z0-9+/]{87}=$/.test(r.signature))
+      return { state: 'signed', address: r.address, signature: r.signature };
+  }
+  throw new Error('The desktop signer returned an invalid response.');
+}
+
+export function verifyLinkProof(challenge: string, address: string, signature: string): boolean {
+  if (!hex32.test(challenge)) return false;
+  try {
+    const bytes = Uint8Array.from(atob(signature), c => c.charCodeAt(0));
+    const recovery = bytes[0]! - 31;
+    if (bytes.length !== 65 || recovery < 0 || recovery > 3) return false;
+    const message = 'Smirk desktop link proof v1\nOrigin: ' + DESKTOP_LINK_ORIGIN + '\nChallenge: ' + challenge;
+    const key = secp256k1.Signature.fromCompact(bytes.subarray(1)).addRecoveryBit(recovery)
+      .recoverPublicKey(bitcoinMessageHash(message)).toRawBytes(true);
+    return btcAddress(key) === address;
+  } catch { return false; }
+}
+
+function invoke(payload: object, signal: AbortSignal): Promise<Reply> {
+  signal.throwIfAborted();
+  if (typeof chrome.runtime.connectNative !== 'function')
+    throw new Error('Reopen the extension after granting native application access.');
+  const port = chrome.runtime.connectNative(HOST);
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      port.onMessage.removeListener(receive);
+      port.onDisconnect.removeListener(disconnect);
+      signal.removeEventListener('abort', abort);
+      port.disconnect();
+    };
+    const receive = (value: unknown) => {
+      cleanup();
+      try { resolve(parseReply(value)); } catch (error) { reject(error); }
+    };
+    const disconnect = () => {
+      void chrome.runtime.lastError;
+      cleanup();
+      reject(new Error('Open Smirk Desktop and enable the browser signer, then reconnect.'));
+    };
+    const abort = () => { cleanup(); reject(new Error('Desktop request canceled.')); };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('Desktop did not confirm the request. Reconnect to check its status.'));
+    }, 120_000);
+    signal.addEventListener('abort', abort, { once: true });
+    port.onMessage.addListener(receive);
+    port.onDisconnect.addListener(disconnect);
+    try { port.postMessage(payload); } catch { disconnect(); }
+  });
+}
+
+export async function desktopLinkAction(action: Action, signal: AbortSignal): Promise<string> {
+  if (!supportsDesktopLink()) throw new Error('Desktop pairing is unavailable in this browser.');
+  // Request optional browser permission inside the initiating click, before any storage read.
+  if (action === 'pair' && !await chrome.permissions.request({ permissions: ['nativeMessaging'] }))
+    throw new Error('Browser access to the desktop signer was denied.');
+  const bearer = token();
+  const validate = async () => {
+    signal.throwIfAborted();
+    const saved = await readDesktopLink();
+    if (!saved || token() !== bearer) throw new Error('The desktop link changed. Reopen the extension.');
+    return saved;
+  };
+  const challenge = action === 'signProof' ? freshHex() : undefined;
+  await navigator.locks.request(DESKTOP_LINK_KEY, async () => {
+    const saved = await validate();
+    if ((action === 'pair' && saved.stage !== 'pending') ||
+        (action === 'signProof' && saved.stage !== 'paired') ||
+        (saved.stage === 'revoking' && action !== 'revoke'))
+      throw new Error('The saved desktop link is unavailable for this request.');
+    if (action === 'revoke')
+      await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { ...saved, stage: 'revoking' } });
+  });
+  const reply = await invoke({ version: 1, action, linkToken: bearer,
+    ...(challenge ? { origin: DESKTOP_LINK_ORIGIN, challenge } : {}) }, signal);
+  return navigator.locks.request(DESKTOP_LINK_KEY, async () => {
+    const saved = await validate();
+    if (reply.state === 'denied') throw new Error('Desktop declined the request.');
+    if (reply.state === 'unavailable') throw new Error('Open and unlock the linked wallet in Desktop, then reconnect.');
+    if (action === 'revoke' && reply.state === 'unpaired') {
+      await chrome.storage.local.remove(DESKTOP_LINK_KEY);
+      localStorage.removeItem(TOKEN_KEY);
+      return 'Desktop revoked this link.';
+    }
+    if (saved.stage === 'revoking') throw new Error('Revocation still needs confirmation from Desktop.');
+    if (reply.state === 'unpaired')
+      throw new Error('This desktop wallet has no active link. Check which wallet is unlocked or disconnect this browser.');
+    if ((action === 'pair' || action === 'status') && reply.state === 'paired') {
+      if (saved.stage === 'pending') await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { ...saved, stage: 'paired' } });
+      return 'Connected to Smirk Desktop.';
+    }
+    if (action === 'signProof' && challenge && reply.state === 'signed' && saved.stage === 'paired') {
+      if (!verifyLinkProof(challenge, reply.address, reply.signature) || (saved.address && saved.address !== reply.address))
+        throw new Error('The proof does not match the linked desktop wallet.');
+      await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { ...saved, address: reply.address } });
+      return 'Desktop proved control of the BTC address.';
+    }
+    throw new Error('Desktop did not confirm the requested operation.');
+  });
+}
+
+/** An explicit local reset leaves any still-live desktop grant for the owner to revoke there. */
+export async function forgetDesktopLink(): Promise<void> {
+  await navigator.locks.request(DESKTOP_LINK_KEY, async () => {
+    await chrome.storage.local.remove(DESKTOP_LINK_KEY);
+    localStorage.removeItem(TOKEN_KEY);
+  });
+}

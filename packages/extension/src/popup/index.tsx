@@ -139,6 +139,8 @@ import { eigenCheckpointReader } from './eigenswap-checkpoint';
 import { storage, store, router, walletKeystore, sessionStorage, uiDrafts, IS_DESKTOP } from './singletons';
 import { getDesktopTransportStartup, getPrivateTransportController } from './private-transport-controller';
 import { OnboardingConnection } from './routes/onboarding-connection';
+import { DesktopLinkGate, StartDesktopLink } from './routes/desktop-link';
+import { withLocalWalletMode } from './desktop-link';
 import { writePendingImport, readPendingImport, markPendingImportAdmitted, clearPendingImport, replacePendingImportAfterReview, replacePendingCreateWithImportAfterReview, type PendingImport } from './pending-import';
 import { clearCreatedGrinOrigin, readCreatedGrinOrigin, retainCreatedGrinOrigin } from './created-grin-origin';
 import { writePendingCreate, readPendingCreate, clearPendingCreate, retainPendingCreateOrigin, type PendingCreate } from './pending-create';
@@ -2407,6 +2409,13 @@ function App() {
       <WalletGateLayout>
       <OnboardingWizard
         extensionWelcome={!IS_DESKTOP}
+        desktopLinkAction={!IS_DESKTOP && <StartDesktopLink assertEmpty={async () => {
+          if ((await walletKeystore.getState()).kind !== 'empty' || await detectLegacyWallet(storage))
+            throw new Error('Pairing requires an empty wallet profile.');
+          for (const key of ['smirk_native_settlement_quarantine_v1', 'smirk_follower_recovery_only_v1']) {
+            if ((await storage.readPresence?.(key))?.present !== false) throw new Error('Wallet recovery is active.');
+          }
+        }} />}
         welcomeFooter={<PortableFollowerRecoveryLink />}
         // Creating a wallet shows a phrase the user must save, which usually
         // means leaving this window; the action popup is destroyed on blur and
@@ -2508,11 +2517,7 @@ function App() {
               paymentPasswordRef.current === password;
             const wallet = reusable
               ? cached
-              : await openOrCreateOnboardingWallet(
-                  walletKeystore,
-                  mnemonic,
-                  password,
-                );
+              : await withLocalWalletMode(() => openOrCreateOnboardingWallet(walletKeystore, mnemonic, password));
             assertOnboardingWorkScope(scope);
             paymentPasswordRef.current = password;
             paymentWalletRef.current = wallet;
@@ -2620,11 +2625,7 @@ function App() {
           // arrives here with the user free to have changed their password or
           // their phrase in between. See `onboarding-keystore.ts` for the three
           // cases and why a keystore holding a different seed is never touched.
-          const wallet = await openOrCreateOnboardingWallet(
-            walletKeystore,
-            mnemonic,
-            password,
-          );
+          const wallet = await withLocalWalletMode(() => openOrCreateOnboardingWallet(walletKeystore, mnemonic, password));
           assertOnboardingWorkScope(scope);
           // Respect the user's stored auto-lock preference. For a brand-new
           // wallet this is normally `0` (immediate), so no session cache.
@@ -4758,13 +4759,10 @@ const backendSelectionApplied = followBackendSelection(bootBackendSelection);
 const root = document.getElementById('root');
 if (root) {
   const approvalId = parseApprovalId();
-  if (approvalId) {
-    render(<ApprovalApp approvalId={approvalId} />, root);
-  } else if (isPortableFollowerRecoveryRoute(window.location.href)) {
-    render(<PortableFollowerRecoveryEntry backendReady={backendSelectionApplied} />, root);
-  } else {
-    render(<BackendScopedApp />, root);
-  }
+  const page = approvalId ? <ApprovalApp approvalId={approvalId} />
+    : isPortableFollowerRecoveryRoute(window.location.href) ? <PortableFollowerRecoveryEntry backendReady={backendSelectionApplied} />
+    : <BackendScopedApp />;
+  render(IS_DESKTOP ? page : <DesktopLinkGate>{page}</DesktopLinkGate>, root);
 }
 
 function GrinExchangeRecovery(props: {

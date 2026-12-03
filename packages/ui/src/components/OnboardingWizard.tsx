@@ -159,6 +159,7 @@ export interface OnboardingWizardProps {
   restorePolicy?: ImportRestorePolicy;
   /** Use wallet and signing terminology specific to the browser extension. */
   extensionWelcome?: boolean;
+  desktopLinkAction?: ComponentChildren;
   /** Secondary actions shown only at the entry to the wizard. */
   welcomeFooter?: ComponentChildren;
   /**
@@ -399,6 +400,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
       )}
       {step.kind === 'welcome' && (
         <Welcome
+          desktopLinkAction={props.desktopLinkAction}
           extensionWelcome={props.extensionWelcome ?? false}
           onCreate={startCreate}
           onImport={startImport}
@@ -568,12 +570,14 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
 
 function Welcome({
   extensionWelcome,
+  desktopLinkAction,
   onCreate,
   onImport,
   onChooseBackend,
   backendPicker,
 }: {
   extensionWelcome: boolean;
+  desktopLinkAction?: ComponentChildren;
   onCreate: () => void;
   onImport: () => void;
   onChooseBackend?: () => void;
@@ -626,8 +630,9 @@ function Welcome({
           {extensionWelcome ? 'Import recovery phrase' : 'Import existing'}
         </Button>
         {extensionWelcome && <p style={{ margin: 0, fontSize: 12, lineHeight: 1.45, color: 'var(--smirk-fg-muted)' }}>
-          Import a recovery phrase to sign in this extension. Smirk Desktop signs only within the desktop app.
+          Importing gives this browser keys to the same wallet.
         </p>}
+        {desktopLinkAction}
       </div>
     </div>
   );

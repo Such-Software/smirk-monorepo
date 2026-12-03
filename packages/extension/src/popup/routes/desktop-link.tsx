@@ -1,0 +1,88 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import type { ComponentChildren } from 'preact';
+import { Button } from '@smirk/ui';
+import { DESKTOP_LINK_KEY, readDesktopLink, type DesktopLink } from '../../desktop-link-state';
+import { desktopLinkAction, forgetDesktopLink, pairingCode, startDesktopLink, supportsDesktopLink } from '../desktop-link';
+import { canHostOnboarding, openOnboardingTab } from '../onboarding-surface';
+
+export function StartDesktopLink({ assertEmpty }: { assertEmpty: () => Promise<void> }) {
+  const [error, setError] = useState('');
+  if (!supportsDesktopLink()) return null;
+  return <div>
+    <Button variant="secondary" testid="start-desktop-link" onClick={() => {
+      void startDesktopLink(assertEmpty).catch(() => setError('Pairing requires an empty browser wallet profile with writable storage.'));
+    }}>Link Desktop without a recovery phrase</Button>
+    {error && <p role="alert">{error}</p>}
+  </div>;
+}
+
+function LinkScreen({ link }: { link: DesktopLink }) {
+  const [code, setCode] = useState('');
+  const [status, setStatus] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [forget, setForget] = useState(false);
+  const current = useRef<AbortController | null>(null);
+  useEffect(() => {
+    let alive = true;
+    if (link.stage === 'pending') void pairingCode().then(value => { if (alive) setCode(value); },
+      () => { if (alive) setError('The browser link credential is missing. Remove this link and revoke it in Desktop.'); });
+    return () => { alive = false; };
+  }, [link.stage]);
+  useEffect(() => () => { current.current?.abort(); }, []);
+  function run(action: Parameters<typeof desktopLinkAction>[0]) {
+    if (current.current) return;
+    const request = new AbortController();
+    current.current = request;
+    setBusy(true); setError(''); setStatus('');
+    void desktopLinkAction(action, request.signal).then(value => {
+      if (!request.signal.aborted) setStatus(value);
+    }, reason => {
+      if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : 'Desktop request failed.');
+    }).finally(() => { if (!request.signal.aborted) { current.current = null; setBusy(false); } });
+  }
+  return <main class="native-swap-stack" style={{ padding: 20 }} data-testid="keyless-desktop-screen">
+    <h1>Desktop link</h1>
+    <p>Your wallet stays in Smirk Desktop. This browser can verify its Bitcoin address. Use Desktop for payments and swaps.</p>
+    {link.stage === 'pending' && <><p>Open the browser signer in Desktop and compare the pairing code before approving.</p>
+      {code && <p>Pairing code <strong data-testid="desktop-link-code">{code}</strong></p>}</>}
+    {canHostOnboarding() ? <>
+      {link.stage === 'pending' && <Button disabled={busy || !code} onClick={() => run('pair')}>Request desktop approval</Button>}
+      {link.stage !== 'revoking' && <Button variant="secondary" disabled={busy} onClick={() => run('status')}>Reconnect to Desktop</Button>}
+      {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('signProof')}>Verify desktop BTC address</Button>}
+    </> : <Button onClick={() => { void openOnboardingTab().catch(() => setError('Open the wallet in a browser tab to continue.')); }}>Open link in a tab</Button>}
+    {link.address && <p>Last verified desktop BTC address<br/><code style={{ overflowWrap: 'anywhere' }}>{link.address}</code></p>}
+    {busy && <p role="status">Waiting for Desktop…</p>}
+    {status && <p role="status">{status}</p>}
+    {error && <p role="alert">{error}</p>}
+    {link.stage === 'revoking' && <p>Revocation is pending. Open Desktop and retry.</p>}
+    <Button variant="secondary" disabled={busy} onClick={() => run('revoke')}>
+      {link.stage === 'revoking' ? 'Retry desktop revocation' : 'Revoke desktop link'}
+    </Button>
+    {forget ? <><p>Removing this browser copy cannot revoke a desktop grant while Desktop is offline. Remove the browser in Desktop too.</p>
+      <Button disabled={busy} onClick={() => { void forgetDesktopLink().catch(() => setError('The browser link could not be removed.')); }}>Confirm removal from browser</Button>
+      <Button variant="secondary" onClick={() => setForget(false)}>Cancel</Button></>
+      : <Button variant="secondary" disabled={busy} onClick={() => setForget(true)}>Remove from this browser only</Button>}
+  </main>;
+}
+
+export function DesktopLinkGate({ children }: { children: ComponentChildren }) {
+  const [link, setLink] = useState<DesktopLink | null | 'loading' | 'error'>('loading');
+  useEffect(() => {
+    let revision = 0;
+    const refresh = () => {
+      const expected = ++revision;
+      void readDesktopLink().then(value => { if (revision === expected) setLink(value); },
+        () => { if (revision === expected) setLink('error'); });
+    };
+    const changed = (changes: Record<string, unknown>, area: string) => {
+      if (area === 'local' && DESKTOP_LINK_KEY in changes) refresh();
+    };
+    chrome.storage.onChanged.addListener(changed);
+    refresh();
+    return () => { revision++; chrome.storage.onChanged.removeListener(changed); };
+  }, []);
+  if (link === 'loading') return <p role="status">Opening wallet…</p>;
+  if (link === 'error') return <p role="alert">The browser wallet mode could not be read. Reopen the extension.</p>;
+  return link ? <LinkScreen link={link} /> : <>{children}</>;
+}

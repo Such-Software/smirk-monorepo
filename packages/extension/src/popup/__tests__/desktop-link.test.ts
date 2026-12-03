@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { secp256k1 } from '@noble/curves/secp256k1';
+import { btcAddress, signBitcoinMessage } from '@smirk/core';
+import { DESKTOP_LINK_KEY, DESKTOP_LINK_ORIGIN, readDesktopLink } from '../../desktop-link-state';
+import { desktopLinkAction, pairingCode, startDesktopLink, verifyLinkProof, withLocalWalletMode } from '../desktop-link';
+
+test('empty browser pairing, signed identity, reconnect, and retryable revocation', async () => {
+  const storage: Record<string, unknown> = {};
+  const secrets = new Map<string, string>();
+  const secret = secp256k1.utils.randomPrivateKey();
+  const address = btcAddress(secp256k1.getPublicKey(secret));
+  let nativeState = 'paired';
+  let calls = 0;
+  const mock = (key: string, value: unknown) => Object.defineProperty(globalThis, key, { configurable: true, value });
+  mock('location', { origin: DESKTOP_LINK_ORIGIN });
+  mock('navigator', { platform: 'MacIntel', userAgent: 'Chrome/130', locks: { request: (_: string, work: () => unknown) => work() } });
+  mock('localStorage', { setItem: (k: string, v: string) => secrets.set(k, v), getItem: (k: string) => secrets.get(k), removeItem: (k: string) => secrets.delete(k) });
+  mock('chrome', {
+    storage: { local: { get: async () => storage, set: async (v: object) => Object.assign(storage, v), remove: async (k: string) => { delete storage[k]; } } },
+    permissions: { request: async () => true },
+    runtime: { id: DESKTOP_LINK_ORIGIN.split('/').at(-1), connectNative(host: string) {
+      assert.equal(host, 'cash.smirk.wallet_signer');
+      let receive: (reply: unknown) => void;
+      return {
+        onMessage: { addListener: (fn: typeof receive) => { receive = fn; }, removeListener() {} },
+        onDisconnect: { addListener() {}, removeListener() {} }, disconnect() {},
+        postMessage(payload: { action: string; challenge?: string; linkToken: string; origin?: string }) {
+          calls++;
+          assert.ok([...secrets.values()].includes(payload.linkToken));
+          if (payload.action === 'signProof') {
+            assert.equal(payload.origin, DESKTOP_LINK_ORIGIN);
+            const msg = 'Smirk desktop link proof v1\nOrigin: ' + payload.origin + '\nChallenge: ' + payload.challenge;
+            const signature = signBitcoinMessage(msg, secret);
+            assert.equal(verifyLinkProof('invalid', address, signature), false);
+            assert.equal(verifyLinkProof('0'.repeat(64), address, signature), false);
+            queueMicrotask(() => receive({ version: 1, state: 'signed', asset: 'btc', address, signature }));
+          } else queueMicrotask(() => receive({ version: 1, state: nativeState }));
+        },
+      };
+    } },
+  });
+  const act = (action: Parameters<typeof desktopLinkAction>[0]) => desktopLinkAction(action, new AbortController().signal);
+  await assert.rejects(startDesktopLink(async () => { throw Error('existing wallet'); }), /existing wallet/);
+  assert.equal(await readDesktopLink(), null);
+  await startDesktopLink(async () => {});
+  const code = await pairingCode();
+  assert.match(code, /^[a-f0-9]{8}$/);
+  await startDesktopLink(async () => { throw Error('unreachable'); });
+  assert.equal(await pairingCode(), code);
+  assert.equal(calls, 0);
+  await assert.rejects(withLocalWalletMode(async () => {}), /Disconnect/);
+  nativeState = 'denied';
+  await assert.rejects(act('pair'), /declined/);
+  assert.equal((await readDesktopLink())?.stage, 'pending');
+  nativeState = 'paired';
+  await act('pair');
+  await act('status');
+  await act('signProof');
+  assert.deepEqual(storage[DESKTOP_LINK_KEY], { stage: 'paired', address });
+  nativeState = 'unavailable';
+  await assert.rejects(act('revoke'), /unlock/);
+  assert.equal((await readDesktopLink())?.stage, 'revoking');
+  await assert.rejects(act('signProof'), /unavailable/);
+  nativeState = 'unpaired';
+  await act('revoke');
+  assert.equal(await readDesktopLink(), null);
+  assert.equal(secrets.size, 0);
+});
