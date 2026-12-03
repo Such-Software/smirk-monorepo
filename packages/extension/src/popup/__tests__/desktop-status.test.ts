@@ -42,6 +42,8 @@ test('desktop status requests only the one permitted operation and verifies the 
   Object.defineProperty(g, 'chrome', { configurable: true, value: denied.api });
   assert.equal(await probeDesktopStatus(new AbortController().signal), 'denied');
   assert.equal(denied.calls.length, 1);
+  await assert.rejects(probeDesktopStatus(AbortSignal.abort()), { name: 'AbortError' });
+  assert.equal(denied.calls.length, 1, 'a closed screen must never request browser permission');
   const missing = browser();
   Object.defineProperty(g, 'chrome', { configurable: true, value: missing.api });
   const result = probeDesktopStatus(new AbortController().signal);

@@ -45,8 +45,8 @@ export function BrowserStatusSettings() {
   };
   return <section aria-label="Browser extension status">
     <h2>Browser extension status</h2>
-    <p>{enabled ? 'The Smirk extension in every registered browser can check that Desktop is running until you stop sharing or quit.'
-      : 'Choose a browser to register. Turning on sharing lets the Smirk extension in every registered browser see when Desktop is running. The extension can check status with any wallet, even before setup. Payments are signed in the wallet that starts them.'}</p>
+    <p>{enabled ? 'Status sharing is on until you quit Desktop.'
+      : enabled === false ? 'Let the extension check whether Desktop is running.' : error ? '' : 'Checking status sharing…'}</p>
     {enabled === false && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
       <Button disabled={busy} onClick={() => void change('chrome')}>Allow Chrome</Button>
       <Button disabled={busy} onClick={() => void change('brave')}>Allow Brave</Button>
@@ -56,7 +56,7 @@ export function BrowserStatusSettings() {
     </div>}
     {enabled && <Button disabled={busy} onClick={() => void change('off')}>Stop sharing status</Button>}
     {enabled && <div>
-      <p>Registered Smirk extensions can ask which chains your current backend enables. This read uses desktop Tor.</p>
+      <p>Share your server’s supported coins through Desktop Tor.</p>
       <Button disabled={busy} onClick={() => void toggleRead()}>{read ? 'Stop sharing backend chains' : 'Allow backend chain checks'}</Button>
     </div>}
     {error && <p role="alert">{error}</p>}

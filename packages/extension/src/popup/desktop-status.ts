@@ -39,6 +39,7 @@ export function probeDesktopChains(signal: AbortSignal): Promise<ChainRead> {
 
 async function nativeRead<T>(signal: AbortSignal, action: string, parse: (raw: unknown) => T, timeout: number):
   Promise<T | 'reopen' | 'denied' | 'host-unavailable' | 'timeout'> {
+  signal.throwIfAborted();
   try {
     if (!await chrome.permissions.request({ permissions: ['nativeMessaging'] })) return 'denied';
   } catch { return 'denied'; }
