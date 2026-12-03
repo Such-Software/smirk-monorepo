@@ -74,6 +74,14 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   nativeState = 'paired';
   await act('pair');
   await act('status');
+  nativeState = 'pairedTor';
+  await act('requireTor');
+  assert.equal((await readDesktopLink())?.requireTor,true);
+  nativeState = 'torRequired';
+  await assert.rejects(act('status'),/requires Tor/);
+  nativeState = 'paired';
+  await act('useDesktopNetwork');
+  assert.equal((await readDesktopLink())?.requireTor,undefined);
   await act('signProof');
   assert.equal(await act('receivePrimaryBtc'), address);
   const draft = (recipient: string, amountSats: string) => desktopLinkAction('openBtcPaymentDraft', new AbortController().signal, { recipient, amountSats });

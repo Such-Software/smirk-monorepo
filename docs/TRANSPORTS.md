@@ -24,6 +24,8 @@ reuses their work items; it does not restate them.
 - Opening Swaps returns to an active Desktop swap when available. New trades and recovery use the normal Desktop screens.
 - A paired website can request a Bitcoin sign-in challenge or a Nostr public key. Desktop can also approve individual Nostr text notes (kind 1) and reactions (kind 7). Approval applies to the requesting site and action.
 
+Select **Require Desktop Tor** when pairing to pause linked wallet actions whenever Desktop's Tor route is unavailable. Desktop saves this preference with its pairing grant and checks the route again after approval. An existing link can change the setting under **Network**, with confirmation in Desktop. Payments and swaps that the user continues in Desktop follow Desktop’s network setting.
+
 A linked browser can read market prices and public relay notes under **Read through Desktop Tor**. Desktop uses its selected backend for prices and relay discovery, then reads signed kind-1 notes over a native Tor WebSocket. These reads require an unlocked, paired Desktop wallet with Tor connected. The extension blocks direct wallet HTTP requests and relay sockets while linked. Websites opened in ordinary browser tabs use the browser's normal connection.
 
 Desktop status sharing is a separate permission for checking whether the app is running.

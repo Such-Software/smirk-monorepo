@@ -126,7 +126,7 @@ fn request_for(browser: Browser, bytes: &[u8]) -> io::Result<Request> {
         {
             ()
         }
-        "pair" | "status" | "revoke" | "readTorMarket" | "readTorFeed" if w.origin.is_none() && w.challenge.is_none() => (),
+        "pair" | "pairTor" | "requireTor" | "useDesktopNetwork" | "status" | "revoke" | "readTorMarket" | "readTorFeed" if w.origin.is_none() && w.challenge.is_none() => (),
         "receivePrimaryBtc"
             if w.origin.as_deref() == Some(browser.identity())
                 && w.challenge.as_deref().is_some_and(hex32) =>
@@ -574,7 +574,7 @@ fn finish(
                 }
             }
 
-        "paired" | "unpaired" | "denied" | "unavailable" | "draftOpened" | "swapOpened"
+        "paired" | "pairedTor" | "torRequired" | "unpaired" | "denied" | "unavailable" | "draftOpened" | "swapOpened"
             if reply.version == 1
                 && reply.asset.is_none()
                 && reply.address.is_none()

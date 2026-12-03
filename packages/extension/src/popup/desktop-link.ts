@@ -75,8 +75,8 @@ export async function startDesktopLink(assertEmptyProfile: () => Promise<void>):
   });
 }
 
-type Action = 'pair' | 'status' | 'signProof' | 'receivePrimaryBtc' | 'openBtcPaymentDraft' | 'openSwap' | 'revoke' | 'readTorMarket' | 'readTorFeed';
-type Reply = { state: 'paired' | 'unpaired' | 'unavailable' | 'denied' | 'draftOpened' | 'swapOpened' } |
+type Action = 'pair' | 'pairTor' | 'requireTor' | 'useDesktopNetwork' | 'status' | 'signProof' | 'receivePrimaryBtc' | 'openBtcPaymentDraft' | 'openSwap' | 'revoke' | 'readTorMarket' | 'readTorFeed';
+type Reply = { state: 'paired' | 'pairedTor' | 'torRequired' | 'unpaired' | 'unavailable' | 'denied' | 'draftOpened' | 'swapOpened' } |
   { state: 'nostrIdentity'; pubkey:string } | { state:'nostrSigned';pubkey:string;sig:string } |
   { state: 'torRead'; report: string } |
   { state: 'signed' | 'receiveAddress'; address: string; signature: string };
@@ -93,7 +93,7 @@ function parseReply(value: unknown): Reply {
         typeof r.report === 'string' && r.report.length > 0 && new TextEncoder().encode(r.report).length <= 1024)
       return {state:'torRead',report:r.report};
     if (r.version === 1 && Object.keys(r).length === 2 &&
-        (r.state === 'paired' || r.state === 'unpaired' || r.state === 'unavailable' || r.state === 'denied' || r.state === 'draftOpened' || r.state === 'swapOpened'))
+        (r.state === 'paired' || r.state === 'pairedTor' || r.state === 'torRequired' || r.state === 'unpaired' || r.state === 'unavailable' || r.state === 'denied' || r.state === 'draftOpened' || r.state === 'swapOpened'))
       return { state: r.state };
     if (r.version === 1 && Object.keys(r).length === 5 && (r.state === 'signed' || r.state === 'receiveAddress') && r.asset === 'btc' &&
         typeof r.address === 'string' && /^bc1q[a-z0-9]{38}$/.test(r.address) &&
@@ -154,7 +154,9 @@ function invoke(payload: object, signal: AbortSignal): Promise<Reply> {
 export async function desktopLinkAction(action: Action, signal: AbortSignal, draft?: { recipient: string; amountSats: string }): Promise<string> {
   if (!supportsDesktopLink()) throw new Error('Desktop pairing is unavailable in this browser.');
   // Request optional browser permission inside the initiating click, before any storage read.
-  if (action === 'pair' && !await chrome.permissions.request({ permissions: ['nativeMessaging'] }))
+  const pairing = action === 'pair' || action === 'pairTor';
+  const changeNetwork = action === 'requireTor' || action === 'useDesktopNetwork';
+  if (pairing && !await chrome.permissions.request({ permissions: ['nativeMessaging'] }))
     throw new Error('Browser access to the desktop signer was denied.');
   const bearer = token();
   const validate = async () => {
@@ -174,8 +176,8 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal, dra
   const challenge = needsApproval ? freshHex() : undefined;
   await navigator.locks.request(DESKTOP_LINK_KEY, async () => {
     const saved = await validate();
-    if ((action === 'pair' && saved.stage !== 'pending') ||
-        ((needsApproval || torRead) && saved.stage !== 'paired') ||
+    if ((pairing && saved.stage !== 'pending') ||
+        ((needsApproval || torRead || changeNetwork) && saved.stage !== 'paired') ||
         (saved.stage === 'revoking' && action !== 'revoke'))
       throw new Error('The saved desktop link is unavailable for this request.');
     if (action === 'revoke')
@@ -186,6 +188,7 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal, dra
     ...(challenge ? { origin: currentDesktopLinkIdentity(), challenge } : {}) }, signal);
   return navigator.locks.request(DESKTOP_LINK_KEY, async () => {
     const saved = await validate();
+    if (reply.state === 'torRequired') throw new Error('This link requires Tor. Connect Tor in Desktop, then try again.');
     if (reply.state === 'denied') throw new Error('Desktop declined the request.');
     if (torRead && reply.state === 'unavailable') throw new Error('Could not read through Tor. Check Desktop is unlocked, Tor is connected and the wallet server is available.');
     if (reply.state === 'unavailable') throw new Error('Open and unlock the linked wallet in Desktop, then reconnect.');
@@ -199,9 +202,17 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal, dra
     if (saved.stage === 'revoking') throw new Error('Revocation still needs confirmation from Desktop.');
     if (reply.state === 'unpaired')
       throw new Error('This desktop wallet has no active link. Check which wallet is unlocked or disconnect this browser.');
-    if ((action === 'pair' || action === 'status') && reply.state === 'paired') {
-      if (saved.stage === 'pending') await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { ...saved, stage: 'paired' } });
-      return 'Connected to Smirk Desktop.';
+    if ((pairing || changeNetwork || action === 'status') && (reply.state === 'paired' || reply.state === 'pairedTor')) {
+      const required = reply.state === 'pairedTor';
+      if ((action === 'pairTor' || action === 'requireTor') && !required)
+        throw new Error('Desktop did not confirm the Tor requirement. Reconnect to check this link.');
+      if (action === 'useDesktopNetwork' && required)
+        throw new Error('Desktop still requires Tor for this link.');
+      if (saved.stage === 'pending' || Boolean(saved.requireTor) !== required) {
+        const {requireTor: _old, ...unchanged} = saved;
+        await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { ...unchanged, stage: 'paired', ...(required && {requireTor:true}) } });
+      }
+      return required ? 'Connected to Smirk Desktop. This link requires Tor.' : 'Connected to Smirk Desktop.';
     }
     if (action === 'openSwap' && saved.stage === 'paired' && reply.state === 'swapOpened')
       return 'Swaps is open in Desktop.';

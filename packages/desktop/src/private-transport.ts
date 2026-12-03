@@ -25,10 +25,13 @@ import { advertisedOnionRoute, providerRoutes, resolveProviderRoute, routeUrl, t
 export { routeUrl } from '@smirk/core';
 export type { BackendRoutes, TorChoice, TorStatusView as TorStatus } from '@smirk/core';
 
+import type { LinkedTorSession } from './linked-tor-policy';
 import { readLinkedTor, type LinkedTorRead } from './linked-tor-reads';
 
 // Present only while the desktop has installed a native Tor route.
 let linkedRead: ((action: LinkedTorRead, signal: AbortSignal) => Promise<string>) | undefined;
+let captureSession: (() => LinkedTorSession) | undefined;
+export const captureLinkedTorSession = () => captureSession?.();
 export async function linkedTorRead(action: LinkedTorRead, signal: AbortSignal): Promise<string> {
   if (!linkedRead) throw Error('Enable Tor in Desktop Connections.');
   return linkedRead(action, signal);
@@ -180,8 +183,10 @@ export async function installPrivateTransport(
 ): Promise<'absent' | 'off' | 'on' | 'failed'> {
   const commands = torCommands(invoke);
   linkedRead = undefined;
+  captureSession = undefined;
   const closeRoutes = () => {
     linkedRead = undefined;
+    captureSession = undefined;
     target.setTransport(refuseAll);
     setPrivateHttpRoute(refuseAll);
     setWalletFetchRoute(refuseAll);
@@ -290,6 +295,8 @@ export async function installPrivateTransport(
   /** Starts Tor. Requests made meanwhile wait for it, then go over Tor;
    *  if it fails they fail. None goes out directly. */
   const start = async (choice: TorChoice, remember = false): Promise<TorStatus> => {
+    linkedRead = undefined;
+    captureSession = undefined;
     const startup = (async () => {
       if (remember) await store.set(choice);
       await egress?.enter();
@@ -330,14 +337,24 @@ export async function installPrivateTransport(
     );
     try {
       const result = await startup;
-      linkedRead = async (action, signal) => {
+      const capture = (): LinkedTorSession => {
         const generation = routeGeneration;
         const canonical = target.getBaseUrl();
-        const current = () => {
-          signal.throwIfAborted();
-          if (generation !== routeGeneration || canonical !== target.getBaseUrl()) throw Error('Wallet route changed.');
+        const assertCurrent = () => {
+          if (capture !== captureSession || generation !== routeGeneration || canonical !== target.getBaseUrl()) throw Error('Wallet route changed.');
         };
-        if ((await commands.status()).state !== 'ready') throw Error('Desktop Tor is unavailable.');
+        return {assertCurrent, async ready() {
+          assertCurrent();
+          if ((await commands.status()).state !== 'ready') throw Error('Desktop Tor is unavailable.');
+          assertCurrent();
+        }};
+      };
+      captureSession = capture;
+      linkedRead = async (action, signal) => {
+        const route = capture();
+        const canonical = target.getBaseUrl();
+        const current = () => { signal.throwIfAborted(); route.assertCurrent(); };
+        await route.ready();
         current();
         const answer = await readLinkedTor(action, {
           get: (path, signal) => {
@@ -384,6 +401,7 @@ export async function installPrivateTransport(
       unsubscribe = null;
       ++routeGeneration;
       linkedRead = undefined;
+      captureSession = undefined;
       const status = await commands.disable();
       await store.set(null);
       disableRoutes();

@@ -33,6 +33,7 @@ export function StartDesktopLink({ assertEmpty }: { assertEmpty: () => Promise<v
 }
 
 function LinkScreen({ link }: { link: DesktopLink }) {
+  const [pairWithTor, setPairWithTor] = useState(false);
   const [code, setCode] = useState('');
   const [status, setStatus] = useState('');
   const [receiveAddress, setReceiveAddress] = useState('');
@@ -72,13 +73,20 @@ function LinkScreen({ link }: { link: DesktopLink }) {
     {link.stage === 'pending' && <><p>In Desktop → Connections, register your browser for pairing. Match the code before approving.</p>
       {code && <p>Pairing code <strong data-testid="desktop-link-code">{code}</strong></p>}</>}
     {canHostOnboarding() ? <>
-      {link.stage === 'pending' && <Button disabled={busy || !code} onClick={() => run('pair')}>Request desktop approval</Button>}
+      {link.stage === 'pending' && <>
+        <label><input type="checkbox" checked={pairWithTor} disabled={busy} onChange={e => setPairWithTor(e.currentTarget.checked)} /> Require Desktop Tor</label>
+        <Button disabled={busy || !code} onClick={() => run(pairWithTor ? 'pairTor' : 'pair')}>Request desktop approval</Button>
+      </>}
       {link.stage !== 'revoking' && <Button variant="secondary" disabled={busy} onClick={() => run('status')}>Reconnect to Desktop</Button>}
       {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('signProof')}>Verify desktop BTC address</Button>}
       {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('receivePrimaryBtc')}>Request primary BTC receive address</Button>}
       {link.stage === 'paired' && <Button variant="secondary" disabled={busy} onClick={() => run('openSwap')}>Open swaps in Desktop</Button>}
       {link.stage === 'paired' && <details>
-        <summary>Read through Desktop Tor</summary>
+        <summary>{link.requireTor ? 'Network · Desktop Tor required' : 'Network'}</summary>
+        <Button variant="secondary" disabled={busy} onClick={() => run(link.requireTor ? 'useDesktopNetwork' : 'requireTor')}>
+          {link.requireTor ? 'Use Desktop network setting' : 'Require Desktop Tor'}
+        </Button>
+        <p>Read through Desktop Tor</p>
         <Button variant="secondary" disabled={busy} onClick={() => run('readTorMarket')}>Market prices</Button>
         <Button variant="secondary" disabled={busy} onClick={() => run('readTorFeed')}>Public relay notes</Button>
       </details>}

@@ -12,6 +12,7 @@ export function isDesktopExtensionIdentity(origin: string | null): boolean {
 export interface DesktopLink {
   stage: 'pending' | 'paired' | 'revoking';
   address?: string;
+  requireTor?: true;
 }
 
 export async function readDesktopLink(): Promise<DesktopLink | null> {
@@ -20,6 +21,7 @@ export async function readDesktopLink(): Promise<DesktopLink | null> {
   const link: unknown = values[DESKTOP_LINK_KEY];
   if (link && typeof link === 'object' && 'stage' in link &&
       (link.stage === 'pending' || link.stage === 'paired' || link.stage === 'revoking') &&
+      (!('requireTor' in link) || link.requireTor === true) &&
       (!('address' in link) || typeof link.address === 'string' && /^bc1q[a-z0-9]{38}$/.test(link.address)))
     return link as DesktopLink;
   throw new Error('The saved desktop link could not be read.');

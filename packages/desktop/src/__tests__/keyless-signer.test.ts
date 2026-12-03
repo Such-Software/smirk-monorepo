@@ -133,3 +133,38 @@ test('only the paired and unchanged wallet may return a bounded Tor read', async
   assert.equal((await resolveSignerRequest(req, {...adapter,torRead:async()=>{ throw Error('Tor off'); }}, signal)).state, 'unavailable');
   assert.equal((await resolveSignerRequest(req, {...adapter,torRead:async()=>{ await deps.save(); return 'X'; }}, signal)).state, 'unpaired');
 });
+
+test('Desktop persists the browser Tor requirement and rechecks it through authorization', async () => {
+  const deps = harness(), hash = randomBytes(32).toString('hex'), signal = new AbortController().signal;
+  const strictPair = request('pairTor',hash);
+  assert.equal((await resolveSignerRequest(strictPair,deps,signal)).state,'pairedTor');
+  assert.equal((await deps.grant())?.requireTor,true);
+  assert.equal((await resolveSignerRequest(request('status',hash),deps,signal)).state,'pairedTor');
+  const proof = request('signProof',hash);
+  let approved = 0, authorized = 0;
+  let epoch = 1, connected = false;
+  const adapter = {...deps,
+    approve:async()=>{approved++;return true;},
+    authorize:async()=>{authorized++;},
+    captureTor:()=> {
+      const captured=epoch;
+      return {assertCurrent(){if(captured!==epoch) throw Error('route changed');},
+        async ready(){if(!connected) throw Error('Tor offline');}};
+    },
+  };
+  assert.equal((await resolveSignerRequest(proof,adapter,signal)).state,'torRequired');
+  assert.equal((await resolveSignerRequest({...proof,action:'openSwap'},adapter,signal)).state,'torRequired');
+  assert.equal((await resolveSignerRequest({...proof,action:'shareNostrIdentity',origin:'https://notes.example'},adapter,signal)).state,'torRequired');
+  assert.equal(approved,0);
+  connected=true;
+  assert.equal((await resolveSignerRequest(proof,{...adapter,approve:async()=>{approved++;epoch++;return true;}},signal)).state,'torRequired');
+  assert.equal(authorized,0);
+  assert.equal((await resolveSignerRequest(proof,{...adapter,authorize:async()=>{authorized++;connected=false;}},signal)).state,'torRequired');
+  connected=true;
+  assert.equal((await resolveSignerRequest(proof,adapter,signal)).state,'signed');
+  const relax = request('useDesktopNetwork',hash);
+  assert.equal((await resolveSignerRequest(relax,{...adapter,approve:async()=>false},signal)).state,'denied');
+  assert.equal((await deps.grant())?.requireTor,true);
+  assert.equal((await resolveSignerRequest(relax,adapter,signal)).state,'paired');
+  assert.deepEqual(await deps.grant(),{linkHash:hash,fingerprint:wallet.fingerprint});
+});
