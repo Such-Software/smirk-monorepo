@@ -74,6 +74,8 @@ export function BottomNav({ orientation = 'horizontal', badges, connections = fa
     ? [...feedTabs.slice(0, -1), CONNECTIONS_TAB, ...feedTabs.slice(-1)] : feedTabs;
   const tabs = isBrowseAvailable() ? [...mainTabs, BROWSE_TAB] : mainTabs;
 
+  const focusableTab = tabs.some(tab => tab.id === activeTab) ? activeTab : tabs[0]!.id;
+
   return (
     <nav
       class="smirk-bottom-nav"
@@ -86,6 +88,26 @@ export function BottomNav({ orientation = 'horizontal', badges, connections = fa
         flex: isVertical ? 1 : 'none',
       }}
       role="tablist"
+      aria-label="Wallet navigation"
+      aria-orientation={orientation}
+      onKeyDown={event => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+        const index = buttons.indexOf(event.target as HTMLButtonElement);
+        if (index < 0) return;
+        const forward = isVertical ? 'ArrowDown' : 'ArrowRight';
+        const back = isVertical ? 'ArrowUp' : 'ArrowLeft';
+        let next: number;
+        switch (event.key) {
+          case forward: next = (index + 1) % buttons.length; break;
+          case back: next = (index + buttons.length - 1) % buttons.length; break;
+          case 'Home': next = 0; break;
+          case 'End': next = buttons.length - 1; break;
+          default: return;
+        }
+        event.preventDefault();
+        buttons[next]?.focus();
+      }}
     >
       {tabs.map((t) => {
         const active = t.id === activeTab;
@@ -105,6 +127,7 @@ export function BottomNav({ orientation = 'horizontal', badges, connections = fa
             key={t.id}
             role="tab"
             aria-selected={active}
+            tabIndex={t.id === focusableTab ? 0 : -1}
             data-testid={`nav-tab-${t.id}`}
             onClick={onTabClick}
             class={['smirk-bottom-nav__tab', active && 'smirk-bottom-nav__tab--active']

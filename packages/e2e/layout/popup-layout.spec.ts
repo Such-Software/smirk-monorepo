@@ -361,3 +361,20 @@ for (const theme of ['default', 'winxp']) {
     }
   }
 }
+
+test('wallet navigation supports keyboard movement in sidebar and bottom bar', async ({ page }) => {
+  for (const [width, surface, forward] of [[1024, 'desktop', 'ArrowDown'], [390, 'popup', 'ArrowRight']] as const) {
+    await page.setViewportSize({ width, height: 720 });
+    await open(page, surface === 'desktop' ? { surface } : { layout: 'popup' });
+    const home = page.getByTestId('nav-tab-home');
+    const swap = page.getByTestId('nav-tab-swap');
+    await home.focus();
+    await page.keyboard.press(forward);
+    await expect(swap).toBeFocused();
+    await expect(home).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Enter');
+    await expect(swap).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Home');
+    await expect(home).toBeFocused();
+  }
+});

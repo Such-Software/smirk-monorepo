@@ -97,7 +97,7 @@ make test
 
 `make test` fans out to `cargo test --workspace` and `npm test --workspaces`, and neither half passes on a bare checkout: the first includes the vendored monero-oxide subtrees' daemon-RPC integration tests, which need a monerod at 127.0.0.1:18081, and the second includes `@smirk/e2e`, whose Playwright suite needs a browser, a running backend and an extension built against it. The gate is `cargo test --workspace --lib` plus `npm test` per unit package.
 
-CI runs on Gitea runners: see [.gitea/workflows/ci.yml](.gitea/workflows/ci.yml). It builds the WASM bundle and the TypeScript workspace with `make wasm` and `make libs`, but the Rust jobs call `cargo check --workspace --all-targets`, `cargo test --workspace --lib` and `cargo clippy` directly, so the vendored subtrees' daemon-RPC integration tests and upstream lint style do not gate the build. GitHub is a publication target. This source tree contains no executable GitHub Actions workflows; publication uses verified Gitea candidates.
+The [desktop build workflow](.gitea/workflows/desktop-build.yml) packages the desktop apps and browser extensions.
 
 ## Reproducible from source
 
@@ -115,17 +115,6 @@ Reviewers rebuild from the exact source archive and recorded toolchain. Reproduc
 
 MIT. See [LICENSE](LICENSE).
 
-## Maintenance checklist
+## Peer-to-peer swaps
 
-- [ ] Behavior and commands match the current source.
-- [ ] Verification and failure conditions are described.
-- [ ] Planned work is distinguished from available features.
-- [ ] No private operational evidence or credential values are included.
-
-### Native peer-to-peer candidate status
-
-Public native swap authoring is closed. Separately admitted private tests are
-experimental and do not establish public release readiness. A swap needs its
-recovery file in addition to the seed and timely chain observation through the
-refund and swipe deadlines; no unattended background recovery is promised. See
-[settlement scope and qualification](docs/SWAP_SETTLEMENT.md) before any test.
+BasicSwap supports LTC/WOW and BTC/XMR in beta. Availability depends on the pair, role and platform. Keep the swap recovery file alongside your wallet backup, and watch the deadlines shown in the trade. See [peer-to-peer swaps and recovery](docs/P2P_SWAPS.md).
