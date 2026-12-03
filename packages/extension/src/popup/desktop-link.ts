@@ -1,5 +1,5 @@
 import { secp256k1 } from '@noble/curves/secp256k1';
-import { bitcoinMessageHash, btcAddress, bytesToHex } from '@smirk/core';
+import { bitcoinMessageHash, btcAddress, bytesToHex, isValidBtcAddress } from '@smirk/core';
 import { DESKTOP_LINK_KEY, DESKTOP_LINK_ORIGIN, readDesktopLink } from '../desktop-link-state';
 import { supportsDesktopStatus } from './desktop-status';
 
@@ -47,15 +47,15 @@ export async function startDesktopLink(assertEmptyProfile: () => Promise<void>):
   });
 }
 
-type Action = 'pair' | 'status' | 'signProof' | 'receivePrimaryBtc' | 'revoke';
-type Reply = { state: 'paired' | 'unpaired' | 'unavailable' | 'denied' } |
+type Action = 'pair' | 'status' | 'signProof' | 'receivePrimaryBtc' | 'openBtcPaymentDraft' | 'revoke';
+type Reply = { state: 'paired' | 'unpaired' | 'unavailable' | 'denied' | 'draftOpened' } |
   { state: 'signed' | 'receiveAddress'; address: string; signature: string };
 
 function parseReply(value: unknown): Reply {
   if (value && typeof value === 'object') {
     const r = value as Record<string, unknown>;
     if (r.version === 1 && Object.keys(r).length === 2 &&
-        (r.state === 'paired' || r.state === 'unpaired' || r.state === 'unavailable' || r.state === 'denied'))
+        (r.state === 'paired' || r.state === 'unpaired' || r.state === 'unavailable' || r.state === 'denied' || r.state === 'draftOpened'))
       return { state: r.state };
     if (r.version === 1 && Object.keys(r).length === 5 && (r.state === 'signed' || r.state === 'receiveAddress') && r.asset === 'btc' &&
         typeof r.address === 'string' && /^bc1q[a-z0-9]{38}$/.test(r.address) &&
@@ -112,7 +112,7 @@ function invoke(payload: object, signal: AbortSignal): Promise<Reply> {
   });
 }
 
-export async function desktopLinkAction(action: Action, signal: AbortSignal): Promise<string> {
+export async function desktopLinkAction(action: Action, signal: AbortSignal, draft?: { recipient: string; amountSats: string }): Promise<string> {
   if (!supportsDesktopLink()) throw new Error('Desktop pairing is unavailable in this browser.');
   // Request optional browser permission inside the initiating click, before any storage read.
   if (action === 'pair' && !await chrome.permissions.request({ permissions: ['nativeMessaging'] }))
@@ -124,17 +124,25 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal): Pr
     if (!saved || token() !== bearer) throw new Error('The desktop link changed. Reopen the extension.');
     return saved;
   };
-  const challenge = (action === 'signProof' || action === 'receivePrimaryBtc') ? freshHex() : undefined;
+  const needsApproval = action === 'signProof' || action === 'receivePrimaryBtc' || action === 'openBtcPaymentDraft';
+  if (action === 'openBtcPaymentDraft') {
+    if (!draft || draft.recipient.length > 90 || !isValidBtcAddress(draft.recipient))
+      throw new Error('Enter a valid Bitcoin mainnet recipient address.');
+    if (!/^[1-9][0-9]{0,15}$/.test(draft.amountSats) || BigInt(draft.amountSats) > 2_100_000_000_000_000n)
+      throw new Error('Enter a positive whole number of satoshis within the Bitcoin supply.');
+  }
+  const challenge = needsApproval ? freshHex() : undefined;
   await navigator.locks.request(DESKTOP_LINK_KEY, async () => {
     const saved = await validate();
     if ((action === 'pair' && saved.stage !== 'pending') ||
-        ((action === 'signProof' || action === 'receivePrimaryBtc') && saved.stage !== 'paired') ||
+        (needsApproval && saved.stage !== 'paired') ||
         (saved.stage === 'revoking' && action !== 'revoke'))
       throw new Error('The saved desktop link is unavailable for this request.');
     if (action === 'revoke')
       await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { ...saved, stage: 'revoking' } });
   });
   const reply = await invoke({ version: 1, action, linkToken: bearer,
+    ...(action === 'openBtcPaymentDraft' && draft ? { recipient: draft.recipient, amountSats: draft.amountSats } : {}),
     ...(challenge ? { origin: DESKTOP_LINK_ORIGIN, challenge } : {}) }, signal);
   return navigator.locks.request(DESKTOP_LINK_KEY, async () => {
     const saved = await validate();
@@ -152,6 +160,8 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal): Pr
       if (saved.stage === 'pending') await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { ...saved, stage: 'paired' } });
       return 'Connected to Smirk Desktop.';
     }
+    if (action === 'openBtcPaymentDraft' && saved.stage === 'paired' && reply.state === 'draftOpened')
+      return 'Draft opened in Desktop. Review fees and confirm there.';
     if (challenge && saved.stage === 'paired' && ((action === 'signProof' && reply.state === 'signed') ||
         (action === 'receivePrimaryBtc' && reply.state === 'receiveAddress'))) {
       if (!verifyLinkProof(challenge, reply.address, reply.signature, action === 'receivePrimaryBtc') || (saved.address && saved.address !== reply.address))

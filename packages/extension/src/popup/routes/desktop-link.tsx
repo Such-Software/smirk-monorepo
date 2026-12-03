@@ -22,6 +22,8 @@ function LinkScreen({ link }: { link: DesktopLink }) {
   const [status, setStatus] = useState('');
   const [receiveAddress, setReceiveAddress] = useState('');
   const [error, setError] = useState('');
+  const [recipient, setRecipient] = useState('');
+  const [amountSats, setAmountSats] = useState('');
   const [busy, setBusy] = useState(false);
   const [forget, setForget] = useState(false);
   const current = useRef<AbortController | null>(null);
@@ -37,10 +39,13 @@ function LinkScreen({ link }: { link: DesktopLink }) {
     const request = new AbortController();
     current.current = request;
     setBusy(true); setError(''); setStatus(''); setReceiveAddress('');
-    void desktopLinkAction(action, request.signal).then(value => {
+    void desktopLinkAction(action, request.signal, action === 'openBtcPaymentDraft' ? { recipient: recipient.trim(), amountSats: amountSats.trim() } : undefined).then(value => {
       if (!request.signal.aborted) {
         if (action === 'receivePrimaryBtc') setReceiveAddress(value);
-        else setStatus(value);
+        else {
+          setStatus(value);
+          if (action === 'openBtcPaymentDraft') { setRecipient(''); setAmountSats(''); }
+        }
       }
     }, reason => {
       if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : 'Desktop request failed.');
@@ -56,6 +61,14 @@ function LinkScreen({ link }: { link: DesktopLink }) {
       {link.stage !== 'revoking' && <Button variant="secondary" disabled={busy} onClick={() => run('status')}>Reconnect to Desktop</Button>}
       {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('signProof')}>Verify desktop BTC address</Button>}
       {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('receivePrimaryBtc')}>Request primary BTC receive address</Button>}
+      {link.stage === 'paired' && <details>
+        <summary>Prepare a Bitcoin payment</summary>
+        <form onSubmit={event => { event.preventDefault(); run('openBtcPaymentDraft'); }}>
+          <label>Recipient BTC address<input required value={recipient} disabled={busy} onInput={event => setRecipient(event.currentTarget.value)} /></label>
+          <label>Amount in satoshis<input required inputMode="numeric" value={amountSats} disabled={busy} onInput={event => setAmountSats(event.currentTarget.value)} /></label>
+          <button type="submit" disabled={busy}>Open payment draft in Desktop</button>
+        </form>
+      </details>}
     </> : <Button onClick={() => { void openOnboardingTab().catch(() => setError('Open the wallet in a browser tab to continue.')); }}>Open link in a tab</Button>}
     {receiveAddress && <p>Primary Bitcoin receive address<br/><code style={{ overflowWrap: 'anywhere' }}>{receiveAddress}</code><br/>Desktop reuses this address for primary BTC receipts.</p>}
     {!receiveAddress && link.address && <p>Last verified desktop BTC address<br/><code style={{ overflowWrap: 'anywhere' }}>{link.address}</code></p>}

@@ -11,6 +11,7 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   const secret = secp256k1.utils.randomPrivateKey();
   const address = btcAddress(secp256k1.getPublicKey(secret));
   let nativeState = 'paired';
+  let signingKey = secret;
   let calls = 0;
   const mock = (key: string, value: unknown) => Object.defineProperty(globalThis, key, { configurable: true, value });
   mock('location', { origin: DESKTOP_LINK_ORIGIN });
@@ -25,17 +26,25 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
       return {
         onMessage: { addListener: (fn: typeof receive) => { receive = fn; }, removeListener() {} },
         onDisconnect: { addListener() {}, removeListener() {} }, disconnect() {},
-        postMessage(payload: { action: string; challenge?: string; linkToken: string; origin?: string }) {
+        postMessage(payload: { action: string; challenge?: string; recipient?: string; amountSats?: string; linkToken: string; origin?: string }) {
           calls++;
           assert.ok([...secrets.values()].includes(payload.linkToken));
           if (payload.action === 'signProof' || payload.action === 'receivePrimaryBtc') {
             assert.equal(payload.origin, DESKTOP_LINK_ORIGIN);
+            const currentAddress = btcAddress(secp256k1.getPublicKey(signingKey));
             const primary = payload.action === 'receivePrimaryBtc';
-            const msg = primary ? 'Smirk desktop primary receive v1\nOrigin: ' + payload.origin + '\nChallenge: ' + payload.challenge + '\nAddress: ' + address : 'Smirk desktop link proof v1\nOrigin: ' + payload.origin + '\nChallenge: ' + payload.challenge;
-            const signature = signBitcoinMessage(msg, secret);
+            const msg = primary ? 'Smirk desktop primary receive v1\nOrigin: ' + payload.origin + '\nChallenge: ' + payload.challenge + '\nAddress: ' + currentAddress : 'Smirk desktop link proof v1\nOrigin: ' + payload.origin + '\nChallenge: ' + payload.challenge;
+            const signature = signBitcoinMessage(msg, signingKey);
+            assert.equal(verifyLinkProof(payload.challenge!, currentAddress, signature, !primary), false);
             assert.equal(verifyLinkProof('invalid', address, signature), false);
             assert.equal(verifyLinkProof('0'.repeat(64), address, signature), false);
-            queueMicrotask(() => receive({ version: 1, state: primary ? 'receiveAddress' : 'signed', asset: 'btc', address, signature }));
+            queueMicrotask(() => receive({ version: 1, state: primary ? 'receiveAddress' : 'signed', asset: 'btc', address: currentAddress, signature }));
+          } else if (payload.action === 'openBtcPaymentDraft') {
+            assert.equal(payload.recipient, address);
+            assert.equal(payload.amountSats, '1000');
+            assert.equal(payload.origin, DESKTOP_LINK_ORIGIN);
+            assert.match(payload.challenge!, /^[0-9a-f]{64}$/);
+            queueMicrotask(() => receive({ version: 1, state: 'draftOpened' }));
           } else queueMicrotask(() => receive({ version: 1, state: nativeState }));
         },
       };
@@ -59,6 +68,13 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   await act('status');
   await act('signProof');
   assert.equal(await act('receivePrimaryBtc'), address);
+  const draft = (recipient: string, amountSats: string) => desktopLinkAction('openBtcPaymentDraft', new AbortController().signal, { recipient, amountSats });
+  for (const amount of ['0', '1.5', '-2', '01', '2100000000000001'])
+    await assert.rejects(draft(address, amount), /whole number/);
+  await assert.rejects(draft('invalid', '3'), /recipient/);
+  assert.match(await draft(address, '1000'), /Draft opened in Desktop/);
+  signingKey = secp256k1.utils.randomPrivateKey();
+  await assert.rejects(act('receivePrimaryBtc'), /does not match/);
   assert.deepEqual(storage[DESKTOP_LINK_KEY], { stage: 'paired', address });
   nativeState = 'unavailable';
   await assert.rejects(act('revoke'), /unlock/);
