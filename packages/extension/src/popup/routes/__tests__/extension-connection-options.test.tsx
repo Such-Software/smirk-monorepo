@@ -75,6 +75,7 @@ test('welcome offers local wallet choices and keeps server selection in a closed
   const { calls } = setup(t);
   const view = html(h(OnboardingWizard, {
     extensionWelcome: true,
+    desktopLinkAction: h('button', {}, 'Link to Smirk Desktop'),
     generateMnemonic: () => '',
     isValidMnemonic: () => false,
     async onComplete() {},
@@ -85,9 +86,9 @@ test('welcome offers local wallet choices and keeps server selection in a closed
     },
   }));
   assert.match(view, /Create separate wallet/);
+  assert.match(view, /Link to Smirk Desktop/);
   assert.match(view, /Import recovery phrase/);
-  assert.match(view, /Import a recovery phrase to sign in this extension/);
-  assert.match(view, /Smirk Desktop signs only within the desktop app/);
+  assert.match(view, /Importing gives this browser keys to the same wallet/);
   assert.match(view, /<details><summary[^>]*>.*Wallet server.*https:\/\/wallet\.example\/api\/v1.*<\/summary>.*Choose server.*<\/details>/);
   assert.doesNotMatch(view, /check-desktop-status|check-desktop-chains|Reload extension page/);
   assert.deepEqual(calls, []);

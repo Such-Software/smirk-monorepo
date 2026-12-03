@@ -11,7 +11,8 @@ export function StartDesktopLink({ assertEmpty }: { assertEmpty: () => Promise<v
   return <div>
     <Button variant="secondary" testid="start-desktop-link" onClick={() => {
       void startDesktopLink(assertEmpty).catch(() => setError('Pairing requires an empty browser wallet profile with writable storage.'));
-    }}>Link Desktop without a recovery phrase</Button>
+    }}>Link to Smirk Desktop</Button>
+    <p style={{ margin: '4px 0 0', fontSize: 14 }}>Keep your keys in Desktop. The linked extension can request your primary Bitcoin receive address.</p>
     {error && <p role="alert">{error}</p>}
   </div>;
 }
