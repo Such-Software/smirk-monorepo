@@ -103,7 +103,7 @@ export async function persistFeedChoice(
 }
 
 /** A bounded read finishes only on the chosen relay's EOSE for this subscription. */
-export function fetchReadFeed(source: ReadFeed, signal: AbortSignal): Promise<DisplayNote[]> {
+export function fetchReadFeed(source: ReadFeed, signal: AbortSignal, openSocket?: (relay: string) => WebSocket): Promise<DisplayNote[]> {
   const { relay, filter } = readFeed(source.relay, source.filter);
   signal.throwIfAborted();
   const author = filter && !filter.startsWith('#') ? bytesToHex(decodeNpub(filter)) : null;
@@ -125,7 +125,7 @@ export function fetchReadFeed(source: ReadFeed, signal: AbortSignal): Promise<Di
       (!hashtag || note.tags.some((t) => t[0] === 't' && t[1] === hashtag))
     )
       notes.set(note.id, note);
-  }).then(() => [...notes.values()].sort((a, b) => b.createdAt - a.createdAt));
+  }, openSocket).then(() => [...notes.values()].sort((a, b) => b.createdAt - a.createdAt));
 }
 
 /** Use the shell's routed WebSocket. A transport error must never retry directly. */
@@ -134,11 +134,12 @@ export function readRelaySnapshot(
   query: NostrFilter,
   signal: AbortSignal,
   onEvent: (event: NostrWireEvent) => void,
+  openSocket: (relay: string) => WebSocket = url => new WebSocket(url),
 ): Promise<void> {
   signal.throwIfAborted();
   const id = crypto.randomUUID();
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(relay);
+    const socket = openSocket(relay);
     let finished = false,
       size = 0,
       count = 0;

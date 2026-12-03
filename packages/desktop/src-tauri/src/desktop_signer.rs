@@ -126,7 +126,7 @@ fn request_for(browser: Browser, bytes: &[u8]) -> io::Result<Request> {
         {
             ()
         }
-        "pair" | "status" | "revoke" if w.origin.is_none() && w.challenge.is_none() => (),
+        "pair" | "status" | "revoke" | "readTorMarket" | "readTorFeed" if w.origin.is_none() && w.challenge.is_none() => (),
         "receivePrimaryBtc"
             if w.origin.as_deref() == Some(browser.identity())
                 && w.challenge.as_deref().is_some_and(hex32) =>
@@ -537,6 +537,7 @@ fn listen(webview: tauri::Webview, state: tauri::State<'_, Service>) -> Result<(
 struct Reply {
     pubkey: Option<String>,
     sig: Option<String>,
+    report: Option<String>,
     version: u8,
     state: String,
     asset: Option<String>,
@@ -554,7 +555,15 @@ fn finish(
     if !matches!(reply.state.as_str(),"nostrIdentity"|"nostrSigned") && (reply.pubkey.is_some() || reply.sig.is_some()) {
         return Err("Invalid signer reply.".into());
     }
+    if reply.state != "torRead" && reply.report.is_some() {
+        return Err("Unexpected desktop read result.".into());
+    }
     let body = match reply.state.as_str() {
+        "torRead" if reply.version == 1 && reply.asset.is_none() && reply.address.is_none() && reply.signature.is_none()
+            && reply.report.as_ref().is_some_and(|s| !s.is_empty() && s.len() <= 1024) =>
+        {
+            json!({"version":1,"state":"torRead","report":reply.report})
+        }
         "nostrIdentity" | "nostrSigned" if reply.version==1 && reply.asset.is_none() && reply.address.is_none() && reply.signature.is_none()
             && reply.pubkey.as_deref().is_some_and(hex32) => {
                 match (reply.state.as_str(),reply.sig) {

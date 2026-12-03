@@ -119,3 +119,17 @@ test('NIP-07 main identity and exact note are approved separately',async()=>{
   for (const changed of [JSON.stringify(['ab'.repeat(32),note]),JSON.stringify([key.pubkey,{...note,kind:27235}])])
     assert.equal((await resolveSignerRequest({...req,message:changed},deps,signal)).state,'denied');
 });
+
+test('only the paired and unchanged wallet may return a bounded Tor read', async () => {
+  const deps = harness(), hash = randomBytes(32).toString('hex'), signal = new AbortController().signal;
+  const req = request('readTorMarket', hash);
+  let reads = 0;
+  const adapter = {...deps, torRead: async () => { reads++; return 'BTC $50,000'; }};
+  assert.equal((await resolveSignerRequest(req, adapter, signal)).state, 'unpaired');
+  assert.equal(reads, 0);
+  await resolveSignerRequest(request('pair',hash), adapter, signal);
+  assert.deepEqual(await resolveSignerRequest(req, adapter, signal), {version:1,state:'torRead',report:'BTC $50,000'});
+  assert.equal((await resolveSignerRequest({...req,origin:'https://example.org'}, adapter, signal)).state, 'denied');
+  assert.equal((await resolveSignerRequest(req, {...adapter,torRead:async()=>{ throw Error('Tor off'); }}, signal)).state, 'unavailable');
+  assert.equal((await resolveSignerRequest(req, {...adapter,torRead:async()=>{ await deps.save(); return 'X'; }}, signal)).state, 'unpaired');
+});

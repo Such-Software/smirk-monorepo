@@ -25,6 +25,15 @@ import { advertisedOnionRoute, providerRoutes, resolveProviderRoute, routeUrl, t
 export { routeUrl } from '@smirk/core';
 export type { BackendRoutes, TorChoice, TorStatusView as TorStatus } from '@smirk/core';
 
+import { readLinkedTor, type LinkedTorRead } from './linked-tor-reads';
+
+// Present only while the desktop has installed a native Tor route.
+let linkedRead: ((action: LinkedTorRead, signal: AbortSignal) => Promise<string>) | undefined;
+export async function linkedTorRead(action: LinkedTorRead, signal: AbortSignal): Promise<string> {
+  if (!linkedRead) throw Error('Enable Tor in Desktop Connections.');
+  return linkedRead(action, signal);
+}
+
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 const command = (name: string) => `plugin:private-transport|${name}`;
@@ -170,7 +179,9 @@ export async function installPrivateTransport(
   onResumeTor?: (choice: TorChoice) => void,
 ): Promise<'absent' | 'off' | 'on' | 'failed'> {
   const commands = torCommands(invoke);
+  linkedRead = undefined;
   const closeRoutes = () => {
+    linkedRead = undefined;
     target.setTransport(refuseAll);
     setPrivateHttpRoute(refuseAll);
     setWalletFetchRoute(refuseAll);
@@ -318,7 +329,30 @@ export async function installPrivateTransport(
         new TorWebSocket(url, { ...socketDeps, invoke, ready: startup }) as unknown as WebSocket,
     );
     try {
-      return await startup;
+      const result = await startup;
+      linkedRead = async (action, signal) => {
+        const generation = routeGeneration;
+        const canonical = target.getBaseUrl();
+        const current = () => {
+          signal.throwIfAborted();
+          if (generation !== routeGeneration || canonical !== target.getBaseUrl()) throw Error('Wallet route changed.');
+        };
+        if ((await commands.status()).state !== 'ready') throw Error('Desktop Tor is unavailable.');
+        current();
+        const answer = await readLinkedTor(action, {
+          get: (path, signal) => {
+            current();
+            return backendFetch(canonical.replace(/\/$/, '') + path, {method:'GET', signal});
+          },
+          open: relay => {
+            current();
+            return new TorWebSocket(relay, { ...socketDeps, invoke }) as unknown as WebSocket;
+          },
+        }, signal);
+        current();
+        return answer;
+      };
+      return result;
     } catch (error) {
       unsubscribe?.();
       unsubscribe = null;
@@ -349,6 +383,7 @@ export async function installPrivateTransport(
       unsubscribe?.();
       unsubscribe = null;
       ++routeGeneration;
+      linkedRead = undefined;
       const status = await commands.disable();
       await store.set(null);
       disableRoutes();

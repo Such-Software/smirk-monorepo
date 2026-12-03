@@ -1,3 +1,4 @@
+import { linkedTorRead } from './private-transport';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { openLinkedSwaps, type LinkedSwapDestination } from '../../extension/src/popup/linked-swap-navigation';
@@ -59,6 +60,7 @@ export async function installKeylessSigner() {
       grant:async()=>(await chrome.storage.local.get(key))[key] as PairGrant | undefined,
       save:async grant=>{if(grant) await chrome.storage.local.set({[key]:grant}); else await chrome.storage.local.remove(key);},
       openSwap: current => openLinkedSwaps(swapDestination, current),
+      torRead: linkedTorRead,
       openDraft: async(recipient,amountSats,current)=>{
         if (!document.querySelector('[data-testid="app-shell-root"]')) return false;
         const amount=BigInt(amountSats);

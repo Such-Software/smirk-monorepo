@@ -75,9 +75,10 @@ export async function startDesktopLink(assertEmptyProfile: () => Promise<void>):
   });
 }
 
-type Action = 'pair' | 'status' | 'signProof' | 'receivePrimaryBtc' | 'openBtcPaymentDraft' | 'openSwap' | 'revoke';
+type Action = 'pair' | 'status' | 'signProof' | 'receivePrimaryBtc' | 'openBtcPaymentDraft' | 'openSwap' | 'revoke' | 'readTorMarket' | 'readTorFeed';
 type Reply = { state: 'paired' | 'unpaired' | 'unavailable' | 'denied' | 'draftOpened' | 'swapOpened' } |
   { state: 'nostrIdentity'; pubkey:string } | { state:'nostrSigned';pubkey:string;sig:string } |
+  { state: 'torRead'; report: string } |
   { state: 'signed' | 'receiveAddress'; address: string; signature: string };
 
 function parseReply(value: unknown): Reply {
@@ -88,6 +89,9 @@ function parseReply(value: unknown): Reply {
       if (r.state==='nostrSigned' && Object.keys(r).length===4 && typeof r.sig==='string' && /^[0-9a-f]{128}$/.test(r.sig))
         return {state:'nostrSigned',pubkey:r.pubkey,sig:r.sig};
     }
+    if (r.version === 1 && Object.keys(r).length === 3 && r.state === 'torRead' &&
+        typeof r.report === 'string' && r.report.length > 0 && new TextEncoder().encode(r.report).length <= 1024)
+      return {state:'torRead',report:r.report};
     if (r.version === 1 && Object.keys(r).length === 2 &&
         (r.state === 'paired' || r.state === 'unpaired' || r.state === 'unavailable' || r.state === 'denied' || r.state === 'draftOpened' || r.state === 'swapOpened'))
       return { state: r.state };
@@ -166,11 +170,12 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal, dra
     if (!/^[1-9][0-9]{0,15}$/.test(draft.amountSats) || BigInt(draft.amountSats) > 2_100_000_000_000_000n)
       throw new Error('Enter a positive whole number of satoshis within the Bitcoin supply.');
   }
+  const torRead = action === 'readTorMarket' || action === 'readTorFeed';
   const challenge = needsApproval ? freshHex() : undefined;
   await navigator.locks.request(DESKTOP_LINK_KEY, async () => {
     const saved = await validate();
     if ((action === 'pair' && saved.stage !== 'pending') ||
-        (needsApproval && saved.stage !== 'paired') ||
+        ((needsApproval || torRead) && saved.stage !== 'paired') ||
         (saved.stage === 'revoking' && action !== 'revoke'))
       throw new Error('The saved desktop link is unavailable for this request.');
     if (action === 'revoke')
@@ -182,6 +187,7 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal, dra
   return navigator.locks.request(DESKTOP_LINK_KEY, async () => {
     const saved = await validate();
     if (reply.state === 'denied') throw new Error('Desktop declined the request.');
+    if (torRead && reply.state === 'unavailable') throw new Error('Could not read through Tor. Check Desktop is unlocked, Tor is connected and the wallet server is available.');
     if (reply.state === 'unavailable') throw new Error('Open and unlock the linked wallet in Desktop, then reconnect.');
     if (action === 'revoke' && reply.state === 'unpaired') {
       await chrome.storage.local.remove(DESKTOP_LINK_KEY);
@@ -199,6 +205,7 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal, dra
     }
     if (action === 'openSwap' && saved.stage === 'paired' && reply.state === 'swapOpened')
       return 'Swaps is open in Desktop.';
+    if (torRead && saved.stage === 'paired' && reply.state === 'torRead') return reply.report;
     if (action === 'openBtcPaymentDraft' && saved.stage === 'paired' && reply.state === 'draftOpened')
       return 'Draft opened in Desktop. Review fees and confirm there.';
     if (challenge && saved.stage === 'paired' && ((action === 'signProof' && reply.state === 'signed') ||

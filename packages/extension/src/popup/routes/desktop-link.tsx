@@ -78,6 +78,11 @@ function LinkScreen({ link }: { link: DesktopLink }) {
       {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('receivePrimaryBtc')}>Request primary BTC receive address</Button>}
       {link.stage === 'paired' && <Button variant="secondary" disabled={busy} onClick={() => run('openSwap')}>Open swaps in Desktop</Button>}
       {link.stage === 'paired' && <details>
+        <summary>Read through Desktop Tor</summary>
+        <Button variant="secondary" disabled={busy} onClick={() => run('readTorMarket')}>Market prices</Button>
+        <Button variant="secondary" disabled={busy} onClick={() => run('readTorFeed')}>Public relay notes</Button>
+      </details>}
+      {link.stage === 'paired' && <details>
         <summary>Prepare a Bitcoin payment</summary>
         <form onSubmit={event => { event.preventDefault(); run('openBtcPaymentDraft'); }}>
           <label>Recipient BTC address<input required value={recipient} disabled={busy} onInput={event => setRecipient(event.currentTarget.value)} /></label>
@@ -89,7 +94,7 @@ function LinkScreen({ link }: { link: DesktopLink }) {
     {receiveAddress && <p>Primary Bitcoin receive address<br/><code style={{ overflowWrap: 'anywhere' }}>{receiveAddress}</code><br/>Desktop reuses this address for primary BTC receipts.</p>}
     {!receiveAddress && link.address && <p>Last verified desktop BTC address<br/><code style={{ overflowWrap: 'anywhere' }}>{link.address}</code></p>}
     {busy && <p role="status">Waiting for Desktop…</p>}
-    {status && <p role="status">{status}</p>}
+    {status && <p role="status" style={{whiteSpace:'pre-line'}}>{status}</p>}
     {error && <p role="alert">{error}</p>}
     {link.stage === 'revoking' && <p>Revocation is pending. Open Desktop and retry.</p>}
     <Button variant="secondary" disabled={busy} onClick={() => run('revoke')}>

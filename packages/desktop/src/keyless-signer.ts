@@ -2,11 +2,12 @@ import { linkedNote } from '../../dapp-api/src/linked-nostr';
 import { nostrIdentityFromPrivkey, signNostrEvent } from '@smirk/core';
 import { validLinkedWebsiteChallenge } from '../../dapp-api/src/linked-website-challenge';
 import { isDesktopExtensionIdentity } from '../../extension/src/desktop-link-state';
+import type { LinkedTorRead } from './linked-tor-reads';
 import { primaryAddressForAsset } from '../../extension/src/popup/address';
 import { isValidBtcAddress, signBitcoinMessage, type UnlockedWallet } from '@smirk/core';
 
 export type SignerRequest = Readonly<{
-  id: string; action: 'pair'|'status'|'revoke'|'signProof'|'receivePrimaryBtc'|'openBtcPaymentDraft'|'openSwap'|'signWebsiteLogin'|'shareNostrIdentity'|'signNostrNote';
+  id: string; action: 'pair'|'status'|'revoke'|'signProof'|'receivePrimaryBtc'|'openBtcPaymentDraft'|'openSwap'|'signWebsiteLogin'|'shareNostrIdentity'|'signNostrNote'|LinkedTorRead;
   message?: string | null; recipient?: string | null; amountSats?: string | null;
   linkHash: string; origin: string | null; challenge: string | null;
 }>;
@@ -14,6 +15,7 @@ export type PairGrant = Readonly<{ linkHash: string; fingerprint: string }>;
 export type SignerReply = {version: 1; state: 'unpaired'|'paired'|'denied'|'unavailable'|'draftOpened'|'swapOpened'} |
   {version: 1; state: 'nostrIdentity'; pubkey:string} |
   {version: 1; state:'nostrSigned';pubkey:string;sig:string} |
+  {version: 1; state: 'torRead'; report: string} |
   {version: 1; state: 'signed'|'receiveAddress'; asset: 'btc'; address: string; signature: string};
 type Dependencies = {
   wallet(): UnlockedWallet;
@@ -22,6 +24,7 @@ type Dependencies = {
   save(grant?: PairGrant): Promise<void>;
   approve(request: SignerRequest, signal: AbortSignal, address?: string): Promise<boolean>;
   openSwap?(assertCurrent:()=>void):Promise<boolean>;
+  torRead?(action: LinkedTorRead, signal: AbortSignal): Promise<string>;
   openDraft?(recipient:string, amountSats:string, assertCurrent:()=>void):Promise<boolean>;
   authorize(wallet: UnlockedWallet, message: string, signal: AbortSignal): Promise<void>;
 };
@@ -35,7 +38,7 @@ export async function resolveSignerRequest(request: SignerRequest, deps: Depende
   const state = (state: 'unpaired'|'paired'|'denied'|'unavailable'|'draftOpened'|'swapOpened'): SignerReply => ({version:1,state});
   if (!/^[0-9a-f]{32}$/.test(request.id) || !/^[0-9a-f]{64}$/.test(request.linkHash)) return state('denied');
   const {action, origin, challenge} = request;
-  if (!['pair','status','revoke','signProof','receivePrimaryBtc','openBtcPaymentDraft','openSwap','signWebsiteLogin','shareNostrIdentity','signNostrNote'].includes(action)) return state('denied');
+  if (!['pair','status','revoke','signProof','receivePrimaryBtc','openBtcPaymentDraft','openSwap','signWebsiteLogin','shareNostrIdentity','signNostrNote','readTorMarket','readTorFeed'].includes(action)) return state('denied');
   if (action === 'openBtcPaymentDraft') {
     const {recipient,amountSats}=request;
     if (typeof recipient !== 'string' || recipient.length>90 || !/^[A-Za-z0-9]+$/.test(recipient) || !isValidBtcAddress(recipient) ||
@@ -89,6 +92,14 @@ export async function resolveSignerRequest(request: SignerRequest, deps: Depende
       const last = await deps.grant(); current();
       if (last?.fingerprint !== wallet.fingerprint || last.linkHash !== request.linkHash) return state('unpaired');
       return state(await deps.openSwap(current) ? 'swapOpened' : 'denied');
+    }
+    if (action === 'readTorMarket' || action === 'readTorFeed') {
+      if (!deps.torRead) return state('unavailable');
+      const report = await deps.torRead(action,signal);
+      const last = await deps.grant(); current();
+      if (last?.fingerprint !== wallet.fingerprint || last.linkHash !== request.linkHash) return state('unpaired');
+      if (!report || new TextEncoder().encode(report).length > 1024) return state('unavailable');
+      return {version:1,state:'torRead',report};
     }
     if (action === 'openBtcPaymentDraft') {
       if (!deps.openDraft || !await deps.approve(request,signal)) return state('denied');
