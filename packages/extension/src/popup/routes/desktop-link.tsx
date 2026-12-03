@@ -7,12 +7,27 @@ import { canHostOnboarding, openOnboardingTab } from '../onboarding-surface';
 
 export function StartDesktopLink({ assertEmpty }: { assertEmpty: () => Promise<void> }) {
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   if (!supportsDesktopLink()) return null;
+  async function begin() {
+    setBusy(true);
+    setError('');
+    try {
+      if (!await chrome.permissions.request({ permissions: ['nativeMessaging'] })) {
+        setError('Allow browser access to link Desktop, or choose a local wallet.');
+        return;
+      }
+      await startDesktopLink(assertEmpty);
+      // Newly granted native APIs may appear only in a fresh extension page.
+      // The pending pairing code is already saved, so this resumes the same link.
+      if (typeof chrome.runtime.connectNative !== 'function') window.location.reload();
+    } catch {
+      setError('Desktop pairing requires an empty extension wallet. Check browser permissions and try again.');
+    } finally { setBusy(false); }
+  }
   return <div>
-    <Button variant="secondary" testid="start-desktop-link" onClick={() => {
-      void startDesktopLink(assertEmpty).catch(() => setError('Pairing requires an empty browser wallet profile with writable storage.'));
-    }}>Link to Smirk Desktop</Button>
-    <p style={{ margin: '4px 0 0', fontSize: 14 }}>Keep your keys in Desktop. The linked extension can request your primary Bitcoin receive address.</p>
+    <Button variant="secondary" testid="start-desktop-link" disabled={busy} onClick={() => void begin()}>Link to Smirk Desktop</Button>
+    <p style={{ margin: '4px 0 0', fontSize: 14 }}>Keep your keys in Desktop. Receive Bitcoin or prepare a payment for review there.</p>
     {error && <p role="alert">{error}</p>}
   </div>;
 }
@@ -54,7 +69,7 @@ function LinkScreen({ link }: { link: DesktopLink }) {
   return <main class="native-swap-stack" style={{ padding: 20 }} data-testid="keyless-desktop-screen">
     <h1>Desktop link</h1>
     <p>Your wallet stays in Smirk Desktop. This browser can request its primary Bitcoin receive address. Use Desktop for payments and swaps.</p>
-    {link.stage === 'pending' && <><p>Open the browser signer in Desktop and compare the pairing code before approving.</p>
+    {link.stage === 'pending' && <><p>In Desktop → Connections, register your browser for pairing. Match the code before approving.</p>
       {code && <p>Pairing code <strong data-testid="desktop-link-code">{code}</strong></p>}</>}
     {canHostOnboarding() ? <>
       {link.stage === 'pending' && <Button disabled={busy || !code} onClick={() => run('pair')}>Request desktop approval</Button>}
