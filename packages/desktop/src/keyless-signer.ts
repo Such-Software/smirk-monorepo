@@ -1,0 +1,63 @@
+import { signBitcoinMessage, type UnlockedWallet } from '@smirk/core';
+
+export type SignerRequest = Readonly<{
+  id: string; action: 'pair'|'status'|'revoke'|'signProof';
+  linkHash: string; origin: string | null; challenge: string | null;
+}>;
+export type PairGrant = Readonly<{ linkHash: string; fingerprint: string }>;
+export type SignerReply = {version: 1; state: 'unpaired'|'paired'|'denied'|'unavailable'} |
+  {version: 1; state: 'signed'; asset: 'btc'; address: string; signature: string};
+type Dependencies = {
+  wallet(): UnlockedWallet;
+  generation(): number;
+  grant(): Promise<PairGrant | undefined>;
+  save(grant?: PairGrant): Promise<void>;
+  approve(request: SignerRequest, signal: AbortSignal): Promise<boolean>;
+  authorize(wallet: UnlockedWallet, message: string, signal: AbortSignal): Promise<void>;
+};
+export const extensionOrigin = 'chrome-extension://mbohhckapcchfmanheggbkekofhajnci';
+function validOrigin(s: string): boolean {
+  if (s === extensionOrigin) return true;
+  try { const url = new URL(s); return url.protocol === 'https:' && url.origin === s && s.length <= 255; }
+  catch { return false; }
+}
+export async function resolveSignerRequest(request: SignerRequest, deps: Dependencies, signal: AbortSignal): Promise<SignerReply> {
+  const state = (state: 'unpaired'|'paired'|'denied'|'unavailable'): SignerReply => ({version:1,state});
+  if (!/^[0-9a-f]{32}$/.test(request.id) || !/^[0-9a-f]{64}$/.test(request.linkHash)) return state('denied');
+  const {action, origin, challenge} = request;
+  if (!['pair','status','revoke','signProof'].includes(action)) return state('denied');
+  if (action === 'signProof' ? !(origin && validOrigin(origin) && challenge && /^[0-9a-f]{64}$/.test(challenge)) :
+    origin !== null || challenge !== null) return state('denied');
+  try {
+    signal.throwIfAborted();
+    const grant = await deps.grant();
+    signal.throwIfAborted();
+    if (action === 'revoke') {
+      if (grant?.linkHash === request.linkHash) await deps.save();
+      return state('unpaired');
+    }
+    const generation = deps.generation(), wallet = deps.wallet();
+    const current = () => {
+      signal.throwIfAborted();
+      if (deps.generation() !== generation || deps.wallet() !== wallet) throw Error('Wallet changed.');
+    };
+    const paired = grant?.linkHash === request.linkHash && grant.fingerprint === wallet.fingerprint;
+    if (action === 'status') return state(paired ? 'paired' : 'unpaired');
+    if (action === 'pair') {
+      if (paired) return state('paired');
+      if (grant || !await deps.approve(request,signal)) return state('denied');
+      current();
+      await deps.save({linkHash:request.linkHash,fingerprint:wallet.fingerprint});
+      return state('paired');
+    }
+    if (!paired) return state('unpaired');
+    if (!await deps.approve(request,signal)) return state('denied');
+    current();
+    await deps.authorize(wallet, 'Approve a desktop identity proof for ' + origin, signal);
+    const last = await deps.grant();
+    current();
+    if (last?.fingerprint !== wallet.fingerprint || last.linkHash !== request.linkHash) return state('unpaired');
+    const text = 'Smirk desktop link proof v1\nOrigin: ' + origin + '\nChallenge: ' + challenge;
+    return {version:1,state:'signed',asset:'btc',address:wallet.addresses.btc,signature:signBitcoinMessage(text,wallet.keys.btc.privateKey)};
+  } catch { return state('unavailable'); }
+}

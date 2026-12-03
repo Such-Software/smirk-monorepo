@@ -37,7 +37,7 @@ fn private_directory(dir: &Path) -> io::Result<()> {
 // Darwin exposes the peer PID on a connected local socket. A status claim
 // is accepted only from the same installed executable as this host.
 #[cfg(target_os = "macos")]
-fn same_executable(stream: &UnixStream) -> bool {
+pub(crate) fn same_executable(stream: &UnixStream) -> bool {
     let mut uid: libc::uid_t = 0;
     let mut gid: libc::gid_t = 0;
     if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0
@@ -74,7 +74,7 @@ fn same_executable(stream: &UnixStream) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn same_executable(stream: &UnixStream) -> bool {
+pub(crate) fn same_executable(stream: &UnixStream) -> bool {
     let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
     let mut size = size_of_val(&peer) as libc::socklen_t;
     if unsafe {
@@ -130,7 +130,7 @@ pub(super) fn receive(path: &Path, body: &mut [u8], timeout: Duration) -> io::Re
     stream.read_exact(body)
 }
 
-pub(super) struct Listener {
+pub(crate) struct Listener {
     path: PathBuf,
     active: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -144,6 +144,15 @@ impl Listener {
     pub(super) fn serve(
         path: PathBuf,
         reply: impl Fn() -> Vec<u8> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::serve_stream(path, move |stream| {
+            let _ = stream.write_all(&reply());
+        })
+    }
+
+    pub(crate) fn serve_stream(
+        path: PathBuf,
+        exchange: impl Fn(&mut UnixStream) + Send + 'static,
     ) -> io::Result<Self> {
         private_directory(path.parent().unwrap())?;
         // The wallet store already excludes another desktop process for this
@@ -174,9 +183,8 @@ impl Listener {
                                 .set_write_timeout(Some(Duration::from_secs(1)))
                                 .is_ok()
                             {
-                                let body = reply();
                                 if running.load(Ordering::Acquire) {
-                                    let _ = stream.write_all(&body);
+                                    exchange(&mut stream);
                                 }
                             }
                         }

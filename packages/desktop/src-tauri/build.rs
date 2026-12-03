@@ -58,6 +58,10 @@ fn main() {
                 tauri_build::InlinedPlugin::new().commands(&["save_readback", "cancel_readback"]),
             )
             .plugin(
+                "desktop-signer",
+                tauri_build::InlinedPlugin::new().commands(&["listen", "finish", "register_browser"]),
+            )
+            .plugin(
                 "browser-status",
                 tauri_build::InlinedPlugin::new().commands(&["enabled", "set", "read_enabled", "allow_read"]),
             )

@@ -11,7 +11,7 @@ use std::{
 use tauri::Manager;
 
 #[cfg(unix)]
-mod unix;
+pub(crate) mod unix;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]
@@ -243,7 +243,7 @@ pub fn native_entry() -> Option<Result<(), String>> {
     )
 }
 
-fn caller(webview: &tauri::Webview) -> Result<(), String> {
+pub(crate) fn caller(webview: &tauri::Webview) -> Result<(), String> {
     if webview.label() != "main"
         || webview.window().label() != "main"
         || !webview

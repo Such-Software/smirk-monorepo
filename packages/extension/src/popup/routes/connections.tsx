@@ -1,4 +1,5 @@
 import { Button, useRoute } from '@smirk/ui';
+import { DesktopSignerSettings } from '../desktop-signer-settings';
 import { BrowserStatusSettings } from '../browser-status-settings';
 import { TorSettings } from './tor-settings';
 
@@ -9,6 +10,7 @@ export function ConnectionsRoute() {
       <h1 style={{ margin: 0 }}>Connections</h1>
       <TorSettings showUnavailable />
       <BrowserStatusSettings />
+      <DesktopSignerSettings />
       <div>
         <Button variant="secondary" onClick={() => void navigate('settings/backend')}>
           Change wallet backend
