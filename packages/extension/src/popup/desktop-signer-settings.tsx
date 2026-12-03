@@ -11,10 +11,28 @@ export function DesktopSignerSettings() {
     try {await job();setStatus(message);} catch {setStatus('Could not change the desktop link.');}
     finally {setBusy(false);}
   }
+  async function enableChromiumPairing() {
+    setBusy(true);
+    const enabled: string[] = [];
+    try {
+      for (const browser of ['brave', 'chrome'] as const) {
+        try {
+          await api!.register(browser);
+          enabled.push(browser === 'brave' ? 'Brave' : 'Chrome');
+        } catch {
+          // Each browser has its own host directory and may not be installed.
+        }
+      }
+      setStatus(enabled.length
+        ? `Ready in ${enabled.join(' and ')}. Choose Link to Smirk Desktop in the extension.`
+        : 'Could not enable pairing. Open Brave or Chrome once, then try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
   return <section aria-label="Browser pairing">
-    <h2>Browser pairing</h2><p>Register your browser here. In the extension, choose <strong>Link to Smirk Desktop</strong> and match the code.</p>
-    <Button disabled={busy} onClick={()=>void run(()=>api!.register('chrome'),'Chrome is registered. Open the Smirk extension to pair.')}>Register Chrome for pairing</Button>
-    <Button disabled={busy} onClick={()=>void run(()=>api!.register('brave'),'Brave is registered. Open the Smirk extension to pair.')}>Register Brave for pairing</Button>
+    <h2>Browser pairing</h2><p>Enable pairing, then match the code shown in the extension.</p>
+    <Button disabled={busy} onClick={() => void enableChromiumPairing()}>Enable pairing for Brave and Chrome</Button>
     <Button disabled={busy} onClick={()=>void run(()=>api!.register('firefox'),'Firefox is registered. Open the Smirk extension to pair.')}>Register Firefox for pairing</Button>
     <Button disabled={busy} onClick={()=>void run(()=>api!.revoke(),'Browser pairing revoked.')}>Revoke browser pairing</Button>
     {status && <p role="status">{status}</p>}
