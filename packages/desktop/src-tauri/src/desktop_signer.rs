@@ -170,13 +170,35 @@ fn request_for(browser: Browser, bytes: &[u8]) -> io::Result<Request> {
         amount_sats: w.amount_sats,
     })
 }
+#[cfg(unix)]
+fn bounded_socket_path(path: PathBuf) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    // Darwin has 104 bytes for sun_path, including its terminator. Use
+    // the same deterministic fallback for long profiles on Linux.
+    if bytes.len() < 104 {
+        return path;
+    }
+    let uid = unsafe { libc::geteuid() };
+    let digest = hex::encode(Sha256::digest(bytes));
+    // Listener::serve_stream verifies the directory is private and owned
+    // by this user before binding. Both peers still check the executable.
+    Path::new("/tmp")
+        .join(format!("smirk-signer-{uid}-{digest}"))
+        .join("link")
+}
+
 fn socket_path() -> io::Result<PathBuf> {
     let id = &crate::application::compiled_config().identifier;
-    Ok(dirs::data_dir()
+    let path = dirs::data_dir()
         .ok_or_else(invalid)?
         .join(id)
         .join("desktop-signer")
-        .join("link"))
+        .join("link");
+    #[cfg(unix)]
+    return Ok(bounded_socket_path(path));
+    #[cfg(windows)]
+    return Ok(path);
 }
 fn state(s: &str) -> Value {
     json!({"version":1,"state":s})
@@ -585,6 +607,18 @@ mod tests {
     use super::*;
     fn request(bytes: &[u8]) -> io::Result<Request> {
         request_for(Browser::Chromium, bytes)
+    }
+    #[cfg(unix)]
+    #[test]
+    fn long_profile_paths_remain_distinct_and_fit_the_unix_socket_limit() {
+        use std::os::unix::ffi::OsStrExt;
+        let base = PathBuf::from("/home").join("long-profile".repeat(12));
+        let left = bounded_socket_path(base.join("left"));
+        let right = bounded_socket_path(base.join("right"));
+        assert!(left.as_os_str().as_bytes().len() < 104);
+        assert_ne!(left, right);
+        let short = PathBuf::from("/private/profile/link");
+        assert_eq!(bounded_socket_path(short.clone()), short);
     }
     #[test]
     fn firefox_sender_uses_its_signed_addon_id_and_distinct_pairing_grant() {
