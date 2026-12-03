@@ -145,14 +145,17 @@ impl Listener {
         path: PathBuf,
         reply: impl Fn() -> Vec<u8> + Send + 'static,
     ) -> io::Result<Self> {
-        Self::serve_stream(path, move |stream| {
-            let _ = stream.write_all(&reply());
+        Self::serve_stream(path, move |stream, active| {
+            let body = reply();
+            if active.load(Ordering::Acquire) {
+                let _ = stream.write_all(&body);
+            }
         })
     }
 
     pub(crate) fn serve_stream(
         path: PathBuf,
-        exchange: impl Fn(&mut UnixStream) + Send + 'static,
+        exchange: impl Fn(&mut UnixStream, &AtomicBool) + Send + 'static,
     ) -> io::Result<Self> {
         private_directory(path.parent().unwrap())?;
         // The wallet store already excludes another desktop process for this
@@ -184,7 +187,7 @@ impl Listener {
                                 .is_ok()
                             {
                                 if running.load(Ordering::Acquire) {
-                                    exchange(&mut stream);
+                                    exchange(&mut stream, &running);
                                 }
                             }
                         }

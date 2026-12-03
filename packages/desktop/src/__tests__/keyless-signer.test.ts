@@ -42,3 +42,16 @@ test('rejection, wallet switch, foreign token and unsupported origin cannot sign
   let gen=1;
   assert.equal((await resolveSignerRequest(proof,{...deps,generation:()=>gen,authorize:async()=>{gen++;}},signal)).state,'unavailable');
 });
+test('primary receive disclosure uses the wallet address, binds the separate challenge and requires specific consent',async()=>{
+  const deps=harness(),hash=randomBytes(32).toString('hex'),signal=new AbortController().signal;
+  await resolveSignerRequest(request('pair',hash),deps,signal);
+  const base=request('signProof',hash),req:SignerRequest={...base,action:'receivePrimaryBtc'};
+  assert.equal((await resolveSignerRequest({...req,origin:'https://example.org'},deps,signal)).state,'denied');
+  assert.equal((await resolveSignerRequest(req,{...deps,approve:async()=>false},signal)).state,'denied');
+  const result=await resolveSignerRequest(req,{...deps,approve:async(_r,_s,address)=>address===wallet.addresses.btc},signal);
+  assert.equal(result.state,'receiveAddress');
+  if(result.state!=='receiveAddress')throw Error('Missing receive disclosure.');
+  const msg='Smirk desktop primary receive v1\nOrigin: '+req.origin+'\nChallenge: '+req.challenge+'\nAddress: '+result.address;
+  assert(secp256k1.verify(Buffer.from(result.signature,'base64').subarray(1),bitcoinMessageHash(msg),keys.btc.publicKey));
+  assert(!secp256k1.verify(Buffer.from(result.signature,'base64').subarray(1),bitcoinMessageHash(msg+'!'),keys.btc.publicKey));
+});

@@ -75,6 +75,11 @@ fn request(bytes: &[u8]) -> io::Result<Request> {
     }
     match w.action.as_str() {
         "pair" | "status" | "revoke" if w.origin.is_none() && w.challenge.is_none() => (),
+        "receivePrimaryBtc"
+            if w.origin.as_deref() == Some(ORIGIN) && w.challenge.as_deref().is_some_and(hex32) =>
+        {
+            ()
+        }
         "signProof"
             if w.challenge.as_deref().is_some_and(hex32)
                 && w.origin.as_deref().is_some_and(|s| {
@@ -217,7 +222,7 @@ fn listen(webview: tauri::Webview, state: tauri::State<'_, Service>) -> Result<(
     *live = Some(
         Listener::serve_stream(
             socket_path().map_err(|_| "No signer path.")?,
-            move |stream| {
+            move |stream, active| {
                 let reply = (|| -> Option<Value> {
                     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
                     let req = request(&frame(stream).ok()?).ok()?;
@@ -232,7 +237,9 @@ fn listen(webview: tauri::Webview, state: tauri::State<'_, Service>) -> Result<(
                     result
                 })()
                 .unwrap_or_else(|| self::state("unavailable"));
-                let _ = send(stream, reply.to_string().as_bytes());
+                if active.load(std::sync::atomic::Ordering::Acquire) {
+                    let _ = send(stream, reply.to_string().as_bytes());
+                }
             },
         )
         .map_err(|_| "Could not start desktop signer.")?,
@@ -265,13 +272,13 @@ fn finish(
         {
             self::state(&reply.state)
         }
-        "signed"
+        "signed" | "receiveAddress"
             if reply.version == 1
                 && reply.asset.as_deref() == Some("btc")
                 && reply.address.as_ref().is_some_and(|x| x.len() <= 100)
                 && reply.signature.as_ref().is_some_and(|s| s.len() == 88) =>
         {
-            json!({"version":1,"state":"signed","asset":"btc","address":reply.address,"signature":reply.signature})
+            json!({"version":1,"state":reply.state,"asset":"btc","address":reply.address,"signature":reply.signature})
         }
         _ => return Err("Invalid signer reply.".into()),
     };

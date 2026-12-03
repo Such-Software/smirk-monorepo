@@ -5,19 +5,19 @@ import { authorizeOperation } from '../../extension/src/popup/operation-auth';
 import { resolveSignerRequest, type PairGrant, type SignerRequest } from './keyless-signer';
 
 const key = 'smirk.desktop-signer.grant.v1';
-function approve(req: SignerRequest, signal: AbortSignal): Promise<boolean> {
+function approve(req: SignerRequest, signal: AbortSignal, address?: string): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false);
   return new Promise(resolve => {
     const dialog = document.createElement('dialog');
     const heading = document.createElement('h2');
-    heading.textContent = req.action === 'pair' ? 'Pair this browser extension?' : 'Sign a desktop identity proof?';
+    heading.textContent = req.action === 'pair' ? 'Pair this browser extension?' : address ? 'Share your primary BTC receive address?' : 'Sign a desktop identity proof?';
     const terms = document.createElement('p');
     terms.textContent = req.action === 'pair' ? 'Match this code in your Smirk extension: ' + req.linkHash.slice(0,8)
-      : 'Origin: ' + req.origin + '\nChallenge: ' + req.challenge;
+      : 'Origin: ' + req.origin + '\nChallenge: ' + req.challenge + (address ? '\nPrimary BTC receive address: ' + address : '');
     terms.style.whiteSpace = 'pre-wrap';
     terms.style.overflowWrap = 'anywhere';
     const cancel = document.createElement('button'), accept = document.createElement('button');
-    cancel.textContent = 'Decline'; accept.textContent = req.action === 'pair' ? 'Pair extension' : 'Sign identity proof';
+    cancel.textContent = 'Decline'; accept.textContent = req.action === 'pair' ? 'Pair extension' : address ? 'Share primary BTC address' : 'Sign identity proof';
     const complete = (approved: boolean) => {
       window.removeEventListener('blur', deny); signal.removeEventListener('abort',deny);
       dialog.remove(); resolve(approved);
