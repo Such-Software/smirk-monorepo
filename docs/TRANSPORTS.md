@@ -18,7 +18,11 @@ reuses their work items; it does not restate them.
 
 **Create separate wallet** generates new keys in the extension. **Import recovery phrase** restores an existing wallet into the extension. Either choice lets the extension sign locally. Importing a desktop wallet gives both installations spending authority.
 
-**Link to Smirk Desktop** pairs Chrome or Brave on Linux or macOS with a desktop wallet. Register the browser under Connections in Desktop, then choose Link in the extension and compare the pairing code in both windows. The extension can request the primary Bitcoin receive address or open a Bitcoin payment draft. Desktop asks before sharing the address and handles fee review, signing and broadcast. Spending keys stay in Desktop.
+**Link to Smirk Desktop** keeps the wallet keys in Desktop. Under Connections in Desktop, register the browser. Choose Link in the extension and compare the code in both windows.
+
+- Bitcoin payments open in Desktop for fee review and signing. Sharing the primary receive address requires Desktop approval.
+- Opening Swaps returns to an active Desktop swap when available. New trades and recovery use the normal Desktop screens.
+- A paired website can request a Bitcoin sign-in challenge or a Nostr public key. Desktop can also approve individual Nostr text notes (kind 1) and reactions (kind 7). Approval applies to the requesting site and action.
 
 Desktop status sharing is a separate permission for checking whether the app is running.
 
@@ -28,8 +32,7 @@ Desktop private-transport builds can send Trocador and THORChain HTTP reads
 through Tor. Smirk Desktop can register the Chrome Web Store extension in
 Chrome or Brave on macOS, Windows, and Linux. Status sharing lasts for the
 desktop session. A separate grant lets the extension check chain capabilities
-on the selected backend through desktop Tor. The link supports desktop status
-and backend chain checks. Swap execution and signing stay in the wallet that
+on the selected backend through desktop Tor. These controls are independent of wallet pairing. Swap execution and signing stay in the wallet that
 started the trade.
 
 Extension-only swaps remain a supported product path. For an eigenswap maker reachable only through Tor, the proposed backend stream can run on Smirk’s backend or a compatible backend the user selects. The gateway can observe the client address, requested peer and connection timing. The wallet must authenticate the maker end to end. Production gateway service and browser protocol interoperability still need verification.
