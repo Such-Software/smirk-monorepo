@@ -1,12 +1,13 @@
 import { primaryAddressForAsset } from '../../extension/src/popup/address';
-import { signBitcoinMessage, type UnlockedWallet } from '@smirk/core';
+import { isValidBtcAddress, signBitcoinMessage, type UnlockedWallet } from '@smirk/core';
 
 export type SignerRequest = Readonly<{
-  id: string; action: 'pair'|'status'|'revoke'|'signProof'|'receivePrimaryBtc';
+  id: string; action: 'pair'|'status'|'revoke'|'signProof'|'receivePrimaryBtc'|'openBtcPaymentDraft';
+  recipient?: string | null; amountSats?: string | null;
   linkHash: string; origin: string | null; challenge: string | null;
 }>;
 export type PairGrant = Readonly<{ linkHash: string; fingerprint: string }>;
-export type SignerReply = {version: 1; state: 'unpaired'|'paired'|'denied'|'unavailable'} |
+export type SignerReply = {version: 1; state: 'unpaired'|'paired'|'denied'|'unavailable'|'draftOpened'} |
   {version: 1; state: 'signed'|'receiveAddress'; asset: 'btc'; address: string; signature: string};
 type Dependencies = {
   wallet(): UnlockedWallet;
@@ -14,6 +15,7 @@ type Dependencies = {
   grant(): Promise<PairGrant | undefined>;
   save(grant?: PairGrant): Promise<void>;
   approve(request: SignerRequest, signal: AbortSignal, address?: string): Promise<boolean>;
+  openDraft?(recipient:string, amountSats:string, assertCurrent:()=>void):Promise<boolean>;
   authorize(wallet: UnlockedWallet, message: string, signal: AbortSignal): Promise<void>;
 };
 export const extensionOrigin = 'chrome-extension://mbohhckapcchfmanheggbkekofhajnci';
@@ -23,12 +25,17 @@ function validOrigin(s: string): boolean {
   catch { return false; }
 }
 export async function resolveSignerRequest(request: SignerRequest, deps: Dependencies, signal: AbortSignal): Promise<SignerReply> {
-  const state = (state: 'unpaired'|'paired'|'denied'|'unavailable'): SignerReply => ({version:1,state});
+  const state = (state: 'unpaired'|'paired'|'denied'|'unavailable'|'draftOpened'): SignerReply => ({version:1,state});
   if (!/^[0-9a-f]{32}$/.test(request.id) || !/^[0-9a-f]{64}$/.test(request.linkHash)) return state('denied');
   const {action, origin, challenge} = request;
-  if (!['pair','status','revoke','signProof','receivePrimaryBtc'].includes(action)) return state('denied');
-  if (action === 'receivePrimaryBtc' && origin !== extensionOrigin) return state('denied');
-  if ((action === 'signProof' || action === 'receivePrimaryBtc') ? !(origin && validOrigin(origin) && challenge && /^[0-9a-f]{64}$/.test(challenge)) :
+  if (!['pair','status','revoke','signProof','receivePrimaryBtc','openBtcPaymentDraft'].includes(action)) return state('denied');
+  if (action === 'openBtcPaymentDraft') {
+    const {recipient,amountSats}=request;
+    if (typeof recipient !== 'string' || recipient.length>90 || !/^[A-Za-z0-9]+$/.test(recipient) || !isValidBtcAddress(recipient) ||
+      typeof amountSats !== 'string' || !/^[1-9][0-9]{0,15}$/.test(amountSats) || BigInt(amountSats)>2100000000000000n) return state('denied');
+  } else if (request.recipient != null || request.amountSats != null) return state('denied');
+  if ((action === 'receivePrimaryBtc' || action === 'openBtcPaymentDraft') && origin !== extensionOrigin) return state('denied');
+  if ((action === 'signProof' || action === 'receivePrimaryBtc' || action === 'openBtcPaymentDraft') ? !(origin && validOrigin(origin) && challenge && /^[0-9a-f]{64}$/.test(challenge)) :
     origin !== null || challenge !== null) return state('denied');
   try {
     signal.throwIfAborted();
@@ -53,6 +60,12 @@ export async function resolveSignerRequest(request: SignerRequest, deps: Depende
       return state('paired');
     }
     if (!paired) return state('unpaired');
+    if (action === 'openBtcPaymentDraft') {
+      if (!deps.openDraft || !await deps.approve(request,signal)) return state('denied');
+      const last = await deps.grant(); current();
+      if (last?.fingerprint !== wallet.fingerprint || last.linkHash !== request.linkHash) return state('unpaired');
+      return state(await deps.openDraft(request.recipient!,request.amountSats!,current) ? 'draftOpened' : 'denied');
+    }
     const address = primaryAddressForAsset(wallet,'btc');
     if (!await deps.approve(request,signal,action === 'receivePrimaryBtc' ? address : undefined)) return state('denied');
     current();

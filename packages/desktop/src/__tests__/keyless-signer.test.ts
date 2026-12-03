@@ -55,3 +55,19 @@ test('primary receive disclosure uses the wallet address, binds the separate cha
   assert(secp256k1.verify(Buffer.from(result.signature,'base64').subarray(1),bitcoinMessageHash(msg),keys.btc.publicKey));
   assert(!secp256k1.verify(Buffer.from(result.signature,'base64').subarray(1),bitcoinMessageHash(msg+'!'),keys.btc.publicKey));
 });
+test('payment handoff requires matching trusted origin, valid BTC recipient, canonical satoshis and explicit approval',async()=>{
+  const deps=harness(),hash=randomBytes(32).toString('hex'),signal=new AbortController().signal;
+  await resolveSignerRequest(request('pair',hash),deps,signal);
+  const req:SignerRequest={...request('signProof',hash),action:'openBtcPaymentDraft',recipient:wallet.addresses.btc,amountSats:'1200'};
+  let opened=0;
+  const adapter={...deps,authorize:async()=>{throw Error('draft must never sign');},openDraft:async(to:string,sats:string,check:()=>void)=>{
+    check();assert.equal(to,wallet.addresses.btc);assert.equal(sats,'1200');opened++;return true;
+  }};
+  for(const change of [{recipient:'wrong'},{amountSats:'0'},{amountSats:'01'},{amountSats:'2100000000000001'},{origin:'https://example.org'}]){
+    assert.equal((await resolveSignerRequest({...req,...change},adapter,signal)).state,'denied');
+  }
+  assert.equal((await resolveSignerRequest(req,{...adapter,approve:async()=>false},signal)).state,'denied');
+  assert.equal(opened,0);
+  assert.deepEqual(await resolveSignerRequest(req,adapter,signal),{version:1,state:'draftOpened'});
+  assert.equal(opened,1);
+});

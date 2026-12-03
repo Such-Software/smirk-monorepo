@@ -53,6 +53,8 @@ struct Wire {
     link_token: String,
     origin: Option<String>,
     challenge: Option<String>,
+    recipient: Option<String>,
+    amount_sats: Option<String>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,6 +64,8 @@ struct Request {
     link_hash: String,
     origin: Option<String>,
     challenge: Option<String>,
+    recipient: Option<String>,
+    amount_sats: Option<String>,
 }
 fn hex32(v: &str) -> bool {
     v.len() == 64
@@ -73,7 +77,25 @@ fn request(bytes: &[u8]) -> io::Result<Request> {
     if w.version != 1 || !hex32(&w.link_token) {
         return Err(invalid());
     }
+    if w.action != "openBtcPaymentDraft" && (w.recipient.is_some() || w.amount_sats.is_some()) {
+        return Err(invalid());
+    }
     match w.action.as_str() {
+        "openBtcPaymentDraft"
+            if w.origin.as_deref() == Some(ORIGIN)
+                && w.challenge.as_deref().is_some_and(hex32)
+                && w.recipient.as_ref().is_some_and(|r| {
+                    (14..=90).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_alphanumeric())
+                })
+                && w.amount_sats.as_ref().is_some_and(|n| {
+                    !n.starts_with('0')
+                        && n.bytes().all(|b| b.is_ascii_digit())
+                        && n.parse::<u64>()
+                            .is_ok_and(|v| v > 0 && v <= 2_100_000_000_000_000)
+                }) =>
+        {
+            ()
+        }
         "pair" | "status" | "revoke" if w.origin.is_none() && w.challenge.is_none() => (),
         "receivePrimaryBtc"
             if w.origin.as_deref() == Some(ORIGIN) && w.challenge.as_deref().is_some_and(hex32) =>
@@ -107,6 +129,8 @@ fn request(bytes: &[u8]) -> io::Result<Request> {
         link_hash,
         origin: w.origin,
         challenge: w.challenge,
+        recipient: w.recipient,
+        amount_sats: w.amount_sats,
     })
 }
 fn socket_path() -> io::Result<PathBuf> {
@@ -264,7 +288,7 @@ fn finish(
 ) -> Result<(), String> {
     caller(&webview)?;
     let body = match reply.state.as_str() {
-        "paired" | "unpaired" | "denied" | "unavailable"
+        "paired" | "unpaired" | "denied" | "unavailable" | "draftOpened"
             if reply.version == 1
                 && reply.asset.is_none()
                 && reply.address.is_none()

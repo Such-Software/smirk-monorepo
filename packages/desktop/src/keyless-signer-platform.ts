@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { walletKeystore } from '../../extension/src/popup/singletons';
+import { openSendOnDraft } from '../../extension/src/popup/send-handoff';
+import { store, walletKeystore } from '../../extension/src/popup/singletons';
 import { authorizeOperation } from '../../extension/src/popup/operation-auth';
 import { resolveSignerRequest, type PairGrant, type SignerRequest } from './keyless-signer';
 
@@ -10,14 +11,18 @@ function approve(req: SignerRequest, signal: AbortSignal, address?: string): Pro
   return new Promise(resolve => {
     const dialog = document.createElement('dialog');
     const heading = document.createElement('h2');
-    heading.textContent = req.action === 'pair' ? 'Pair this browser extension?' : address ? 'Share your primary BTC receive address?' : 'Sign a desktop identity proof?';
+    heading.textContent = req.action === 'pair' ? 'Pair this browser extension?' : req.action === 'openBtcPaymentDraft' ? 'Open a BTC payment draft in Desktop?' : address ? 'Share your primary BTC receive address?' : 'Sign a desktop identity proof?';
+    heading.id = 'desktop-link-heading';
+    dialog.setAttribute('aria-labelledby',heading.id);
     const terms = document.createElement('p');
+    terms.id = 'desktop-link-terms';
+    dialog.setAttribute('aria-describedby',terms.id);
     terms.textContent = req.action === 'pair' ? 'Match this code in your Smirk extension: ' + req.linkHash.slice(0,8)
-      : 'Origin: ' + req.origin + '\nChallenge: ' + req.challenge + (address ? '\nPrimary BTC receive address: ' + address : '');
+      : 'Origin: ' + req.origin + '\nChallenge: ' + req.challenge + (address ? '\nPrimary BTC receive address: ' + address : '') + (req.action === 'openBtcPaymentDraft' ? '\nRecipient: ' + req.recipient + '\nAmount: ' + req.amountSats + ' satoshis. Review fees and confirm in Send.' : '');
     terms.style.whiteSpace = 'pre-wrap';
     terms.style.overflowWrap = 'anywhere';
     const cancel = document.createElement('button'), accept = document.createElement('button');
-    cancel.textContent = 'Decline'; accept.textContent = req.action === 'pair' ? 'Pair extension' : address ? 'Share primary BTC address' : 'Sign identity proof';
+    cancel.textContent = 'Decline'; accept.textContent = req.action === 'pair' ? 'Pair extension' : req.action === 'openBtcPaymentDraft' ? 'Open payment draft' : address ? 'Share primary BTC address' : 'Sign identity proof';
     const complete = (approved: boolean) => {
       window.removeEventListener('blur', deny); signal.removeEventListener('abort',deny);
       dialog.remove(); resolve(approved);
@@ -35,6 +40,21 @@ export async function installKeylessSigner() {
       generation:()=>walletKeystore.captureSessionGeneration(),
       grant:async()=>(await chrome.storage.local.get(key))[key] as PairGrant | undefined,
       save:async grant=>{if(grant) await chrome.storage.local.set({[key]:grant}); else await chrome.storage.local.remove(key);},
+      openDraft: async(recipient,amountSats,current)=>{
+        if (!document.querySelector('[data-testid="app-shell-root"]')) return false;
+        const amount=BigInt(amountSats);
+        const amountText=(amount/100000000n).toString()+'.'+(amount%100000000n).toString().padStart(8,'0');
+        const handoff=await openSendOnDraft(store,{step:1,startedAt:Date.now(),fields:{fromAssetId:'btc',toAddress:recipient,amountText}},
+          'the linked browser payment',()=>false,current);
+        if (!handoff.opened) return false;
+        for(let i=0;i<60;i++){
+          current();
+          const input=document.querySelector<HTMLTextAreaElement>('[data-testid="send-address-input"]');
+          if(input?.value===recipient && input.getClientRects().length) return true;
+          await new Promise(resolve=>setTimeout(resolve,50));
+        }
+        return false;
+      },
       approve,authorize:(wallet,message,signal)=>authorizeOperation('sign',wallet,message,signal),
     },AbortSignal.timeout(55000));
     await invoke('plugin:desktop-signer|finish',{id:payload.id,reply}).catch(()=>{});
