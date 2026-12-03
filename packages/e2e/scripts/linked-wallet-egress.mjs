@@ -10,12 +10,14 @@ import { chromium } from '@playwright/test';
 import { build } from 'esbuild';
 
 const root = await mkdtemp(join(tmpdir(), 'smirk-linked-egress-'));
-const fixture = join(root, 'extension');
+const packaged = process.argv[2];
+const fixture = packaged ?? join(root, 'extension');
 const profile = join(root, 'profile');
 const hits = new Set();
 const server = createServer((request, response) => {
   hits.add(request.url);
   response.setHeader('Access-Control-Allow-Origin', '*');
+  response.setHeader('Access-Control-Allow-Private-Network', 'true');
   response.end('OK');
 });
 server.on('upgrade', (request, socket) => {
@@ -67,21 +69,23 @@ async function launch() {
     id = new URL(worker.url()).hostname;
   }
   page = await context.newPage();
-  await page.goto('chrome-extension://' + id + '/page.html');
+  await page.goto('chrome-extension://' + id + (packaged ? '/popup.html?ctx=tab' : '/page.html'));
   // Wake the worker through its installed listener on a browser restart.
   await page.evaluate(() => chrome.runtime.sendMessage({type:'SYNC_LINKED_SOCKETS'}));
 }
 try {
-  await mkdir(fixture);
-  await writeFile(join(fixture, 'manifest.json'), JSON.stringify({
-    manifest_version: 3, name: 'Linked wallet network check', version: '1',
-    permissions: ['storage', 'declarativeNetRequestWithHostAccess'], host_permissions: ['<all_urls>'],
-    background: { service_worker: 'worker.js' },
-  }));
-  await writeFile(join(fixture, 'page.html'), '<script src="page.js"></script>');
-  for (const [file, contents] of Object.entries({page: pageEntry, worker: workerEntry})) {
-    await build({stdin: {contents, resolveDir: fileURLToPath(new URL('../../extension/src/', import.meta.url))},
-      bundle: true, outfile: join(fixture, file + '.js')});
+  if (!packaged) {
+    await mkdir(fixture);
+    await writeFile(join(fixture, 'manifest.json'), JSON.stringify({
+      manifest_version: 3, name: 'Linked wallet network check', version: '1',
+      permissions: ['storage', 'declarativeNetRequestWithHostAccess'], host_permissions: ['<all_urls>'],
+      background: { service_worker: 'worker.js' },
+    }));
+    await writeFile(join(fixture, 'page.html'), '<script src="page.js"></script>');
+    for (const [file, contents] of Object.entries({page: pageEntry, worker: workerEntry})) {
+      await build({stdin: {contents, resolveDir: fileURLToPath(new URL('../../extension/src/', import.meta.url))},
+        bundle: true, outfile: join(fixture, file + '.js')});
+    }
   }
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = 'http://127.0.0.1:' + server.address().port;
@@ -99,17 +103,53 @@ try {
       }
     }
   }
-  await launch();
-  await check('direct', true);
-  await page.evaluate(() => link());
-  await check('paired', false);
-  await context.close();
-  await launch();
-  await check('restart', false);
-  await (await context.newPage()).goto(origin + '/site');
-  assert.ok(hits.has('/site'));
-  await page.evaluate(() => unlink());
-  await check('unlinked', true);
+  if (packaged) {
+    await launch();
+    await page.getByText('Create separate wallet').waitFor();
+    await page.evaluate(probe, origin + '/direct/page');
+    await delay(300);
+    // Simulate a profile from the initial pairing preview, before network
+    // rules existed; the installed worker reconstructs them on browser restart.
+    await page.evaluate(() => chrome.storage.local.set({smirk_desktop_link_v1:{stage:'pending'}}));
+    await context.close();
+    await launch();
+    await page.getByRole('heading',{name:'Desktop link'}).waitFor();
+    await page.waitForFunction(async () => (await chrome.declarativeNetRequest.getDynamicRules()).some(r => r.id === 34101));
+    await page.evaluate(probe, origin + '/restart/page');
+    await page.evaluate(async base => {
+      await chrome.storage.local.set({
+        'smirk:dapp:public-cache:v1':{fingerprint:'fixture',backendUrl:base},
+        'dm.watch':{npubHex:'11'.repeat(32),relayUrl:base.replace('http:','ws:') + '/linked-dm-alarm',fingerprint:'fixture',backendUrl:base},
+      });
+      await chrome.alarms.create('dm-poll',{when:Date.now()+100});
+    }, origin);
+    await page.waitForFunction(async () => !(await chrome.storage.local.get('dm.watch'))['dm.watch']);
+    await delay(400);
+    assert.ok(!hits.has('/linked-dm-alarm'), 'DM alarm contacted relay while linked');
+    await page.getByRole('button',{name:'Remove from this browser only'}).click();
+    await page.getByRole('button',{name:'Confirm removal from browser'}).click();
+    await page.getByText('Create separate wallet').waitFor();
+    await page.evaluate(probe, origin + '/unlinked/page');
+    await delay(300);
+    for (const protocol of ['http','ws']) {
+      assert.ok(hits.has('/direct/page/' + protocol));
+      assert.ok(!hits.has('/restart/page/' + protocol));
+      assert.ok(hits.has('/unlinked/page/' + protocol));
+    }
+    assert.ok(!hits.has('/linked-dm-alarm'));
+  } else {
+    await launch();
+    await check('direct', true);
+    await page.evaluate(() => link());
+    await check('paired', false);
+    await context.close();
+    await launch();
+    await check('restart', false);
+    await (await context.newPage()).goto(origin + '/site');
+    assert.ok(hits.has('/site'));
+    await Promise.all([page.waitForNavigation(), page.evaluate(() => unlink()).catch(() => {})]);
+    await check('unlinked', true);
+  }
   console.log('Linked wallet HTTP and sockets isolated before and after browser restart.');
 } finally {
   await context?.close();
