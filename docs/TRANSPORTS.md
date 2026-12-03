@@ -18,7 +18,7 @@ reuses their work items; it does not restate them.
 
 **Create separate wallet** generates new keys in the extension. **Import recovery phrase** restores an existing wallet into the extension. Either choice lets the extension sign locally. Importing a desktop wallet gives both installations spending authority.
 
-**Link to Smirk Desktop** keeps the wallet keys in Desktop. Under Connections in Desktop, register the browser. Choose Link in the extension and compare the code in both windows.
+**Link to Smirk Desktop** keeps the wallet keys in Desktop. In Desktop, open **Connections** and choose **Enable pairing**. In the extension, choose **Link to Smirk Desktop**. Compare the codes and approve the link in Desktop.
 
 - Bitcoin payments open in Desktop for fee review and signing. Sharing the primary receive address requires Desktop approval.
 - Opening Swaps returns to an active Desktop swap when available. New trades and recovery use the normal Desktop screens.
@@ -28,7 +28,7 @@ Select **Require Desktop Tor** when pairing to pause linked wallet actions whene
 
 A linked browser can read market prices and public relay notes under **Read through Desktop Tor**. Desktop uses its selected backend for prices and relay discovery, then reads signed kind-1 notes over a native Tor WebSocket. These reads require an unlocked, paired Desktop wallet with Tor connected. The extension blocks direct wallet HTTP requests and relay sockets while linked. Websites opened in ordinary browser tabs use the browser's normal connection.
 
-Desktop status sharing is a separate permission for checking whether the app is running.
+The optional **Chrome and Brave diagnostics** in Connections let those browsers check whether Desktop is running. Pairing works with diagnostics off.
 
 ## Current reach
 
