@@ -40,6 +40,7 @@ import {
   type GiftWrapEvent,
 } from '@smirk/core';
 
+import { DESKTOP_LINK_KEY } from '../desktop-link-state';
 import { PUBLIC_CACHE_KEY, type DappPublicCache } from './dapp/provider';
 
 const ALARM = 'dm-poll';
@@ -93,7 +94,8 @@ async function setLocal(key: string, value: unknown): Promise<void> {
  * while the popup was closed (the same rule `dapp/provider.ts readCache` uses).
  */
 async function currentEntitlement(): Promise<Entitlement | null> {
-  const res = await chrome.storage.local.get([PUBLIC_CACHE_KEY, BACKEND_CONFIG_KEY]);
+  const res = await chrome.storage.local.get([PUBLIC_CACHE_KEY, BACKEND_CONFIG_KEY, DESKTOP_LINK_KEY]);
+  if (Object.hasOwn(res, DESKTOP_LINK_KEY)) return null;
   const cache = res[PUBLIC_CACHE_KEY] as DappPublicCache | undefined;
   if (!cache || typeof cache.fingerprint !== 'string') return null;
   if (

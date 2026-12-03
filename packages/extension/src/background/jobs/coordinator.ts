@@ -51,6 +51,7 @@ import { HANDLERS } from './handlers/registry';
 import { admitJobBackend } from './backend';
 import type { JobBackend } from './types';
 import { ChromeLocalStorage, initSmirkApi, resolveBackend } from '@smirk/core';
+import { DESKTOP_LINK_KEY } from '../../desktop-link-state';
 import { DEFAULT_BACKEND } from '../../backend-boot';
 
 const DEDUP_PREFIX = `${JOBS_STORAGE_PREFIX}dedup:`;
@@ -135,6 +136,9 @@ async function clearDedup(key: string): Promise<void> {
  * cache is how a reset to the default once sent sign-ins to the old operator.
  */
 async function selectedBackend(): Promise<JobBackend> {
+  if (Object.hasOwn(await chrome.storage.local.get(DESKTOP_LINK_KEY), DESKTOP_LINK_KEY)) {
+    throw new Error('Linked wallet jobs run in Desktop.');
+  }
   const { url, apiStyle } = await resolveBackend(new ChromeLocalStorage(), DEFAULT_BACKEND);
   return { url, apiStyle };
 }

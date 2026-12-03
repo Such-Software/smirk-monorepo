@@ -20,8 +20,10 @@
  * follow that pattern.
  */
 
+import { installLinkedSocketWorker } from '../linked-sockets';
 import { api, CORE_PACKAGE_VERSION } from '@smirk/core';
 
+import { restoreLinkedEgress } from '../linked-egress';
 import { bootBackendSelection } from '../backend-boot';
 import { installDappBridge } from './dapp/dispatch';
 import { clearDappPublicCache } from './dapp/provider';
@@ -31,6 +33,7 @@ import { installJobsCoordinator } from './jobs/coordinator';
 
 // Point the API at the configured backend: build default → durable user
 // selection → re-applied on a cross-context switch. See backend-boot.ts.
+installLinkedSocketWorker();
 void bootBackendSelection();
 
 // Diagnostic breadcrumbs at SW startup + install. `console.debug`
@@ -41,6 +44,7 @@ console.debug('[smirk] background worker starting', {
 });
 
 chrome.runtime.onInstalled.addListener((details) => {
+  if (details.reason === 'update') void restoreLinkedEgress().catch(() => console.warn('[smirk] Could not restore desktop link network isolation.'));
   console.debug('[smirk] installed; api base:', (api as unknown as { baseUrl: string }).baseUrl);
 
   // Open setup in a tab on a fresh install, never on update or on a browser
@@ -65,6 +69,7 @@ chrome.runtime.onInstalled.addListener((details) => {
 // outlive the restart and report `isUnlocked: true` to a previously-connected
 // origin, handing it the user's addresses and npub before any unlock.
 chrome.runtime.onStartup.addListener(() => {
+  void restoreLinkedEgress().catch(() => console.warn('[smirk] Could not restore desktop link network isolation.'));
   void clearDappPublicCache().catch((e: unknown) => {
     console.debug('[smirk] startup cache clear failed:', e);
   });

@@ -21,6 +21,7 @@
  * own DevTools is the only way to debug a stuck solve.
  */
 
+import '../../../linked-sockets';
 import { initSmirkApi } from '@smirk/core';
 
 import { bootBackendSelection } from '../../../backend-boot';

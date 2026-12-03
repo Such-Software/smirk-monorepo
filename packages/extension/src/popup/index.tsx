@@ -1,4 +1,5 @@
 /// <reference path="../../../core/src/internal/native-first-leader-platform.d.ts" />
+import '../linked-sockets';
 import {loadExistingOnboardingIdentity,reserveOnboardingHandle} from './onboarding-identity';
 import { GrinSessionController } from './grin-session-controller';
 import {PortableFollowerRecoveryEntry,PortableFollowerRecoveryLink,isPortableFollowerRecoveryRoute} from './portable-follower-recovery-entry';

@@ -14,6 +14,7 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   let signingKey = secret;
   let calls = 0;
   let profileBusy = false;
+  let networkBlocked = false;
   const mock = (key: string, value: unknown) => Object.defineProperty(globalThis, key, { configurable: true, value });
   mock('location', { origin: DESKTOP_LINK_ORIGIN });
   mock('navigator', { platform: 'MacIntel', userAgent: 'Chrome/130', locks: { request: (_: string, options: object | (() => unknown), work?: (lock: object | null) => unknown) => typeof options === 'function' ? options() : work!(profileBusy ? null : {}) } });
@@ -21,7 +22,8 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   mock('chrome', {
     storage: { local: { get: async () => storage, set: async (v: object) => Object.assign(storage, v), remove: async (k: string) => { delete storage[k]; } } },
     permissions: { request: async () => true },
-    runtime: { id: DESKTOP_LINK_ORIGIN.split('/').at(-1), connectNative(host: string) {
+    declarativeNetRequest: { RuleActionType: { BLOCK: 'block' }, updateDynamicRules: async (rules: { addRules?: object[] }) => { networkBlocked = !!rules.addRules?.length; } },
+    runtime: { sendMessage: async () => ({ blocked: networkBlocked }), getURL: () => DESKTOP_LINK_ORIGIN + '/', id: DESKTOP_LINK_ORIGIN.split('/').at(-1), connectNative(host: string) {
       assert.equal(host, 'cash.smirk.wallet_signer');
       let receive: (reply: unknown) => void;
       return {
@@ -59,6 +61,7 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   assert.equal(secrets.size, 0);
   profileBusy = false;
   await startDesktopLink(async () => {});
+  assert.equal(networkBlocked, true);
   const code = await pairingCode();
   assert.match(code, /^[a-f0-9]{8}$/);
   await startDesktopLink(async () => { throw Error('unreachable'); });
@@ -88,6 +91,7 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   nativeState = 'unpaired';
   await act('revoke');
   assert.equal(await readDesktopLink(), null);
+  assert.equal(networkBlocked, false);
   assert.equal(secrets.size, 0);
 });
 

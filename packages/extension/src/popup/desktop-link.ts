@@ -1,4 +1,6 @@
 import { linkedNote, type SmirkNostrSignedEvent, validLinkedWebsiteChallenge, type SmirkSignature } from '@such-software/smirk-dapp-api';
+import { syncLinkedSockets } from '../linked-sockets';
+import { blockLinkedEgress, allowLocalWalletEgress } from '../linked-egress';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { verifyNostrEventId, bitcoinMessageHash, btcAddress, bytesToHex, isValidBtcAddress } from '@smirk/core';
 import { WALLET_SPEND_PROFILE_LOCK } from '@smirk/core/internal/wallet-authority';
@@ -59,11 +61,14 @@ export async function startDesktopLink(assertEmptyProfile: () => Promise<void>):
     await navigator.locks.request(WALLET_SPEND_PROFILE_LOCK, { mode: 'exclusive', ifAvailable: true }, async lock => {
       if (!lock) throw new DesktopLinkSetupError('Finish wallet setup or recovery in the other window, then try again.');
       await assertEmptyProfile();
-      localStorage.setItem(TOKEN_KEY, freshHex());
       try {
+        await blockLinkedEgress();
+        localStorage.setItem(TOKEN_KEY, freshHex());
         await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { stage: 'pending' } });
       } catch (error) {
         localStorage.removeItem(TOKEN_KEY);
+        await allowLocalWalletEgress();
+        await syncLinkedSockets();
         throw error;
       }
     });
@@ -181,6 +186,8 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal, dra
     if (action === 'revoke' && reply.state === 'unpaired') {
       await chrome.storage.local.remove(DESKTOP_LINK_KEY);
       localStorage.removeItem(TOKEN_KEY);
+      await allowLocalWalletEgress();
+      await syncLinkedSockets();
       return 'Desktop revoked this link.';
     }
     if (saved.stage === 'revoking') throw new Error('Revocation still needs confirmation from Desktop.');
@@ -210,6 +217,8 @@ export async function forgetDesktopLink(): Promise<void> {
   await navigator.locks.request(DESKTOP_LINK_KEY, async () => {
     await chrome.storage.local.remove(DESKTOP_LINK_KEY);
     localStorage.removeItem(TOKEN_KEY);
+    await allowLocalWalletEgress();
+    await syncLinkedSockets();
   });
 }
 

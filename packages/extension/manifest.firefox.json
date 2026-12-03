@@ -4,6 +4,7 @@
   "version": "0.3.4",
   "description": "Bitcoin, Litecoin, Monero, Wownero and Grin wallet with Nostr. Your spending keys stay on your device.",
   "permissions": [
+    "declarativeNetRequestWithHostAccess",
     "storage",
     "alarms",
     "notifications",
