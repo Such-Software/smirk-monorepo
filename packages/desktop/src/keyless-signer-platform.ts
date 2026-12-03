@@ -38,14 +38,14 @@ function approve(req: SignerRequest, signal: AbortSignal, address?: string, choo
     signal.addEventListener('abort',deny,{once:true}); window.addEventListener('blur',deny,{once:true});
     dialog.append(heading,terms);
     if (req.action === 'openSwap' && chooseSwap) {
-      const label = document.createElement('label');
-      label.textContent = 'Open ';
-      const destination = document.createElement('select');
-      destination.add(new Option('All swaps', 'all'));
-      destination.add(new Option('Peer-to-peer swaps', 'peer'));
-      destination.onchange = () => chooseSwap(destination.value === 'peer' ? 'peer' : 'all');
-      label.append(destination);
-      dialog.append(label);
+      const peer = document.createElement('button');
+      peer.textContent = 'Open peer-to-peer swaps';
+      peer.onclick = event => {
+        if (!event.isTrusted || !document.hasFocus()) { complete(false); return; }
+        chooseSwap('peer');
+        complete(true);
+      };
+      dialog.append(peer);
     }
     dialog.append(cancel,accept); document.body.append(dialog); dialog.showModal(); cancel.focus();
   });
