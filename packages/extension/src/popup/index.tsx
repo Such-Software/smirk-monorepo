@@ -3848,7 +3848,7 @@ function HomeRouter({
             ? primaryAddressForAsset(wallet, assetId)
             : null
         }
-        onCopy={(text) => void copyText(text).catch(() => undefined)}
+        onCopy={copyText}
         onExit={() => void navigate('home')}
         resolveIcon={resolveIcon}
         {...(smirkHandle ? { handle: smirkHandle } : {})}

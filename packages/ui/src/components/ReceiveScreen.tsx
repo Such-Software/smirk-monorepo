@@ -19,7 +19,7 @@
  *   assetIds={['btc', 'ltc', 'xmr', 'wow', 'grin']}
  *   resolveAddress={async (id) => walletGetReceiveAddress(id)}
  *   renderQr={(data) => <QRCode value={data} />}
- *   onCopy={(text) => void copyText(text).catch(() => undefined)}
+ *   onCopy={copyText}
  *   onExit={() => router.back()}
  * />
  * ```
@@ -42,7 +42,7 @@ export interface ReceiveScreenProps {
   /** Optional: how to render a QR code for the given payload string. */
   renderQr?: (data: string) => ComponentChildren;
   /** Copy-to-clipboard handler: platform-specific (extension vs mobile). */
-  onCopy?: (text: string) => void;
+  onCopy?: (text: string) => void | Promise<void>;
   /** Exit the screen (back to Home). */
   onExit: () => void;
   /** Pre-select an asset (skip the picker step). */
@@ -89,11 +89,32 @@ export interface ReceiveScreenProps {
   class?: string;
 }
 
+function useCopyFeedback(value: string | null | undefined, onCopy: ReceiveScreenProps['onCopy']) {
+  const [result, setResult] = useState<{ value: string; ok: boolean } | null>(null);
+  useEffect(() => {
+    if (!result?.ok) return;
+    const timer = setTimeout(() => setResult(null), 1500);
+    return () => clearTimeout(timer);
+  }, [result]);
+
+  async function copy() {
+    if (!value || !onCopy) return;
+    try {
+      await onCopy(value);
+      setResult({ value, ok: true });
+    } catch {
+      setResult({ value, ok: false });
+    }
+  }
+  return { copy, ok: result && result.value === value ? result.ok : null };
+}
+
 export function ReceiveScreen(props: ReceiveScreenProps) {
   const [pickedAssetId, setPickedAssetId] = useState<string | null>(
     props.initialAssetId ?? null,
   );
 
+  const handleCopy = useCopyFeedback(props.handle, props.onCopy);
   return (
     <div class={props.class} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <header style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
@@ -111,7 +132,7 @@ export function ReceiveScreen(props: ReceiveScreenProps) {
       {props.handle && (
         <button
           data-testid="receive-handle"
-          onClick={props.onCopy ? () => props.onCopy?.(props.handle as string) : undefined}
+          onClick={props.onCopy ? handleCopy.copy : undefined}
           style={{
             textAlign: 'left',
             padding: '10px 12px',
@@ -129,6 +150,8 @@ export function ReceiveScreen(props: ReceiveScreenProps) {
           <span style={{ fontSize: 15, fontWeight: 700, wordBreak: 'break-all' }}>{props.handle}</span>
         </button>
       )}
+
+      {props.handle && handleCopy.ok !== null && <span role="status">{handleCopy.ok === false ? 'Copy failed. Select and copy the handle manually.' : handleCopy.ok ? 'Handle copied.' : ''}</span>}
 
       {!pickedAssetId ? (
         <PickAsset
@@ -212,7 +235,7 @@ function ShowAddress({
   resolveAddress: (assetId: string) => Promise<string> | string;
   onRequestInvoice?: (assetId: string) => void;
   renderQr?: (data: string) => ComponentChildren;
-  onCopy?: (text: string) => void;
+  onCopy?: (text: string) => void | Promise<void>;
   resolveIcon?: (iconKey: string) => string | undefined;
   canIssueNewAddress?: (assetId: string) => boolean;
   onNewAddress?: (assetId: string) => Promise<string>;
@@ -227,7 +250,7 @@ function ShowAddress({
   const address = issuedAddress ?? resolvedAddress;
   const [error, setError] = useState<string | null>(null);
   const [issuing, setIssuing] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const addressCopy = useCopyFeedback(address, onCopy);
   // These three are KEYED BY ASSET rather than reset from an effect. The
   // `resolve*` props are inline closures in the shell, so their identity changes
   // on every parent render (a balance poll, a session tick); an effect that
@@ -296,13 +319,6 @@ function ShowAddress({
       .finally(() => setIssuing(false));
   };
 
-  const handleCopy = () => {
-    if (!address || !onCopy) return;
-    onCopy(address);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -351,11 +367,13 @@ function ShowAddress({
           {onCopy && (
             <ActionButton
               testid="receive-copy-btn"
-              label={copied ? 'Copied' : 'Copy address'}
-              icon={copied ? '✓' : '📋'}
-              onClick={handleCopy}
+              label={addressCopy.ok ? 'Copied' : 'Copy address'}
+              icon={addressCopy.ok ? '✓' : '📋'}
+              onClick={addressCopy.copy}
             />
           )}
+
+          {addressCopy.ok === false && <span role="status">Copy failed. Select and copy the address manually.</span>}
 
           {canIssue && (
             <ActionButton
