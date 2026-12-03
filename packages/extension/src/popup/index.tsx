@@ -287,6 +287,7 @@ import {readNativeReverseSourcePolicy} from './native-reverse-source';
 import { clearRecoveredReminder, dismissLegacySwapReminder, LEGACY_SWAP_RESUME_KEY, readLegacySwapReminder, type LegacySwapReminder, readSwapReminder, updateSwapReminder, type SwapReminder } from './swap-resume-marker';
 import { nativeSwapActivity, type NativeActivity } from './native-swap-activity';
 import { notifyActiveSwapWindows, activeSwapRoute, focusSwapOwner, findActiveSwapWindow, registerActiveSwapWindow, watchActiveSwapWindow } from './native-swap-window';
+import { registerLinkedSwapNavigation } from './linked-swap-navigation';
 import { readNativeSwapEntry } from './native-swap-entry';
 import { initialNativeDraftState, resetNativeDraftState, reconcileNativeDraftState, patchNativeDraftState, replaceNativeDraftState, applyNativeDraftSuggestions, sameNativeDraftScope, sameNativeContextOwner, nativeDraftSnapshotCurrent, type NativeSwapDraftScope, type NativeSwapDraftPatch, type NativeSwapDraftState, type NativeSwapContextOwner } from './native-swap-draft-state';
 import { nativeSwapBackendRelays, nativeSwapLtcFeeSuggestion } from './native-swap-defaults';
@@ -1064,6 +1065,41 @@ function App() {
     }
     await router.navigate(nativeEntry === 'browse' ? 'swap/native/browse' : nativeEntry === 'my-offers' ? 'swap/native/my-offers' : 'swap/native/saved');
   };
+  useLayoutEffect(() => {
+    if (!IS_DESKTOP || !nativeWallet || !activeWindowScope) return;
+    const expectedOwner = nativeOwnerNow();
+    return registerLinkedSwapNavigation(async (destination, assertSignerCurrent) => {
+      const assertCurrent = () => {
+        assertSignerCurrent();
+        if (!sameNativeContextOwner(expectedOwner, nativeOwnerNow())) throw Error('The Desktop wallet or server changed.');
+      };
+      assertCurrent();
+      const route = await router.get();
+      assertCurrent();
+      if (route.current !== 'home' && route.current !== 'swap') {
+        // Leave an ongoing swap, payment, or recovery exactly where the owner put it.
+        return route.current.startsWith('swap/');
+      }
+      const active = findActiveSwapWindow(activeWindowScope);
+      if (active) {
+        await active.open();
+      } else {
+        const entry = readNativeSwapEntry({ persistent: true, fullUnlock: nativeWallet.seed?.length === 64,
+          hasRetainedSession: nativeManagerRef.current !== null, draft: nativeDraftRef.current.draft });
+        if (destination === 'peer' && !entry) return false;
+        const next = destination === 'peer' ? 'swap/native/' + entry : 'swap';
+        await store.update(state => {
+          assertCurrent();
+          if (state.route.current !== route.current) throw Error('The Desktop view changed.');
+          state.route = { current: next };
+        });
+      }
+      assertCurrent();
+      const opened = await router.get();
+      assertCurrent();
+      return opened.current === 'swap' || opened.current.startsWith('swap/');
+    });
+  }, [nativeWallet, activeWindowScope]);
   const unlockNativeWallet = async (password: string, extendForMs?: number) => {
     const origin = walletStateRef.current;
     if (!backendSelectionResolved || !origin || origin.kind === 'empty') throw new Error('Resolve this wallet and saved backend before the native full unlock.');

@@ -1,12 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { openLinkedSwaps, type LinkedSwapDestination } from '../../extension/src/popup/linked-swap-navigation';
 import { openSendOnDraft } from '../../extension/src/popup/send-handoff';
 import { store, walletKeystore } from '../../extension/src/popup/singletons';
 import { authorizeOperation } from '../../extension/src/popup/operation-auth';
 import { resolveSignerRequest, type PairGrant, type SignerRequest } from './keyless-signer';
 
 const key = 'smirk.desktop-signer.grant.v1';
-function approve(req: SignerRequest, signal: AbortSignal, address?: string): Promise<boolean> {
+function approve(req: SignerRequest, signal: AbortSignal, address?: string, chooseSwap?: (destination: LinkedSwapDestination) => void): Promise<boolean> {
   if (signal.aborted) return Promise.resolve(false);
   return new Promise(resolve => {
     const dialog = document.createElement('dialog');
@@ -32,27 +33,29 @@ function approve(req: SignerRequest, signal: AbortSignal, address?: string): Pro
     const deny = () => complete(false);
     cancel.onclick = deny; dialog.oncancel = deny; accept.onclick = e => complete(e.isTrusted && document.hasFocus());
     signal.addEventListener('abort',deny,{once:true}); window.addEventListener('blur',deny,{once:true});
-    dialog.append(heading,terms,cancel,accept); document.body.append(dialog); dialog.showModal(); cancel.focus();
+    dialog.append(heading,terms);
+    if (req.action === 'openSwap' && chooseSwap) {
+      const label = document.createElement('label');
+      label.textContent = 'Open ';
+      const destination = document.createElement('select');
+      destination.add(new Option('All swaps', 'all'));
+      destination.add(new Option('Peer-to-peer swaps', 'peer'));
+      destination.onchange = () => chooseSwap(destination.value === 'peer' ? 'peer' : 'all');
+      label.append(destination);
+      dialog.append(label);
+    }
+    dialog.append(cancel,accept); document.body.append(dialog); dialog.showModal(); cancel.focus();
   });
 }
 export async function installKeylessSigner() {
   const unlisten = await listen<SignerRequest>('desktop-signer-request', async ({payload}) => {
+    let swapDestination: LinkedSwapDestination = 'all';
     const reply = await resolveSignerRequest(payload,{
       wallet:()=>walletKeystore.getUnlocked(),
       generation:()=>walletKeystore.captureSessionGeneration(),
       grant:async()=>(await chrome.storage.local.get(key))[key] as PairGrant | undefined,
       save:async grant=>{if(grant) await chrome.storage.local.set({[key]:grant}); else await chrome.storage.local.remove(key);},
-      openSwap: async current => {
-        if (!document.querySelector('[data-testid="app-shell-root"]')) return false;
-        await store.update(s => {
-          current();
-          // Preserve an open exchange. Only navigate away from the wallet home screen.
-          if (s.route.current === 'home') s.route = {current:'swap'};
-          else if (!/^swap(?:\/|$)/.test(s.route.current)) throw Error('Finish the current action in Desktop first.');
-        });
-        current();
-        return /^swap(?:\/|$)/.test((await store.load()).route.current);
-      },
+      openSwap: current => openLinkedSwaps(swapDestination, current),
       openDraft: async(recipient,amountSats,current)=>{
         if (!document.querySelector('[data-testid="app-shell-root"]')) return false;
         const amount=BigInt(amountSats);
@@ -68,7 +71,8 @@ export async function installKeylessSigner() {
         }
         return false;
       },
-      approve,authorize:(wallet,message,signal)=>authorizeOperation('sign',wallet,message,signal),
+      approve: (req, signal, address) => approve(req, signal, address, value => { swapDestination = value; }),
+      authorize:(wallet,message,signal)=>authorizeOperation('sign',wallet,message,signal),
     },AbortSignal.timeout(55000));
     await invoke('plugin:desktop-signer|finish',{id:payload.id,reply}).catch(()=>{});
   });
