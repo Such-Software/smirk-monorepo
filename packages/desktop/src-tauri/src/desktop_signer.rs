@@ -1,19 +1,21 @@
 //! Dedicated native messaging host. The status listener has no route to this socket.
-use crate::browser_status::{
-    caller,
-    unix::{same_executable, Listener},
-};
+use crate::browser_status::caller;
+#[cfg(unix)]
+use crate::browser_status::unix::{same_executable, Listener};
+#[cfg(windows)]
+use crate::browser_status::windows::{self, Listener};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::os::unix::{
+    fs::{symlink, OpenOptionsExt},
+    net::UnixStream,
+};
 use std::{
     ffi::OsStr,
     fs,
     io::{self, Read, Write},
-    os::unix::{
-        fs::{symlink, OpenOptionsExt},
-        net::UnixStream,
-    },
     path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex},
     time::Duration,
@@ -22,6 +24,21 @@ use tauri::{Emitter, Manager};
 
 const HOST: &str = "cash.smirk.wallet_signer";
 const ORIGIN: &str = "chrome-extension://mbohhckapcchfmanheggbkekofhajnci";
+const FIREFOX_ID: &str = "wallet@smirk.cash";
+const FIREFOX_IDENTITY: &str = "firefox-addon:wallet@smirk.cash";
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Browser {
+    Chromium,
+    Firefox,
+}
+impl Browser {
+    fn identity(self) -> &'static str {
+        match self {
+            Self::Chromium => ORIGIN,
+            Self::Firefox => FIREFOX_IDENTITY,
+        }
+    }
+}
 const TIMEOUT: Duration = Duration::from_secs(60);
 fn invalid() -> io::Error {
     io::Error::other("Invalid desktop signer request.")
@@ -74,7 +91,7 @@ fn hex32(v: &str) -> bool {
         && v.bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
-fn request(bytes: &[u8]) -> io::Result<Request> {
+fn request_for(browser: Browser, bytes: &[u8]) -> io::Result<Request> {
     let w: Wire = serde_json::from_slice(bytes)?;
     if w.version != 1 || !hex32(&w.link_token) {
         return Err(invalid());
@@ -86,7 +103,7 @@ fn request(bytes: &[u8]) -> io::Result<Request> {
         return Err(invalid());
     }
     match w.action.as_str() {
-        "openSwap" if w.origin.as_deref() == Some(ORIGIN) && w.challenge.as_deref().is_some_and(hex32) => (),
+        "openSwap" if w.origin.as_deref() == Some(browser.identity()) && w.challenge.as_deref().is_some_and(hex32) => (),
         "shareNostrIdentity" | "signNostrNote" if w.challenge.as_deref().is_some_and(hex32)
             && w.origin.as_ref().is_some_and(|s| s.len() <= 255 && url::Url::parse(s).is_ok_and(|u| u.scheme()=="https" && u.origin().ascii_serialization()==*s))
             && (w.action == "shareNostrIdentity" || w.message.as_ref().is_some_and(|s| s.len() <= 1300)) => (),
@@ -95,7 +112,7 @@ fn request(bytes: &[u8]) -> io::Result<Request> {
             && w.message.as_ref().is_some_and(|s| s.len() <= 512 && s.starts_with("Smirk Authentication Challenge\n")) => (),
 
         "openBtcPaymentDraft"
-            if w.origin.as_deref() == Some(ORIGIN)
+            if w.origin.as_deref() == Some(browser.identity())
                 && w.challenge.as_deref().is_some_and(hex32)
                 && w.recipient.as_ref().is_some_and(|r| {
                     (14..=90).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -111,14 +128,15 @@ fn request(bytes: &[u8]) -> io::Result<Request> {
         }
         "pair" | "status" | "revoke" if w.origin.is_none() && w.challenge.is_none() => (),
         "receivePrimaryBtc"
-            if w.origin.as_deref() == Some(ORIGIN) && w.challenge.as_deref().is_some_and(hex32) =>
+            if w.origin.as_deref() == Some(browser.identity())
+                && w.challenge.as_deref().is_some_and(hex32) =>
         {
             ()
         }
         "signProof"
             if w.challenge.as_deref().is_some_and(hex32)
                 && w.origin.as_deref().is_some_and(|s| {
-                    s == ORIGIN
+                    s == browser.identity()
                         || s.len() <= 255
                             && url::Url::parse(s).is_ok_and(|u| {
                                 u.scheme() == "https" && u.origin().ascii_serialization() == s
@@ -133,7 +151,12 @@ fn request(bytes: &[u8]) -> io::Result<Request> {
     let mut nonce = [0; 16];
     OsRng.fill_bytes(&mut nonce);
     let link_hash = hex::encode(Sha256::digest(format!(
-        "smirk-desktop-pair-v1:{}",
+        "{}:{}",
+        if browser == Browser::Firefox {
+            "smirk-desktop-pair-firefox-v1"
+        } else {
+            "smirk-desktop-pair-v1"
+        },
         w.link_token
     )));
     Ok(Request {
@@ -158,18 +181,40 @@ fn socket_path() -> io::Result<PathBuf> {
 fn state(s: &str) -> Value {
     json!({"version":1,"state":s})
 }
-fn exchange(bytes: &[u8]) -> io::Result<Vec<u8>> {
-    request(bytes)?;
-    let mut stream = UnixStream::connect(socket_path()?)?;
-    if !same_executable(&stream) {
+#[cfg(windows)]
+fn windows_frame(stream: &mut fs::File, timeout: Duration) -> io::Result<Vec<u8>> {
+    let mut size = [0; 4];
+    windows::read_exact_timeout(stream, &mut size, timeout)?;
+    let n = u32::from_ne_bytes(size) as usize;
+    if !(1..=2048).contains(&n) {
         return Err(invalid());
     }
-    stream.set_read_timeout(Some(TIMEOUT + Duration::from_secs(2)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    send(&mut stream, bytes)?;
-    frame(&mut stream)
+    let mut bytes = vec![0; n];
+    windows::read_exact_timeout(stream, &mut bytes, Duration::from_secs(2))?;
+    Ok(bytes)
 }
-#[cfg(any(target_os = "linux", test))]
+fn exchange(browser: Browser, bytes: &[u8]) -> io::Result<Vec<u8>> {
+    request_for(browser, bytes)?;
+    #[cfg(unix)]
+    let mut stream = {
+        let s = UnixStream::connect(socket_path()?)?;
+        if !same_executable(&s) {
+            return Err(invalid());
+        }
+        s.set_read_timeout(Some(TIMEOUT + Duration::from_secs(2)))?;
+        s.set_write_timeout(Some(Duration::from_secs(2)))?;
+        s
+    };
+    #[cfg(windows)]
+    let mut stream = windows::verified_connection(&socket_path()?, Duration::from_secs(2), true)?;
+    stream.write_all(&[if browser == Browser::Firefox { 2 } else { 1 }])?;
+    send(&mut stream, bytes)?;
+    #[cfg(unix)]
+    return frame(&mut stream);
+    #[cfg(windows)]
+    return windows_frame(&mut stream, TIMEOUT + Duration::from_secs(2));
+}
+#[cfg(any(target_os = "linux", all(test, unix)))]
 fn appimage_launcher(image: &Path) -> io::Result<String> {
     let path = image.to_str().ok_or_else(invalid)?;
     if !image.is_absolute() || path.chars().any(char::is_control) {
@@ -180,6 +225,7 @@ fn appimage_launcher(image: &Path) -> io::Result<String> {
         path.replace('\'', "'\\''")
     ))
 }
+#[cfg(unix)]
 fn install_launcher(launcher: &Path) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     if let Some(image) = std::env::var_os("APPIMAGE") {
@@ -226,38 +272,124 @@ fn install_launcher(launcher: &Path) -> io::Result<()> {
     }
     Ok(())
 }
-fn register(root: &Path) -> io::Result<()> {
-    if !root.is_absolute() || !root.is_dir() {
+fn write_registration(dir: &Path, browser: Browser, launcher: &Path) -> io::Result<PathBuf> {
+    let mut manifest = json!({"name":HOST,"description":"Smirk Desktop approved identity proofs","path":launcher,"type":"stdio"});
+    match browser {
+        Browser::Chromium => manifest["allowed_origins"] = json!([format!("{ORIGIN}/")]),
+        Browser::Firefox => manifest["allowed_extensions"] = json!([FIREFOX_ID]),
+    }
+    let path = dir.join(format!("{HOST}.json"));
+    let bytes = serde_json::to_vec_pretty(&manifest)?;
+    if let Ok(meta) = fs::symlink_metadata(&path) {
+        if meta.is_file() && meta.len() == bytes.len() as u64 && fs::read(&path)? == bytes {
+            return Ok(path);
+        }
+        return Err(io::Error::other(
+            "Another native host manifest occupies this path.",
+        ));
+    }
+    let mut opts = fs::OpenOptions::new();
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut file = opts.write(true).create_new(true).open(&path)?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    Ok(path)
+}
+#[cfg(unix)]
+fn register(root: &Path, browser: Browser) -> io::Result<()> {
+    if !root.is_absolute() || (browser == Browser::Chromium && !root.is_dir()) {
         return Err(invalid());
     }
-    let dir = root.join("NativeMessagingHosts");
+    let dir = root.join(if browser == Browser::Firefox {
+        if cfg!(target_os = "macos") {
+            "NativeMessagingHosts"
+        } else {
+            "native-messaging-hosts"
+        }
+    } else {
+        "NativeMessagingHosts"
+    });
     fs::create_dir_all(&dir)?;
     let launcher = dir.join(HOST);
     install_launcher(&launcher)?;
-    let manifest = json!({"name":HOST,"description":"Smirk Desktop approved identity proofs","path":launcher,"type":"stdio","allowed_origins":[format!("{ORIGIN}/")]});
-    let path = dir.join(format!("{HOST}.json"));
-    let bytes = serde_json::to_vec_pretty(&manifest)?;
-    if path.exists() {
-        if fs::symlink_metadata(&path)?.is_file() && fs::read(&path)? == bytes {
-            return Ok(());
+    write_registration(&dir, browser, &launcher)?;
+    Ok(())
+}
+#[cfg(windows)]
+fn register_windows(choice: &str) -> io::Result<()> {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+    let (key, browser) = match choice {
+        "firefox" => (r"Software\Mozilla", Browser::Firefox),
+        "brave" => (r"Software\BraveSoftware\Brave-Browser", Browser::Chromium),
+        "chrome" => (r"Software\Google\Chrome", Browser::Chromium),
+        _ => return Err(invalid()),
+    };
+    let exe = std::env::current_exe()?;
+    let base = dirs::data_local_dir()
+        .ok_or_else(invalid)?
+        .join(&crate::application::compiled_config().identifier)
+        .join("desktop-signer");
+    // Give Chromium a distinct entry point while keeping its process identity
+    // exactly equal to the installed desktop executable on NTFS.
+    let (volume, high, low) = windows::file_identity(&exe)?;
+    let dir = base
+        .join(format!("{volume:x}-{high:x}-{low:x}"))
+        .join(choice);
+    fs::create_dir_all(&dir)?;
+    let launcher = dir.join(format!("{HOST}.exe"));
+    match fs::hard_link(&exe, &launcher) {
+        Ok(()) => (),
+        Err(e)
+            if e.kind() == io::ErrorKind::AlreadyExists && windows::same_file(&exe, &launcher)? =>
+        {
+            ()
         }
-        return Err(invalid());
+        Err(e) => return Err(e),
     }
-    let mut file = fs::OpenOptions::new()
-        .mode(0o600)
-        .write(true)
-        .create_new(true)
-        .open(path)?;
-    file.write_all(&bytes)?;
-    file.sync_all()
+    let path = write_registration(&dir, browser, &launcher)?;
+    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(format!(r"{key}\NativeMessagingHosts\{HOST}"))?;
+    key.set_value("", &path.as_os_str())
+}
+fn browser_caller(arg: &OsStr, rest: &[std::ffi::OsString]) -> io::Result<Browser> {
+    if arg == format!("{ORIGIN}/").as_str() {
+        if rest.is_empty()
+            || (cfg!(windows)
+                && rest.len() == 1
+                && rest[0]
+                    .to_str()
+                    .and_then(|a| a.strip_prefix("--parent-window="))
+                    .is_some_and(|id| id.parse::<u64>().is_ok()))
+        {
+            return Ok(Browser::Chromium);
+        }
+    }
+    let manifest = Path::new(arg);
+    if manifest.is_absolute()
+        && manifest.file_name() == Some(OsStr::new("cash.smirk.wallet_signer.json"))
+        && rest.len() == 1
+        && rest[0] == FIREFOX_ID
+    {
+        return Ok(Browser::Firefox);
+    }
+    Err(invalid())
 }
 pub fn native_entry() -> Option<io::Result<()>> {
     let mut args = std::env::args_os();
     let entry = args.next()?;
     let arg = args.next()?;
-    if arg == "--install-desktop-signer-host" {
+    #[cfg(unix)]
+    if arg == "--install-desktop-signer-host" || arg == "--install-desktop-signer-firefox-host" {
         return Some(match (args.next(), args.next()) {
-            (Some(root), None) => register(Path::new(&root)),
+            (Some(root), None) => register(
+                Path::new(&root),
+                if arg == "--install-desktop-signer-firefox-host" {
+                    Browser::Firefox
+                } else {
+                    Browser::Chromium
+                },
+            ),
             _ => Err(invalid()),
         });
     }
@@ -266,18 +398,22 @@ pub fn native_entry() -> Option<io::Result<()>> {
             Some(arg) => arg,
             None => return Some(Err(invalid())),
         }
-    } else if Path::new(&entry).file_name() == Some(OsStr::new(HOST)) {
+    } else if Path::new(&entry).file_name()
+        == Some(OsStr::new(if cfg!(windows) {
+            "cash.smirk.wallet_signer.exe"
+        } else {
+            HOST
+        }))
+    {
         arg
     } else {
         return None;
     };
     Some((|| {
-        if arg != format!("{ORIGIN}/").as_str() {
-            return Err(invalid());
-        }
+        let browser = browser_caller(&arg, &args.collect::<Vec<_>>())?;
         let bytes = frame(&mut io::stdin().lock())?;
-        let reply =
-            exchange(&bytes).unwrap_or_else(|_| state("unavailable").to_string().into_bytes());
+        let reply = exchange(browser, &bytes)
+            .unwrap_or_else(|_| state("unavailable").to_string().into_bytes());
         send(&mut io::stdout().lock(), &reply)
     })())
 }
@@ -290,18 +426,35 @@ struct Service {
 #[tauri::command]
 fn register_browser(webview: tauri::Webview, browser: String) -> Result<(), String> {
     caller(&webview)?;
-    let (base, chrome) = if cfg!(target_os = "macos") {
-        (dirs::data_dir(), "Google/Chrome")
-    } else {
-        (dirs::config_dir(), "google-chrome")
-    };
-    let name = match browser.as_str() {
-        "chrome" => chrome,
-        "brave" => "BraveSoftware/Brave-Browser",
-        _ => return Err("Unknown browser.".into()),
-    };
-    register(&base.ok_or("Browser data unavailable.")?.join(name))
-        .map_err(|_| "Could not register desktop signer.".into())
+    #[cfg(windows)]
+    return register_windows(&browser).map_err(|e| format!("Could not register the browser: {e}"));
+    #[cfg(unix)]
+    {
+        let (base, chrome, firefox_root) = if cfg!(target_os = "macos") {
+            (
+                dirs::data_dir(),
+                "Google/Chrome",
+                dirs::data_dir().map(|p| p.join("Mozilla")),
+            )
+        } else {
+            (
+                dirs::config_dir(),
+                "google-chrome",
+                dirs::home_dir().map(|p| p.join(".mozilla")),
+            )
+        };
+        let (root, client) = match browser.as_str() {
+            "chrome" => (base.map(|p| p.join(chrome)), Browser::Chromium),
+            "brave" => (
+                base.map(|p| p.join("BraveSoftware/Brave-Browser")),
+                Browser::Chromium,
+            ),
+            "firefox" => (firefox_root, Browser::Firefox),
+            _ => return Err("Unknown browser.".into()),
+        };
+        register(&root.ok_or("Browser data unavailable.")?, client)
+            .map_err(|e| format!("Could not register the browser: {e}"))
+    }
 }
 #[tauri::command]
 fn listen(webview: tauri::Webview, state: tauri::State<'_, Service>) -> Result<(), String> {
@@ -314,10 +467,29 @@ fn listen(webview: tauri::Webview, state: tauri::State<'_, Service>) -> Result<(
     *live = Some(
         Listener::serve_stream(
             socket_path().map_err(|_| "No signer path.")?,
+            #[cfg(windows)]
+            true,
             move |stream, active| {
                 let reply = (|| -> Option<Value> {
-                    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-                    let req = request(&frame(stream).ok()?).ok()?;
+                    let mut identity = [0];
+                    #[cfg(unix)]
+                    let bytes = {
+                        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+                        stream.read_exact(&mut identity).ok()?;
+                        frame(stream).ok()?
+                    };
+                    #[cfg(windows)]
+                    let bytes = {
+                        windows::read_exact_timeout(stream, &mut identity, Duration::from_secs(2))
+                            .ok()?;
+                        windows_frame(stream, Duration::from_secs(2)).ok()?
+                    };
+                    let browser = match identity {
+                        [1] => Browser::Chromium,
+                        [2] => Browser::Firefox,
+                        _ => return None,
+                    };
+                    let req = request_for(browser, &bytes).ok()?;
                     let (tx, rx) = mpsc::channel();
                     let id = req.id.clone();
                     *pending.lock().ok()? = Some((id, tx));
@@ -411,7 +583,36 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn request(bytes: &[u8]) -> io::Result<Request> {
+        request_for(Browser::Chromium, bytes)
+    }
     #[test]
+    fn firefox_sender_uses_its_signed_addon_id_and_distinct_pairing_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        let path =
+            write_registration(dir.path(), Browser::Firefox, &dir.path().join(HOST)).unwrap();
+        let manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(manifest["allowed_extensions"], json!([FIREFOX_ID]));
+        assert!(manifest.get("allowed_origins").is_none());
+        assert_eq!(
+            browser_caller(path.as_os_str(), &[FIREFOX_ID.into()]).unwrap(),
+            Browser::Firefox
+        );
+        assert!(browser_caller(path.as_os_str(), &["wrong@smirk.cash".into()]).is_err());
+        assert!(browser_caller(OsStr::new("relative.json"), &[FIREFOX_ID.into()]).is_err());
+        let token = hex::encode([0x55; 32]);
+        let pair =
+            serde_json::to_vec(&json!({"version":1,"action":"pair","linkToken":token})).unwrap();
+        assert_ne!(
+            request_for(Browser::Chromium, &pair).unwrap().link_hash,
+            request_for(Browser::Firefox, &pair).unwrap().link_hash
+        );
+        let receive = serde_json::to_vec(&json!({"version":1,"action":"receivePrimaryBtc","linkToken":token,"challenge":token,"origin":FIREFOX_IDENTITY})).unwrap();
+        assert!(request_for(Browser::Firefox, &receive).is_ok());
+        assert!(request_for(Browser::Chromium, &receive).is_err());
+    }
+    #[test]
+    #[cfg(unix)]
     fn appimage_launcher_preserves_arguments_and_path() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();

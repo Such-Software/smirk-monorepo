@@ -153,7 +153,7 @@ async function boot(): Promise<void> {
     try{if(currentOrdinaryLeaderAdmission('desktop')||currentHistoricalLeaderSupport('desktop')||currentOrdinaryFollowerAdmission('desktop')||currentHistoricalFollowerSupport('desktop')||currentOrdinaryReverseMakerAdmission('desktop')||currentHistoricalReverseMakerSupport('desktop')||currentOrdinaryReverseRequesterAdmission('desktop')||currentHistoricalReverseRequesterSupport('desktop'))await initializeOrdinaryLeaderPlatform();}catch{/* Source/platform admission remains unavailable. */}
     stage = 'wallet interface';
     await import('@smirk/extension/popup');
-    if (/Mac|Linux/i.test(navigator.platform)) {
+    if (/Mac|Linux|Win/i.test(navigator.platform)) {
       void import('./keyless-signer-platform').then(m => m.installKeylessSigner()).catch(() => {});
     }
   } catch {

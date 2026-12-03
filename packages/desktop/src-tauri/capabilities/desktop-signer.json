@@ -1,1 +1,1 @@
-{"identifier":"desktop-signer","description":"Only the bundled desktop wallet can resolve keyless link requests.","platforms":["macOS","linux"],"webviews":["main"],"permissions":["desktop-signer:allow-listen","desktop-signer:allow-finish","desktop-signer:allow-register-browser"]}
+{"identifier":"desktop-signer","description":"Only the bundled desktop wallet can resolve keyless link requests.","platforms":["macOS","linux","windows"],"webviews":["main"],"permissions":["desktop-signer:allow-listen","desktop-signer:allow-finish","desktop-signer:allow-register-browser"]}

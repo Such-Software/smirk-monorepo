@@ -8,7 +8,6 @@ compile_error!("native first leader cannot share a build with legacy local swap 
 pub mod application;
 pub mod egress;
 pub mod browser_status;
-#[cfg(unix)]
 pub mod desktop_signer;
 pub mod local_swap;
 

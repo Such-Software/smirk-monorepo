@@ -2,7 +2,7 @@ import { linkedNote, type SmirkNostrSignedEvent, validLinkedWebsiteChallenge, ty
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { verifyNostrEventId, bitcoinMessageHash, btcAddress, bytesToHex, isValidBtcAddress } from '@smirk/core';
 import { WALLET_SPEND_PROFILE_LOCK } from '@smirk/core/internal/wallet-authority';
-import { DESKTOP_LINK_KEY, DESKTOP_LINK_ORIGIN, readDesktopLink } from '../desktop-link-state';
+import { DESKTOP_LINK_KEY, DESKTOP_LINK_ORIGIN, FIREFOX_LINK_ID, FIREFOX_LINK_IDENTITY, readDesktopLink } from '../desktop-link-state';
 import { supportsDesktopStatus } from './desktop-status';
 
 const HOST = 'cash.smirk.wallet_signer';
@@ -11,12 +11,22 @@ const hex32 = /^[a-f0-9]{64}$/;
 
 /** A refusal suitable for display while the user is choosing a wallet mode. */
 export class DesktopLinkSetupError extends Error {}
+export function currentDesktopLinkIdentity(): string | null {
+  if (typeof chrome === 'undefined' || typeof navigator === 'undefined') return null;
+  const { id } = chrome.runtime;
+  const origin = globalThis.location?.origin;
+  if (supportsDesktopStatus(navigator.platform, id, navigator.userAgent) && origin === DESKTOP_LINK_ORIGIN)
+    return DESKTOP_LINK_ORIGIN;
+  // Firefox gives each profile a random internal extension URL. Bind the page to
+  // that URL locally and use Mozilla's persistent signed add-on ID on the wire.
+  if (/^(Mac|Win|Linux)/.test(navigator.platform) && !/Android|Mobile/.test(navigator.userAgent)
+    && /Firefox\//.test(navigator.userAgent) && id === FIREFOX_LINK_ID && origin?.startsWith('moz-extension://')
+    && chrome.runtime.getURL('/') === origin + '/') return FIREFOX_LINK_IDENTITY;
+  return null;
+}
 
 export function supportsDesktopLink(): boolean {
-  return typeof chrome !== 'undefined' && typeof navigator !== 'undefined' &&
-    !/Win/i.test(navigator.platform) &&
-    supportsDesktopStatus(navigator.platform, chrome.runtime?.id ?? '', navigator.userAgent) &&
-    globalThis.location?.origin === DESKTOP_LINK_ORIGIN;
+  return currentDesktopLinkIdentity() !== null;
 }
 
 function token(): string {
@@ -30,7 +40,7 @@ function freshHex(): string {
 }
 
 export async function pairingCode(): Promise<string> {
-  const bytes = new TextEncoder().encode('smirk-desktop-pair-v1:' + token());
+  const bytes = new TextEncoder().encode((currentDesktopLinkIdentity() === FIREFOX_LINK_IDENTITY ? 'smirk-desktop-pair-firefox-v1:' : 'smirk-desktop-pair-v1:') + token());
   return bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))).slice(0, 8);
 }
 
@@ -85,12 +95,13 @@ function parseReply(value: unknown): Reply {
 }
 
 export function verifyLinkProof(challenge: string, address: string, signature: string, primaryReceive = false): boolean {
-  if (!hex32.test(challenge)) return false;
+  const identity = currentDesktopLinkIdentity();
+  if (!identity || !hex32.test(challenge)) return false;
   try {
     const bytes = Uint8Array.from(atob(signature), c => c.charCodeAt(0));
     const recovery = bytes[0]! - 31;
     if (bytes.length !== 65 || recovery < 0 || recovery > 3) return false;
-    const message = primaryReceive ? 'Smirk desktop primary receive v1\nOrigin: ' + DESKTOP_LINK_ORIGIN + '\nChallenge: ' + challenge + '\nAddress: ' + address : 'Smirk desktop link proof v1\nOrigin: ' + DESKTOP_LINK_ORIGIN + '\nChallenge: ' + challenge;
+    const message = primaryReceive ? 'Smirk desktop primary receive v1\nOrigin: ' + identity + '\nChallenge: ' + challenge + '\nAddress: ' + address : 'Smirk desktop link proof v1\nOrigin: ' + identity + '\nChallenge: ' + challenge;
     const key = secp256k1.Signature.fromCompact(bytes.subarray(1)).addRecoveryBit(recovery)
       .recoverPublicKey(bitcoinMessageHash(message)).toRawBytes(true);
     return btcAddress(key) === address;
@@ -162,7 +173,7 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal, dra
   });
   const reply = await invoke({ version: 1, action, linkToken: bearer,
     ...(action === 'openBtcPaymentDraft' && draft ? { recipient: draft.recipient, amountSats: draft.amountSats } : {}),
-    ...(challenge ? { origin: DESKTOP_LINK_ORIGIN, challenge } : {}) }, signal);
+    ...(challenge ? { origin: currentDesktopLinkIdentity(), challenge } : {}) }, signal);
   return navigator.locks.request(DESKTOP_LINK_KEY, async () => {
     const saved = await validate();
     if (reply.state === 'denied') throw new Error('Desktop declined the request.');

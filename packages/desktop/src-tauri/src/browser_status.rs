@@ -13,7 +13,7 @@ use tauri::Manager;
 #[cfg(unix)]
 pub(crate) mod unix;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 #[cfg(unix)]
 use unix::{receive, Listener};
 #[cfg(windows)]

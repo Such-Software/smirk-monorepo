@@ -60,7 +60,6 @@ fn smirk_wallet_restart_private(
 // wallet-specific action that needs a menu should emit
 // `smirk:menu:<action>` to the webview.
 fn main() {
-    #[cfg(unix)]
     if let Some(result) = smirk_desktop::desktop_signer::native_entry() {
         if result.is_err() { eprintln!("Desktop signer host refused the request."); std::process::exit(1); }
         return;
@@ -139,8 +138,7 @@ fn main() {
                 })
                 .build(),
         );
-    #[cfg(unix)]
-    { builder = builder.plugin(smirk_desktop::desktop_signer::plugin()); }
+    builder = builder.plugin(smirk_desktop::desktop_signer::plugin());
     builder = builder.plugin(wallet_store::plugin(Some(prepared_wallet)));
     #[cfg(not(feature = "native-first-leader"))]
     if !qualification {

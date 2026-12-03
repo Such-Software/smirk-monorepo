@@ -88,6 +88,27 @@ fn pipe_name(path: &Path, sid: &str) -> Vec<u16> {
     .collect()
 }
 
+// The signer host on Windows is a hard link to this exact installed binary.
+// File identity also handles alternate spellings of the same path.
+pub(crate) fn file_identity(path: &Path) -> io::Result<(u32, u32, u32)> {
+    let file = File::open(path)?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if info.nFileIndexLow == 0 && info.nFileIndexHigh == 0 {
+        return Err(io::Error::other("Executable file identity unavailable."));
+    }
+    Ok((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+pub(crate) fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    Ok(file_identity(a)? == file_identity(b)?)
+}
+
 fn same_executable(pipe: &File, sid: &str, server: bool) -> bool {
     let mut pid = 0;
     let read = unsafe {
@@ -118,14 +139,14 @@ fn same_executable(pipe: &File, sid: &str, server: bool) -> bool {
     }
     let peer = fs::canonicalize(OsString::from_wide(&image[..len as usize]));
     let ours = std::env::current_exe().and_then(fs::canonicalize);
-    matches!((peer, ours), (Ok(peer), Ok(ours)) if peer == ours)
+    matches!((peer, ours), (Ok(peer), Ok(ours)) if peer == ours || same_file(&peer, &ours).unwrap_or(false))
 }
 
-fn connect(name: &[u16]) -> io::Result<File> {
+fn connect(name: &[u16], access: u32) -> io::Result<File> {
     let handle = unsafe {
         CreateFileW(
             name.as_ptr(),
-            GENERIC_READ,
+            access,
             0,
             null(),
             OPEN_EXISTING,
@@ -139,12 +160,23 @@ fn connect(name: &[u16]) -> io::Result<File> {
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
-pub(super) fn receive(path: &Path, body: &mut [u8], timeout: Duration) -> io::Result<()> {
+pub(crate) fn verified_connection(
+    path: &Path,
+    timeout: Duration,
+    duplex: bool,
+) -> io::Result<File> {
     let sid = user_sid(unsafe { GetCurrentProcess() })?;
     let name = pipe_name(path, &sid);
     let start = Instant::now();
-    let mut pipe = loop {
-        match connect(&name) {
+    let pipe = loop {
+        match connect(
+            &name,
+            if duplex {
+                GENERIC_READ | GENERIC_WRITE
+            } else {
+                GENERIC_READ
+            },
+        ) {
             Ok(pipe) => break pipe,
             Err(error)
                 if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
@@ -161,6 +193,15 @@ pub(super) fn receive(path: &Path, body: &mut [u8], timeout: Duration) -> io::Re
             "Unexpected desktop process.",
         ));
     }
+    Ok(pipe)
+}
+
+pub(crate) fn read_exact_timeout(
+    pipe: &mut File,
+    body: &mut [u8],
+    timeout: Duration,
+) -> io::Result<()> {
+    let start = Instant::now();
     loop {
         let mut pending = 0;
         if unsafe {
@@ -189,8 +230,17 @@ pub(super) fn receive(path: &Path, body: &mut [u8], timeout: Duration) -> io::Re
     }
 }
 
-pub(super) struct Listener {
+pub(super) fn receive(path: &Path, body: &mut [u8], timeout: Duration) -> io::Result<()> {
+    read_exact_timeout(
+        &mut verified_connection(path, timeout, false)?,
+        body,
+        timeout,
+    )
+}
+
+pub(crate) struct Listener {
     name: Vec<u16>,
+    duplex: bool,
     active: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -203,6 +253,19 @@ impl Listener {
     pub(super) fn serve(
         path: std::path::PathBuf,
         reply: impl Fn() -> Vec<u8> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::serve_stream(path, false, move |pipe, running| {
+            let body = reply();
+            if running.load(Ordering::Acquire) {
+                let _ = pipe.write_all(&body);
+            }
+        })
+    }
+
+    pub(crate) fn serve_stream(
+        path: std::path::PathBuf,
+        duplex: bool,
+        reply: impl Fn(&mut File, &AtomicBool) + Send + 'static,
     ) -> io::Result<Self> {
         let sid = user_sid(unsafe { GetCurrentProcess() })?;
         let name = pipe_name(&path, &sid);
@@ -231,11 +294,15 @@ impl Listener {
         let handle = unsafe {
             CreateNamedPipeW(
                 name.as_ptr(),
-                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                (if duplex {
+                    PIPE_ACCESS_DUPLEX
+                } else {
+                    PIPE_ACCESS_OUTBOUND
+                }) | FILE_FLAG_FIRST_PIPE_INSTANCE,
                 PIPE_REJECT_REMOTE_CLIENTS,
                 1,
-                4096,
-                0,
+                8192,
+                if duplex { 8192 } else { 0 },
                 0,
                 &attributes,
             )
@@ -268,8 +335,8 @@ impl Listener {
                         }
                     }
                     if running.load(Ordering::Acquire) && same_executable(&pipe, &sid, false) {
-                        let body = reply();
-                        if running.load(Ordering::Acquire) && pipe.write_all(&body).is_ok() {
+                        reply(&mut pipe, &running);
+                        if running.load(Ordering::Acquire) {
                             // A disconnect would otherwise discard data the host has yet to read.
                             unsafe {
                                 FlushFileBuffers(pipe.as_raw_handle());
@@ -283,6 +350,7 @@ impl Listener {
             })?;
         Ok(Self {
             name,
+            duplex,
             active,
             worker: Some(worker),
         })
@@ -292,7 +360,14 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.active.store(false, Ordering::Release);
-        let _ = connect(&self.name);
+        let _ = connect(
+            &self.name,
+            if self.duplex {
+                GENERIC_READ | GENERIC_WRITE
+            } else {
+                GENERIC_READ
+            },
+        );
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }

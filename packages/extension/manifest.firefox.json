@@ -10,6 +10,7 @@
     "clipboardRead",
     "clipboardWrite"
   ],
+  "optional_permissions": ["nativeMessaging"],
   "host_permissions": [
     "<all_urls>"
   ],

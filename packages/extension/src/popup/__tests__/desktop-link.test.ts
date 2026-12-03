@@ -3,7 +3,7 @@ import test from 'node:test';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { btcAddress, signBitcoinMessage } from '@smirk/core';
 import { DESKTOP_LINK_KEY, DESKTOP_LINK_ORIGIN, readDesktopLink } from '../../desktop-link-state';
-import { desktopLinkAction, pairingCode, startDesktopLink, verifyLinkProof, withLocalWalletMode } from '../desktop-link';
+import { currentDesktopLinkIdentity, desktopLinkAction, pairingCode, startDesktopLink, verifyLinkProof, withLocalWalletMode } from '../desktop-link';
 
 test('empty browser pairing, signed identity, reconnect, and retryable revocation', async () => {
   const storage: Record<string, unknown> = {};
@@ -89,4 +89,20 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   await act('revoke');
   assert.equal(await readDesktopLink(), null);
   assert.equal(secrets.size, 0);
+});
+
+
+test('Firefox requires the installed add-on ID and this profile’s actual extension origin', () => {
+  const origin = 'moz-extension://fde654a1-59a6-4457-b11e-f8834951aebf';
+  const mock = (key: string, value: unknown) => Object.defineProperty(globalThis, key, { configurable: true, value });
+  const runtime = { id: 'wallet@smirk.cash', getURL: () => origin + '/' };
+  mock('chrome', { runtime });
+  mock('navigator', { platform: 'Win32', userAgent: 'Firefox/145' });
+  mock('location', { origin });
+  assert.equal(currentDesktopLinkIdentity(), 'firefox-addon:wallet@smirk.cash');
+  runtime.id = 'other@example.org';
+  assert.equal(currentDesktopLinkIdentity(), null);
+  runtime.id = 'wallet@smirk.cash';
+  mock('location', { origin: 'moz-extension://another' });
+  assert.equal(currentDesktopLinkIdentity(), null);
 });

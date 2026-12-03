@@ -1,6 +1,7 @@
 import { linkedNote } from '../../dapp-api/src/linked-nostr';
 import { nostrIdentityFromPrivkey, signNostrEvent } from '@smirk/core';
 import { validLinkedWebsiteChallenge } from '../../dapp-api/src/linked-website-challenge';
+import { isDesktopExtensionIdentity } from '../../extension/src/desktop-link-state';
 import { primaryAddressForAsset } from '../../extension/src/popup/address';
 import { isValidBtcAddress, signBitcoinMessage, type UnlockedWallet } from '@smirk/core';
 
@@ -26,7 +27,7 @@ type Dependencies = {
 };
 export const extensionOrigin = 'chrome-extension://mbohhckapcchfmanheggbkekofhajnci';
 function validOrigin(s: string): boolean {
-  if (s === extensionOrigin) return true;
+  if (isDesktopExtensionIdentity(s)) return true;
   try { const url = new URL(s); return url.protocol === 'https:' && url.origin === s && s.length <= 255; }
   catch { return false; }
 }
@@ -57,7 +58,7 @@ export async function resolveSignerRequest(request: SignerRequest, deps: Depende
   } else if (action === 'signWebsiteLogin') {
     if (!validLinkedWebsiteChallenge(origin, request.message)) return state('denied');
   } else if (request.message != null) return state('denied');
-  if ((action === 'openSwap' || action === 'receivePrimaryBtc' || action === 'openBtcPaymentDraft') && origin !== extensionOrigin) return state('denied');
+  if ((action === 'openSwap' || action === 'receivePrimaryBtc' || action === 'openBtcPaymentDraft') && !isDesktopExtensionIdentity(origin)) return state('denied');
   if ((action === 'shareNostrIdentity' || action === 'signNostrNote' || action === 'openSwap' || action === 'signWebsiteLogin' || action === 'signProof' || action === 'receivePrimaryBtc' || action === 'openBtcPaymentDraft') ? !(origin && validOrigin(origin) && challenge && /^[0-9a-f]{64}$/.test(challenge)) :
     origin !== null || challenge !== null) return state('denied');
   try {

@@ -2,6 +2,13 @@
 export const DESKTOP_LINK_KEY = 'smirk_desktop_link_v1';
 export const DESKTOP_LINK_ORIGIN = 'chrome-extension://mbohhckapcchfmanheggbkekofhajnci';
 
+export const FIREFOX_LINK_ID = 'wallet@smirk.cash';
+export const FIREFOX_LINK_IDENTITY = 'firefox-addon:' + FIREFOX_LINK_ID;
+
+export function isDesktopExtensionIdentity(origin: string | null): boolean {
+  return origin === DESKTOP_LINK_ORIGIN || origin === FIREFOX_LINK_IDENTITY;
+}
+
 export interface DesktopLink {
   stage: 'pending' | 'paired' | 'revoking';
   address?: string;
