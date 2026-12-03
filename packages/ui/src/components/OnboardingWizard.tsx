@@ -157,8 +157,9 @@ export interface OnboardingWizardProps {
   registration?: OnboardingRegistration;
   /** Advertised policy from the explicitly selected server. No network work in the UI. */
   restorePolicy?: ImportRestorePolicy;
+  /** Use wallet and signing terminology specific to the browser extension. */
+  extensionWelcome?: boolean;
   /** Secondary actions shown only at the entry to the wizard. */
-  welcomeConnection?: ComponentChildren;
   welcomeFooter?: ComponentChildren;
   /**
    * Whether the backend's registration policy has actually been RESOLVED (a
@@ -398,7 +399,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
       )}
       {step.kind === 'welcome' && (
         <Welcome
-          connection={props.welcomeConnection}
+          extensionWelcome={props.extensionWelcome ?? false}
           onCreate={startCreate}
           onImport={startImport}
           {...(props.backendPicker
@@ -566,98 +567,130 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
 // ============================================================================
 
 function Welcome({
-  connection,
+  extensionWelcome,
   onCreate,
   onImport,
   onChooseBackend,
   backendPicker,
 }: {
-  connection?: ComponentChildren;
+  extensionWelcome: boolean;
   onCreate: () => void;
   onImport: () => void;
   onChooseBackend?: () => void;
   backendPicker?: OnboardingWizardProps['backendPicker'];
 }) {
   return (
-    <div
-      style={{
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        textAlign: 'center',
-        padding: '24px 12px 16px',
-        gap: 20,
-      }}
-    >
+    <div style={{
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+      textAlign: 'center',
+      padding: '24px 12px 16px',
+      gap: 16,
+    }}>
       <div>
-        <h1 style={{ fontSize: 26, fontWeight: 700, margin: '0 0 10px' }}>
-          Welcome to Smirk
-        </h1>
-        <p style={{ fontSize: 13, opacity: 0.65, margin: 0, lineHeight: 1.45 }}>
+        <h1 style={{ fontSize: 26, fontWeight: 700, margin: 0 }}>Welcome to Smirk</h1>
+        {!extensionWelcome && <p style={{ fontSize: 13, opacity: 0.65, margin: '10px 0 0', lineHeight: 1.45 }}>
           Five chains. Tip by username.
           <br />
           Non-custodial. You hold the keys.
-        </p>
+        </p>}
       </div>
-      {connection}
       {backendPicker && (
         <div data-testid="onboarding-server-choice" style={{ width: '100%', textAlign: 'left', border: '1px solid var(--smirk-border)', borderRadius: 8, padding: 12, boxSizing: 'border-box' }}>
-          <WalletServerSummary selection={backendPicker} />
-          <p style={{ fontSize: 12, lineHeight: 1.45, margin: '8px 0' }}>
-            Use the default, a community server, or your own Smirk server.
-            Choose before creating or importing your wallet.
-          </p>
-          {backendPicker.selectionLocked && (
-            <p data-testid="onboarding-server-locked" style={{ fontSize: 12, margin: '8px 0', color: 'var(--smirk-fg-muted)' }}>
-              Keep this server while wallet setup or a registration payment is pending.
-            </p>
-          )}
-          {onChooseBackend && (
-            <Button variant="secondary" onClick={onChooseBackend} testid="onboarding-choose-backend" disabled={backendPicker.selectionResolved === false || !!backendPicker.selectionLocked}>
-              Choose server
-            </Button>
+          {extensionWelcome ? (
+            <>
+              <details open={backendPicker.selectionError ? true : undefined}>
+                <summary data-testid="onboarding-selected-server" style={{ fontSize: 12, cursor: 'pointer', lineHeight: 1.45 }}>
+                  <WalletServerLabel selection={backendPicker} />
+                </summary>
+                <div style={{ marginTop: 10 }}>
+                  <WalletServerActions selection={backendPicker} onChooseBackend={onChooseBackend} />
+                </div>
+              </details>
+              <WalletServerSelectionError selection={backendPicker} />
+            </>
+          ) : (
+            <>
+              <WalletServerSummary selection={backendPicker} />
+              <WalletServerActions selection={backendPicker} onChooseBackend={onChooseBackend} />
+            </>
           )}
         </div>
       )}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>
-        <Button onClick={onCreate} testid="onboarding-create-btn" disabled={backendPicker?.selectionResolved === false}>Create new wallet</Button>
-        <Button variant="secondary" onClick={onImport} testid="onboarding-import-btn" disabled={backendPicker?.selectionResolved === false}>
-          Import existing
+        <Button onClick={onCreate} testid="onboarding-create-btn" disabled={backendPicker?.selectionResolved === false}>
+          {extensionWelcome ? 'Create separate wallet' : 'Create new wallet'}
         </Button>
+        <Button variant="secondary" onClick={onImport} testid="onboarding-import-btn" disabled={backendPicker?.selectionResolved === false}>
+          {extensionWelcome ? 'Import recovery phrase' : 'Import existing'}
+        </Button>
+        {extensionWelcome && <p style={{ margin: 0, fontSize: 12, lineHeight: 1.45, color: 'var(--smirk-fg-muted)' }}>
+          Import a recovery phrase to sign in this extension. Smirk Desktop signs only within the desktop app.
+        </p>}
       </div>
-
     </div>
   );
 }
 
-function WalletServerSummary({ selection, importing = false }: {
-  selection: NonNullable<OnboardingWizardProps['backendPicker']>;
-  importing?: boolean;
+type BackendPicker = NonNullable<OnboardingWizardProps['backendPicker']>;
+
+function WalletServerActions({ selection, onChooseBackend }: {
+  selection: BackendPicker;
+  onChooseBackend?: (() => void) | undefined;
 }) {
+  return <>
+    <p style={{ fontSize: 12, lineHeight: 1.45, margin: '8px 0' }}>
+      Use the default, a community server, or your own Smirk server.
+    </p>
+    {selection.selectionLocked && (
+      <p data-testid="onboarding-server-locked" style={{ fontSize: 12, margin: '8px 0', color: 'var(--smirk-fg-muted)' }}>
+        Keep this server while wallet setup or a registration payment is pending.
+      </p>
+    )}
+    {onChooseBackend && (
+      <Button variant="secondary" onClick={onChooseBackend} testid="onboarding-choose-backend" disabled={selection.selectionResolved === false || !!selection.selectionLocked}>
+        Choose server
+      </Button>
+    )}
+  </>;
+}
+
+function WalletServerLabel({ selection }: { selection: BackendPicker }) {
   const current = selection.current;
   const url = current?.url ?? selection.defaultUrl;
   const loading = selection.selectionResolved === false;
+  return <>
+    <strong>Wallet server{!loading && (current?.isDefault ?? !!selection.defaultUrl) ? ' (default)' : ''}</strong>
+    <span style={{ display: 'block', overflowWrap: 'anywhere', color: 'var(--smirk-fg-muted)', marginTop: 3 }}>
+      {loading ? (selection.selectionError ? 'Server selection unavailable.' : 'Loading server selection…') : url ?? 'Choose a server before continuing.'}
+    </span>
+  </>;
+}
+
+function WalletServerSelectionError({ selection }: { selection: BackendPicker }) {
+  if (!selection.selectionError) return null;
+  return (
+    <div role="alert" data-testid="onboarding-server-error" style={{ marginTop: 8 }}>
+      <p style={{ margin: '0 0 8px' }}>{selection.selectionError}</p>
+      {selection.onRetrySelection && (
+        <Button variant="secondary" testid="onboarding-server-retry" onClick={selection.onRetrySelection}>
+          Retry saved server selection
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function WalletServerSummary({ selection, importing = false }: { selection: BackendPicker; importing?: boolean }) {
   return (
     <div data-testid="onboarding-selected-server" style={{
       fontSize: 12, lineHeight: 1.45, textAlign: 'left', minWidth: 0,
       padding: '10px 12px', border: '1px solid var(--smirk-border)', borderRadius: 'var(--smirk-radius, 8px)',
     }}>
-      <strong>Wallet server{!loading && (current?.isDefault ?? !!selection.defaultUrl) ? ' (default)' : ''}</strong>
-      <div style={{ overflowWrap: 'anywhere', color: 'var(--smirk-fg-muted)', marginTop: 3 }}>
-        {loading ? (selection.selectionError ? 'Server selection unavailable.' : 'Loading server selection…') : url ?? 'Choose a server before continuing.'}
-      </div>
-      {selection.selectionError && (
-        <div role="alert" data-testid="onboarding-server-error" style={{ marginTop: 8 }}>
-          <p style={{ margin: '0 0 8px' }}>{selection.selectionError}</p>
-          {selection.onRetrySelection && (
-            <Button variant="secondary" testid="onboarding-server-retry" onClick={selection.onRetrySelection}>
-              Retry saved server selection
-            </Button>
-          )}
-        </div>
-      )}
-      {importing && <RestorePolicyNotice policy={current?.restorePolicy} />}
+      <WalletServerLabel selection={selection} />
+      <WalletServerSelectionError selection={selection} />
+      {importing && <RestorePolicyNotice policy={selection.current?.restorePolicy} />}
     </div>
   );
 }

@@ -4,6 +4,7 @@ import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { render as html } from 'preact-render-to-string';
 import { installMiniDom, miniDocument, click, buttonsByText } from '../../../../../ui/src/components/__tests__/mini-dom';
+import { OnboardingWizard } from '@smirk/ui';
 import { ExtensionConnectionOptions } from '../desktop-status-settings';
 
 const storeId = 'mbohhckapcchfmanheggbkekofhajnci';
@@ -70,15 +71,34 @@ test('extension connection options are collapsed and each probe needs its own cl
   render(null, root);
 });
 
-test('welcome offers a status check before wallet setup and explains when to import', t => {
+test('welcome offers local wallet choices and keeps server selection in a closed disclosure', t => {
   const { calls } = setup(t);
-  // Chrome exposes connectNative only after the optional permission is granted.
+  const view = html(h(OnboardingWizard, {
+    extensionWelcome: true,
+    generateMnemonic: () => '',
+    isValidMnemonic: () => false,
+    async onComplete() {},
+    backendPicker: {
+      defaultUrl: 'https://wallet.example/api/v1',
+      async probe() { return { ok: false }; },
+      async onUse() {},
+    },
+  }));
+  assert.match(view, /Create separate wallet/);
+  assert.match(view, /Import recovery phrase/);
+  assert.match(view, /Import a recovery phrase to sign in this extension/);
+  assert.match(view, /Smirk Desktop signs only within the desktop app/);
+  assert.match(view, /<details><summary[^>]*>.*Wallet server.*https:\/\/wallet\.example\/api\/v1.*<\/summary>.*Choose server.*<\/details>/);
+  assert.doesNotMatch(view, /check-desktop-status|check-desktop-chains|Reload extension page/);
+  assert.deepEqual(calls, []);
+});
+
+test('Desktop diagnostics remain accessible in Settings before native permission is granted', t => {
+  const { calls } = setup(t);
   Reflect.deleteProperty(chrome.runtime, 'connectNative');
-  const view = html(h(ExtensionConnectionOptions, { welcome: true }));
-  assert.match(view, /Already use Smirk Desktop/);
-  assert.match(view, /same wallet here, choose Import existing/);
+  const view = html(h(ExtensionConnectionOptions, {}));
   assert.match(view, /Check Smirk Desktop/);
-  assert.doesNotMatch(view, /<details|check-desktop-chains/);
+  assert.match(view, /Check chains via Desktop Tor/);
   assert.deepEqual(calls, []);
 });
 
