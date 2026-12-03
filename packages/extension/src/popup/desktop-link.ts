@@ -1,3 +1,4 @@
+import { validLinkedWebsiteChallenge, type SmirkSignature } from '@such-software/smirk-dapp-api';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { bitcoinMessageHash, btcAddress, bytesToHex, isValidBtcAddress } from '@smirk/core';
 import { WALLET_SPEND_PROFILE_LOCK } from '@smirk/core/internal/wallet-authority';
@@ -59,15 +60,15 @@ export async function startDesktopLink(assertEmptyProfile: () => Promise<void>):
   });
 }
 
-type Action = 'pair' | 'status' | 'signProof' | 'receivePrimaryBtc' | 'openBtcPaymentDraft' | 'revoke';
-type Reply = { state: 'paired' | 'unpaired' | 'unavailable' | 'denied' | 'draftOpened' } |
+type Action = 'pair' | 'status' | 'signProof' | 'receivePrimaryBtc' | 'openBtcPaymentDraft' | 'openSwap' | 'revoke';
+type Reply = { state: 'paired' | 'unpaired' | 'unavailable' | 'denied' | 'draftOpened' | 'swapOpened' } |
   { state: 'signed' | 'receiveAddress'; address: string; signature: string };
 
 function parseReply(value: unknown): Reply {
   if (value && typeof value === 'object') {
     const r = value as Record<string, unknown>;
     if (r.version === 1 && Object.keys(r).length === 2 &&
-        (r.state === 'paired' || r.state === 'unpaired' || r.state === 'unavailable' || r.state === 'denied' || r.state === 'draftOpened'))
+        (r.state === 'paired' || r.state === 'unpaired' || r.state === 'unavailable' || r.state === 'denied' || r.state === 'draftOpened' || r.state === 'swapOpened'))
       return { state: r.state };
     if (r.version === 1 && Object.keys(r).length === 5 && (r.state === 'signed' || r.state === 'receiveAddress') && r.asset === 'btc' &&
         typeof r.address === 'string' && /^bc1q[a-z0-9]{38}$/.test(r.address) &&
@@ -136,7 +137,7 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal, dra
     if (!saved || token() !== bearer) throw new Error('The desktop link changed. Reopen the extension.');
     return saved;
   };
-  const needsApproval = action === 'signProof' || action === 'receivePrimaryBtc' || action === 'openBtcPaymentDraft';
+  const needsApproval = action === 'openSwap' || action === 'signProof' || action === 'receivePrimaryBtc' || action === 'openBtcPaymentDraft';
   if (action === 'openBtcPaymentDraft') {
     if (!draft || draft.recipient.length > 90 || !isValidBtcAddress(draft.recipient))
       throw new Error('Enter a valid Bitcoin mainnet recipient address.');
@@ -172,6 +173,8 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal, dra
       if (saved.stage === 'pending') await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { ...saved, stage: 'paired' } });
       return 'Connected to Smirk Desktop.';
     }
+    if (action === 'openSwap' && saved.stage === 'paired' && reply.state === 'swapOpened')
+      return 'Swaps is open in Desktop.';
     if (action === 'openBtcPaymentDraft' && saved.stage === 'paired' && reply.state === 'draftOpened')
       return 'Draft opened in Desktop. Review fees and confirm there.';
     if (challenge && saved.stage === 'paired' && ((action === 'signProof' && reply.state === 'signed') ||
@@ -191,4 +194,26 @@ export async function forgetDesktopLink(): Promise<void> {
     await chrome.storage.local.remove(DESKTOP_LINK_KEY);
     localStorage.removeItem(TOKEN_KEY);
   });
+}
+
+export async function signLinkedWebsiteLogin(origin: string, message: string, signal: AbortSignal): Promise<SmirkSignature> {
+  if (!supportsDesktopLink() || !validLinkedWebsiteChallenge(origin, message)) throw Error('Invalid desktop sign-in request.');
+  const bearer = token();
+  const current = async () => {
+    signal.throwIfAborted();
+    const link = await readDesktopLink();
+    if (link?.stage !== 'paired' || token() !== bearer) throw Error('The paired wallet changed.');
+    return link;
+  };
+  await current();
+  const reply = await invoke({version:1,action:'signWebsiteLogin',origin,message,challenge:freshHex(),linkToken:bearer},signal);
+  const link = await current();
+  if (reply.state !== 'signed' || (link.address && link.address !== reply.address)) throw Error('Desktop did not approve this sign-in.');
+  const bytes = Uint8Array.from(atob(reply.signature), c => c.charCodeAt(0));
+  const recovery = bytes[0]! - 31;
+  if (bytes.length !== 65 || recovery < 0 || recovery > 3) throw Error('Desktop returned an invalid signature.');
+  const key = secp256k1.Signature.fromCompact(bytes.subarray(1)).addRecoveryBit(recovery)
+    .recoverPublicKey(bitcoinMessageHash(message)).toRawBytes(true);
+  if (btcAddress(key) !== reply.address) throw Error('Desktop signature did not match this wallet.');
+  return {asset:'btc',signature:reply.signature,publicKey:bytesToHex(key)};
 }

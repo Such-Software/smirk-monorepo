@@ -30,6 +30,7 @@ import {
 import { chromePopupApprovalHandler } from './approval';
 import { chromeStoragePermissionStore } from './permissions';
 import { chromePublicCacheProvider } from './provider';
+import { linkedSiteSignIn } from './linked-sign-in';
 import { readDesktopLink } from '../../desktop-link-state';
 import { clearFlowGraceForTab } from '../../popup/flow-grace-scope';
 
@@ -43,6 +44,7 @@ import { clearFlowGraceForTab } from '../../popup/flow-grace-scope';
  * features (PING, future commands) keep working unaffected.
  */
 export function installDappBridge(): void {
+  const linkedApproval = chromePopupApprovalHandler(true);
   const handler = createWalletHandler({
     provider: chromePublicCacheProvider(),
     permissions: chromeStoragePermissionStore(),
@@ -76,10 +78,7 @@ export function installDappBridge(): void {
     // Fire-and-forget the handler call; resolve sendResponse with
     // its result. The `return true` below keeps the channel open
     // for the async response.
-    void readDesktopLink().then(link => link ? {
-      type: 'SMIRK_RESPONSE' as const, v: PROTOCOL_VERSION, id: message.id,
-      error: { code: 'NOT_AUTHORIZED' as const, message: 'This browser is linked to Desktop for address verification. Site wallet requests are unavailable.' },
-    } : handler(message, origin))
+    void readDesktopLink().then(link => link ? linkedSiteSignIn(message, sender, linkedApproval) : handler(message, origin))
       .then((resp) => sendResponse(resp))
       .catch((e) => {
         // Defense in depth: handler() always wraps internally and

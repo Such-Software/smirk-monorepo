@@ -71,3 +71,30 @@ test('payment handoff requires matching trusted origin, valid BTC recipient, can
   assert.deepEqual(await resolveSignerRequest(req,adapter,signal),{version:1,state:'draftOpened'});
   assert.equal(opened,1);
 });
+
+test('desktop signs only a canonical challenge for the displayed website and wallet',async()=>{
+  const deps=harness(),hash=randomBytes(32).toString('hex'),signal=new AbortController().signal;
+  await resolveSignerRequest(request('pair',hash),deps,signal);
+  const origin='https://example.org', message='Smirk Authentication Challenge\nNonce: '+ '55'.repeat(32)+'\nOrigin: '+origin+'\nTimestamp: 1790000000';
+  const req:SignerRequest={...request('signProof',hash),action:'signWebsiteLogin',origin,message};
+  const result=await resolveSignerRequest(req,{...deps,approve:async r=>r.message===message&&r.origin===origin},signal);
+  assert(result.state==='signed');
+  assert(secp256k1.verify(Buffer.from(result.signature,'base64').subarray(1),bitcoinMessageHash(message),keys.btc.publicKey));
+  for(const changed of [{origin:'https://other.example'},{message:message+'\nOther'},{message:'sign me'}])
+    assert.equal((await resolveSignerRequest({...req,...changed},deps,signal)).state,'denied');
+  assert.equal((await resolveSignerRequest(req,{...deps,approve:async()=>false},signal)).state,'denied');
+  let generation=1;
+  assert.equal((await resolveSignerRequest(req,{...deps,generation:()=>generation,authorize:async()=>{generation++;}},signal)).state,'unavailable');
+});
+test('open swaps is a paired desktop navigation requiring user consent',async()=>{
+  const deps=harness(),hash=randomBytes(32).toString('hex'),signal=new AbortController().signal;
+  const req:SignerRequest={...request('signProof',hash),action:'openSwap'};
+  let opened=0;
+  const real={...deps,openSwap:async(current:()=>void)=>{current();opened++;return true;}};
+  assert.equal((await resolveSignerRequest(req,real,signal)).state,'unpaired');
+  await resolveSignerRequest(request('pair',hash),real,signal);
+  assert.equal((await resolveSignerRequest(req,{...real,approve:async()=>false},signal)).state,'denied');
+  assert.equal((await resolveSignerRequest({...req,origin:'https://site.example'},real,signal)).state,'denied');
+  assert.equal((await resolveSignerRequest(req,real,signal)).state,'swapOpened');
+  assert.equal(opened,1);
+});

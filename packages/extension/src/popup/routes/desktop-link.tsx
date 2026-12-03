@@ -76,6 +76,7 @@ function LinkScreen({ link }: { link: DesktopLink }) {
       {link.stage !== 'revoking' && <Button variant="secondary" disabled={busy} onClick={() => run('status')}>Reconnect to Desktop</Button>}
       {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('signProof')}>Verify desktop BTC address</Button>}
       {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('receivePrimaryBtc')}>Request primary BTC receive address</Button>}
+      {link.stage === 'paired' && <Button variant="secondary" disabled={busy} onClick={() => run('openSwap')}>Open swaps in Desktop</Button>}
       {link.stage === 'paired' && <details>
         <summary>Prepare a Bitcoin payment</summary>
         <form onSubmit={event => { event.preventDefault(); run('openBtcPaymentDraft'); }}>

@@ -43,3 +43,5 @@ export * from './approval';
 export * from './wallet-handler';
 export * from './nostr-tiers';
 export * from './reserved-messages';
+
+export * from './linked-website-challenge';

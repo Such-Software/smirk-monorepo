@@ -136,9 +136,10 @@ export interface PendingApproval {
    *  for Ns" to remind the user the request is theirs. */
   createdAt: number;
   paymentDeadline?: number;
+  desktopSignIn?: true;
 }
 
-export function chromePopupApprovalHandler(): ApprovalHandler {
+export function chromePopupApprovalHandler(desktopSignIn = false): ApprovalHandler {
   const permissions = chromeStoragePermissionStore();
   return async function requestApproval(
     req: ApprovalRequest,
@@ -173,7 +174,7 @@ export function chromePopupApprovalHandler(): ApprovalHandler {
           'Smirk: too many approval prompts from this site. Try again in a minute.',
         );
       }
-      return await withApprovalSlot(() => openApprovalWindow(req, now));
+      return await withApprovalSlot(() => openApprovalWindow(req, now, desktopSignIn));
     } finally {
       slotHolders -= 1;
     }
@@ -185,12 +186,14 @@ export function chromePopupApprovalHandler(): ApprovalHandler {
 async function openApprovalWindow(
   req: ApprovalRequest,
   requestedAt: number,
+  desktopSignIn: boolean,
 ): Promise<ApprovalResult> {
   const id = nextId();
   const paymentDeadline = req.kind === 'requestPayment' ? requestedAt + PAYMENT_APPROVAL_WINDOW_MS : undefined;
   if (paymentDeadline !== undefined && Date.now() >= paymentDeadline) return expiredPayment();
   const pending: PendingApproval = {
     id, request: req, createdAt: Date.now(),
+    ...(desktopSignIn ? {desktopSignIn: true as const} : {}),
     ...(paymentDeadline === undefined ? {} : { paymentDeadline }),
   };
   let windowId: number | undefined;
@@ -198,7 +201,7 @@ async function openApprovalWindow(
 
   try {
     const win = await chrome.windows.create({
-      url: chrome.runtime.getURL(`popup.html#approval/${id}`),
+      url: chrome.runtime.getURL(`popup.html#${desktopSignIn ? 'desktop-login' : 'approval'}/${id}`),
       type: 'popup',
       width: 420,
       height: 640,
@@ -268,9 +271,10 @@ function waitForResult(id: string, windowId: number, paymentDeadline: number | u
 /** Popup-side helper. Used by the ApprovalScreen route to read the
  *  pending request and write the decision back. */
 export const approvalPopupBridge = {
-  async readPending(id: string): Promise<PendingApproval | null> {
+  async readPending(id: string, desktopSignIn = false): Promise<PendingApproval | null> {
     const res = await chrome.storage.session.get(pendingKey(id));
-    return (res[pendingKey(id)] as PendingApproval | undefined) ?? null;
+    const pending = res[pendingKey(id)] as PendingApproval | undefined;
+    return pending && !!pending.desktopSignIn === desktopSignIn ? pending : null;
   },
   async assertPaymentActive(id: string): Promise<number> {
     const [pending, started] = await Promise.all([

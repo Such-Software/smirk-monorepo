@@ -53,6 +53,7 @@ struct Wire {
     link_token: String,
     origin: Option<String>,
     challenge: Option<String>,
+    message: Option<String>,
     recipient: Option<String>,
     amount_sats: Option<String>,
 }
@@ -64,6 +65,7 @@ struct Request {
     link_hash: String,
     origin: Option<String>,
     challenge: Option<String>,
+    message: Option<String>,
     recipient: Option<String>,
     amount_sats: Option<String>,
 }
@@ -80,7 +82,15 @@ fn request(bytes: &[u8]) -> io::Result<Request> {
     if w.action != "openBtcPaymentDraft" && (w.recipient.is_some() || w.amount_sats.is_some()) {
         return Err(invalid());
     }
+    if w.action != "signWebsiteLogin" && w.message.is_some() {
+        return Err(invalid());
+    }
     match w.action.as_str() {
+        "openSwap" if w.origin.as_deref() == Some(ORIGIN) && w.challenge.as_deref().is_some_and(hex32) => (),
+        "signWebsiteLogin" if w.challenge.as_deref().is_some_and(hex32)
+            && w.origin.as_ref().is_some_and(|s| s.len() <= 255 && url::Url::parse(s).is_ok_and(|u| u.scheme()=="https" && u.origin().ascii_serialization()==*s))
+            && w.message.as_ref().is_some_and(|s| s.len() <= 512 && s.starts_with("Smirk Authentication Challenge\n")) => (),
+
         "openBtcPaymentDraft"
             if w.origin.as_deref() == Some(ORIGIN)
                 && w.challenge.as_deref().is_some_and(hex32)
@@ -129,6 +139,7 @@ fn request(bytes: &[u8]) -> io::Result<Request> {
         link_hash,
         origin: w.origin,
         challenge: w.challenge,
+        message: w.message,
         recipient: w.recipient,
         amount_sats: w.amount_sats,
     })
@@ -342,7 +353,7 @@ fn finish(
 ) -> Result<(), String> {
     caller(&webview)?;
     let body = match reply.state.as_str() {
-        "paired" | "unpaired" | "denied" | "unavailable" | "draftOpened"
+        "paired" | "unpaired" | "denied" | "unavailable" | "draftOpened" | "swapOpened"
             if reply.version == 1
                 && reply.asset.is_none()
                 && reply.address.is_none()

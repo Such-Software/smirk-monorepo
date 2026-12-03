@@ -139,6 +139,7 @@ import { eigenCheckpointReader } from './eigenswap-checkpoint';
 import { storage, store, router, walletKeystore, sessionStorage, uiDrafts, IS_DESKTOP } from './singletons';
 import { getDesktopTransportStartup, getPrivateTransportController } from './private-transport-controller';
 import { OnboardingConnection } from './routes/onboarding-connection';
+import { LinkedWebsiteLogin } from './routes/linked-website-login';
 import { DesktopLinkGate, StartDesktopLink } from './routes/desktop-link';
 import { DesktopLinkSetupError, withLocalWalletMode } from './desktop-link';
 import { writePendingImport, readPendingImport, markPendingImportAdmitted, clearPendingImport, replacePendingImportAfterReview, replacePendingCreateWithImportAfterReview, type PendingImport } from './pending-import';
@@ -4762,7 +4763,8 @@ if (root) {
   const page = approvalId ? <ApprovalApp approvalId={approvalId} />
     : isPortableFollowerRecoveryRoute(window.location.href) ? <PortableFollowerRecoveryEntry backendReady={backendSelectionApplied} />
     : <BackendScopedApp />;
-  render(IS_DESKTOP ? page : <DesktopLinkGate>{page}</DesktopLinkGate>, root);
+  const linkedLogin = !IS_DESKTOP && /^#desktop-login\/([a-z0-9]+-[a-z0-9]+)$/.exec(location.hash);
+  render(linkedLogin ? <LinkedWebsiteLogin id={linkedLogin[1]!}/> : IS_DESKTOP ? page : <DesktopLinkGate>{page}</DesktopLinkGate>, root);
 }
 
 function GrinExchangeRecovery(props: {

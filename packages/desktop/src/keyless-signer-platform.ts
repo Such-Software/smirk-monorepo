@@ -11,18 +11,20 @@ function approve(req: SignerRequest, signal: AbortSignal, address?: string): Pro
   return new Promise(resolve => {
     const dialog = document.createElement('dialog');
     const heading = document.createElement('h2');
-    heading.textContent = req.action === 'pair' ? 'Pair this browser extension?' : req.action === 'openBtcPaymentDraft' ? 'Open a BTC payment draft in Desktop?' : address ? 'Share your primary BTC receive address?' : 'Sign a desktop identity proof?';
+    heading.textContent = req.action === 'openSwap' ? 'Open Swaps in Desktop?' : req.action === 'signWebsiteLogin' ? 'Sign in with Bitcoin?' : req.action === 'pair' ? 'Pair this browser extension?' : req.action === 'openBtcPaymentDraft' ? 'Open a BTC payment draft in Desktop?' : address ? 'Share your primary BTC receive address?' : 'Sign a desktop identity proof?';
     heading.id = 'desktop-link-heading';
     dialog.setAttribute('aria-labelledby',heading.id);
     const terms = document.createElement('p');
     terms.id = 'desktop-link-terms';
     dialog.setAttribute('aria-describedby',terms.id);
     terms.textContent = req.action === 'pair' ? 'Match this code in your Smirk extension: ' + req.linkHash.slice(0,8)
+      : req.action === 'signWebsiteLogin' ? req.origin + ' requests a Bitcoin signature to sign in.\n' + req.message
+      : req.action === 'openSwap' ? 'Choose a swap and review its terms in this wallet.'
       : 'Origin: ' + req.origin + '\nChallenge: ' + req.challenge + (address ? '\nPrimary BTC receive address: ' + address : '') + (req.action === 'openBtcPaymentDraft' ? '\nRecipient: ' + req.recipient + '\nAmount: ' + req.amountSats + ' satoshis. Review fees and confirm in Send.' : '');
     terms.style.whiteSpace = 'pre-wrap';
     terms.style.overflowWrap = 'anywhere';
     const cancel = document.createElement('button'), accept = document.createElement('button');
-    cancel.textContent = 'Decline'; accept.textContent = req.action === 'pair' ? 'Pair extension' : req.action === 'openBtcPaymentDraft' ? 'Open payment draft' : address ? 'Share primary BTC address' : 'Sign identity proof';
+    cancel.textContent = 'Decline'; accept.textContent = req.action === 'openSwap' ? 'Open Swaps' : req.action === 'signWebsiteLogin' ? 'Sign in' : req.action === 'pair' ? 'Pair extension' : req.action === 'openBtcPaymentDraft' ? 'Open payment draft' : address ? 'Share primary BTC address' : 'Sign identity proof';
     const complete = (approved: boolean) => {
       window.removeEventListener('blur', deny); signal.removeEventListener('abort',deny);
       dialog.remove(); resolve(approved);
@@ -40,6 +42,17 @@ export async function installKeylessSigner() {
       generation:()=>walletKeystore.captureSessionGeneration(),
       grant:async()=>(await chrome.storage.local.get(key))[key] as PairGrant | undefined,
       save:async grant=>{if(grant) await chrome.storage.local.set({[key]:grant}); else await chrome.storage.local.remove(key);},
+      openSwap: async current => {
+        if (!document.querySelector('[data-testid="app-shell-root"]')) return false;
+        await store.update(s => {
+          current();
+          // Preserve an open exchange. Only navigate away from the wallet home screen.
+          if (s.route.current === 'home') s.route = {current:'swap'};
+          else if (!/^swap(?:\/|$)/.test(s.route.current)) throw Error('Finish the current action in Desktop first.');
+        });
+        current();
+        return /^swap(?:\/|$)/.test((await store.load()).route.current);
+      },
       openDraft: async(recipient,amountSats,current)=>{
         if (!document.querySelector('[data-testid="app-shell-root"]')) return false;
         const amount=BigInt(amountSats);
