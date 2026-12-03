@@ -29,7 +29,7 @@ export function StartDesktopLink({ assertEmpty }: { assertEmpty: () => Promise<v
   }
   return <div>
     <Button variant="secondary" testid="start-desktop-link" disabled={busy} onClick={() => void begin()}>Link to Smirk Desktop</Button>
-    <p style={{ margin: '4px 0 0', fontSize: 14 }}>Keep your keys in Desktop. Receive Bitcoin or prepare a payment for review there.</p>
+    <p style={{ margin: '4px 0 0', fontSize: 14 }}>Use your desktop wallet. Your keys stay in Desktop.</p>
     {error && <p role="alert">{error}</p>}
   </div>;
 }
@@ -75,9 +75,8 @@ function LinkScreen({ link }: { link: DesktopLink }) {
       if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : 'Desktop request failed.');
     }).finally(() => { if (!request.signal.aborted) { current.current = null; setBusy(false); } });
   }
-  return <main class="native-swap-stack" style={{ padding: 20 }} data-testid="keyless-desktop-screen">
-    <h1>Desktop link</h1>
-    <p>Your keys stay in Smirk Desktop. Review and send Bitcoin payments there.</p>
+  return <main class="linked-wallet" data-testid="keyless-desktop-screen">
+    <h1>{link.stage === 'pending' ? 'Pair with Desktop' : 'Desktop wallet'}</h1>
     {link.stage === 'pending' && <><p>In Desktop → Connections, register your browser for pairing. Match the code before approving.</p>
       {code && <p>Pairing code <strong data-testid="desktop-link-code">{code}</strong></p>}</>}
     {canHostOnboarding() ? <>
@@ -85,8 +84,6 @@ function LinkScreen({ link }: { link: DesktopLink }) {
         <label><input type="checkbox" checked={pairWithTor} disabled={busy} onChange={e => setPairWithTor(e.currentTarget.checked)} /> Require Desktop Tor</label>
         <Button disabled={busy || !code} onClick={() => run(pairWithTor ? 'pairTor' : 'pair')}>Request desktop approval</Button>
       </>}
-      {link.stage !== 'revoking' && <Button variant="secondary" disabled={busy} onClick={() => run('status')}>Reconnect to Desktop</Button>}
-      {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('signProof')}>Verify desktop BTC address</Button>}
       {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('receivePrimaryBtc')}>Request primary BTC receive address</Button>}
       {link.stage === 'paired' && <details><summary>BasicSwap offers</summary>
         <Button disabled={busy} onClick={()=>run('readSwapOffer',offer?.digest)}>{offer?'Next offer':'Show Desktop offers'}</Button>
@@ -122,6 +119,10 @@ function LinkScreen({ link }: { link: DesktopLink }) {
     {status && <p role="status" style={{whiteSpace:'pre-line'}}>{status}</p>}
     {error && <p role="alert">{error}</p>}
     {link.stage === 'revoking' && <p>Revocation is pending. Open Desktop and retry.</p>}
+    <details class="linked-wallet-management" open={link.stage === 'revoking' || undefined}>
+      <summary>Manage desktop link</summary>
+      {canHostOnboarding() && link.stage !== 'revoking' && <Button variant="secondary" disabled={busy} onClick={() => run('status')}>Reconnect to Desktop</Button>}
+      {canHostOnboarding() && link.stage === 'paired' && <Button variant="secondary" disabled={busy} onClick={() => run('signProof')}>Verify desktop BTC address</Button>}
     <Button variant="secondary" disabled={busy} onClick={() => run('revoke')}>
       {link.stage === 'revoking' ? 'Retry desktop revocation' : 'Revoke desktop link'}
     </Button>
@@ -129,6 +130,7 @@ function LinkScreen({ link }: { link: DesktopLink }) {
       <Button disabled={busy} onClick={() => { void forgetDesktopLink().catch(() => setError('The browser link could not be removed.')); }}>Confirm removal from browser</Button>
       <Button variant="secondary" onClick={() => setForget(false)}>Cancel</Button></>
       : <Button variant="secondary" disabled={busy} onClick={() => setForget(true)}>Remove from this browser only</Button>}
+    </details>
   </main>;
 }
 

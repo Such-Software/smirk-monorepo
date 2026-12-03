@@ -11,8 +11,8 @@ export function DesktopSignerSettings() {
     try {await job();setStatus(message);} catch {setStatus('Could not change the desktop link.');}
     finally {setBusy(false);}
   }
-  return <section aria-label="Desktop identity signer">
-    <h2>Desktop identity signer</h2><p>Register the browser, then pair from the Smirk extension. Each BTC identity proof asks for approval in this wallet.</p>
+  return <section aria-label="Browser pairing">
+    <h2>Browser pairing</h2><p>Register your browser here. In the extension, choose <strong>Link to Smirk Desktop</strong> and match the code.</p>
     <Button disabled={busy} onClick={()=>void run(()=>api!.register('chrome'),'Chrome is registered. Open the Smirk extension to pair.')}>Register Chrome for pairing</Button>
     <Button disabled={busy} onClick={()=>void run(()=>api!.register('brave'),'Brave is registered. Open the Smirk extension to pair.')}>Register Brave for pairing</Button>
     <Button disabled={busy} onClick={()=>void run(()=>api!.register('firefox'),'Firefox is registered. Open the Smirk extension to pair.')}>Register Firefox for pairing</Button>

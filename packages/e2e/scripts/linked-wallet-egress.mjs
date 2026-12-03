@@ -113,7 +113,7 @@ try {
     await page.evaluate(() => chrome.storage.local.set({smirk_desktop_link_v1:{stage:'pending'}}));
     await context.close();
     await launch();
-    await page.getByRole('heading',{name:'Desktop link'}).waitFor();
+    await page.getByRole('heading',{name:'Pair with Desktop'}).waitFor();
     await page.waitForFunction(async () => (await chrome.declarativeNetRequest.getDynamicRules()).some(r => r.id === 34101));
     await page.evaluate(probe, origin + '/restart/page');
     await page.evaluate(async base => {
@@ -126,6 +126,7 @@ try {
     await page.waitForFunction(async () => !(await chrome.storage.local.get('dm.watch'))['dm.watch']);
     await delay(400);
     assert.ok(!hits.has('/linked-dm-alarm'), 'DM alarm contacted relay while linked');
+    await page.getByText('Manage desktop link', {exact:true}).click();
     await page.getByRole('button',{name:'Remove from this browser only'}).click();
     await page.getByRole('button',{name:'Confirm removal from browser'}).click();
     await page.getByText('Create separate wallet').waitFor();
