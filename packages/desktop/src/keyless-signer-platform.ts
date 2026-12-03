@@ -1,3 +1,4 @@
+import {currentLinkedOffer,linkedOfferSummary,nextLinkedOffer,selectLinkedOffer} from '../../extension/src/popup/linked-basicswap-offer';
 import { linkedTorRead, captureLinkedTorSession } from './private-transport';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -15,9 +16,10 @@ function approve(req: SignerRequest, signal: AbortSignal, address?: string, choo
     const network = req.action === 'requireTor' || req.action === 'useDesktopNetwork';
     const networkText = req.action === 'pairTor' || req.action === 'requireTor'
       ? 'Linked requests require a connected Desktop Tor route.' : 'Linked requests will follow your Desktop network setting.';
+    const offer = req.action === 'reviewSwapOffer' ? currentLinkedOffer(req.message!) : null;
     const dialog = document.createElement('dialog');
     const heading = document.createElement('h2');
-    heading.textContent = req.action === 'shareNostrIdentity' ? 'Share your main Nostr public key?' : req.action === 'signNostrNote' ? 'Sign this Nostr event?' : req.action === 'openSwap' ? 'Open Swaps in Desktop?' : req.action === 'signWebsiteLogin' ? 'Sign in with Bitcoin?' : pairing ? 'Pair this browser extension?' : network ? 'Change this browser’s network setting?' : req.action === 'openBtcPaymentDraft' ? 'Open a BTC payment draft in Desktop?' : address ? 'Share your primary BTC receive address?' : 'Sign a desktop identity proof?';
+    heading.textContent = req.action === 'reviewSwapOffer' ? 'Review this BasicSwap offer?' : req.action === 'shareNostrIdentity' ? 'Share your main Nostr public key?' : req.action === 'signNostrNote' ? 'Sign this Nostr event?' : req.action === 'openSwap' ? 'Open Swaps in Desktop?' : req.action === 'signWebsiteLogin' ? 'Sign in with Bitcoin?' : pairing ? 'Pair this browser extension?' : network ? 'Change this browser’s network setting?' : req.action === 'openBtcPaymentDraft' ? 'Open a BTC payment draft in Desktop?' : address ? 'Share your primary BTC receive address?' : 'Sign a desktop identity proof?';
     heading.id = 'desktop-link-heading';
     dialog.setAttribute('aria-labelledby',heading.id);
     const terms = document.createElement('p');
@@ -25,6 +27,7 @@ function approve(req: SignerRequest, signal: AbortSignal, address?: string, choo
     dialog.setAttribute('aria-describedby',terms.id);
     terms.textContent = pairing ? 'Match this code in your Smirk extension: ' + req.linkHash.slice(0,8) + (req.action === 'pairTor' ? '\n' + networkText : '')
       : network ? networkText
+      : offer ? linkedOfferSummary(offer)+'\nOffer ID: '+offer.offerId
       : req.action === 'shareNostrIdentity' ? req.origin + '\nMain Nostr public key: ' + address
       : req.action === 'signNostrNote' ? req.origin + '\nMain Nostr public key: ' + address + '\nEvent: ' + JSON.stringify(JSON.parse(req.message!)[1],null,2)
       : req.action === 'signWebsiteLogin' ? req.origin + ' requests a Bitcoin signature to sign in.\n' + req.message
@@ -34,7 +37,7 @@ function approve(req: SignerRequest, signal: AbortSignal, address?: string, choo
     terms.style.whiteSpace = 'pre-wrap';
     terms.style.overflowWrap = 'anywhere';
     const cancel = document.createElement('button'), accept = document.createElement('button');
-    cancel.textContent = 'Decline'; accept.textContent = req.action === 'shareNostrIdentity' ? 'Share public key' : req.action === 'signNostrNote' ? 'Sign event' : req.action === 'openSwap' ? 'Open Swaps' : req.action === 'signWebsiteLogin' ? 'Sign in' : pairing ? 'Pair extension' : network ? 'Change network setting' : req.action === 'openBtcPaymentDraft' ? 'Open payment draft' : address ? 'Share primary BTC address' : 'Sign identity proof';
+    cancel.textContent = 'Decline'; accept.textContent = req.action === 'reviewSwapOffer' ? 'Review offer' : req.action === 'shareNostrIdentity' ? 'Share public key' : req.action === 'signNostrNote' ? 'Sign event' : req.action === 'openSwap' ? 'Open Swaps' : req.action === 'signWebsiteLogin' ? 'Sign in' : pairing ? 'Pair extension' : network ? 'Change network setting' : req.action === 'openBtcPaymentDraft' ? 'Open payment draft' : address ? 'Share primary BTC address' : 'Sign identity proof';
     const complete = (approved: boolean) => {
       window.removeEventListener('blur', deny); signal.removeEventListener('abort',deny);
       dialog.remove(); resolve(approved);
@@ -64,6 +67,7 @@ export async function installKeylessSigner() {
       generation:()=>walletKeystore.captureSessionGeneration(),
       grant:async()=>(await chrome.storage.local.get(key))[key] as PairGrant | undefined,
       save:async grant=>{if(grant) await chrome.storage.local.set({[key]:grant}); else await chrome.storage.local.remove(key);},
+      nextOffer:nextLinkedOffer, checkOffer:currentLinkedOffer, selectOffer:selectLinkedOffer,
       openSwap: current => openLinkedSwaps(swapDestination, current),
       captureTor: captureLinkedTorSession,
       torRead: linkedTorRead,

@@ -1,3 +1,4 @@
+import { parseLinkedOffer } from '../../extension/src/popup/linked-basicswap-offer';
 import { linkedNote } from '../../dapp-api/src/linked-nostr';
 import { nostrIdentityFromPrivkey, signNostrEvent } from '@smirk/core';
 import { validLinkedWebsiteChallenge } from '../../dapp-api/src/linked-website-challenge';
@@ -8,14 +9,15 @@ import { primaryAddressForAsset } from '../../extension/src/popup/address';
 import { isValidBtcAddress, signBitcoinMessage, type UnlockedWallet } from '@smirk/core';
 
 export type SignerRequest = Readonly<{
-  id: string; action: 'pair'|'pairTor'|'requireTor'|'useDesktopNetwork'|'status'|'revoke'|'signProof'|'receivePrimaryBtc'|'openBtcPaymentDraft'|'openSwap'|'signWebsiteLogin'|'shareNostrIdentity'|'signNostrNote'|LinkedTorRead;
+  id: string; action: 'pair'|'pairTor'|'requireTor'|'useDesktopNetwork'|'status'|'revoke'|'signProof'|'receivePrimaryBtc'|'openBtcPaymentDraft'|'openSwap'|'readSwapOffer'|'reviewSwapOffer'|'signWebsiteLogin'|'shareNostrIdentity'|'signNostrNote'|LinkedTorRead;
   message?: string | null; recipient?: string | null; amountSats?: string | null;
   linkHash: string; origin: string | null; challenge: string | null;
 }>;
 export type PairGrant = Readonly<{ linkHash: string; fingerprint: string; requireTor?: true }>;
-export type SignerReply = {version: 1; state: 'unpaired'|'paired'|'pairedTor'|'torRequired'|'denied'|'unavailable'|'draftOpened'|'swapOpened'} |
+export type SignerReply = {version: 1; state: 'unpaired'|'paired'|'pairedTor'|'torRequired'|'denied'|'unavailable'|'draftOpened'|'swapOpened'|'offerSelected'} |
   {version: 1; state: 'nostrIdentity'; pubkey:string} |
   {version: 1; state:'nostrSigned';pubkey:string;sig:string} |
+  {version: 1; state:'swapOffer';report:string} |
   {version: 1; state: 'torRead'; report: string} |
   {version: 1; state: 'signed'|'receiveAddress'; asset: 'btc'; address: string; signature: string};
 type Dependencies = {
@@ -24,6 +26,9 @@ type Dependencies = {
   grant(): Promise<PairGrant | undefined>;
   save(grant?: PairGrant): Promise<void>;
   approve(request: SignerRequest, signal: AbortSignal, address?: string): Promise<boolean>;
+  nextOffer?(after:string|undefined):string;
+  checkOffer?(serialized:string):void;
+  selectOffer?(serialized:string):void;
   openSwap?(assertCurrent:()=>void):Promise<boolean>;
   captureTor?(): LinkedTorSession | undefined;
   torRead?(action: LinkedTorRead, signal: AbortSignal): Promise<string>;
@@ -37,10 +42,10 @@ function validOrigin(s: string): boolean {
   catch { return false; }
 }
 export async function resolveSignerRequest(request: SignerRequest, deps: Dependencies, signal: AbortSignal): Promise<SignerReply> {
-  const state = (state: 'unpaired'|'paired'|'pairedTor'|'torRequired'|'denied'|'unavailable'|'draftOpened'|'swapOpened'): SignerReply => ({version:1,state});
+  const state = (state: 'unpaired'|'paired'|'pairedTor'|'torRequired'|'denied'|'unavailable'|'draftOpened'|'swapOpened'|'offerSelected'): SignerReply => ({version:1,state});
   if (!/^[0-9a-f]{32}$/.test(request.id) || !/^[0-9a-f]{64}$/.test(request.linkHash)) return state('denied');
   const {action, origin, challenge} = request;
-  if (!['pair','pairTor','requireTor','useDesktopNetwork','status','revoke','signProof','receivePrimaryBtc','openBtcPaymentDraft','openSwap','signWebsiteLogin','shareNostrIdentity','signNostrNote','readTorMarket','readTorFeed'].includes(action)) return state('denied');
+  if (!['pair','pairTor','requireTor','useDesktopNetwork','status','revoke','signProof','receivePrimaryBtc','openBtcPaymentDraft','openSwap','readSwapOffer','reviewSwapOffer','signWebsiteLogin','shareNostrIdentity','signNostrNote','readTorMarket','readTorFeed'].includes(action)) return state('denied');
   if (action === 'openBtcPaymentDraft') {
     const {recipient,amountSats}=request;
     if (typeof recipient !== 'string' || recipient.length>90 || !/^[A-Za-z0-9]+$/.test(recipient) || !isValidBtcAddress(recipient) ||
@@ -60,11 +65,15 @@ export async function resolveSignerRequest(request: SignerRequest, deps: Depende
         if (!note || JSON.stringify([expectedKey,note])!==request.message) return state('denied');
       } catch {return state('denied');}
     }
+  } else if (action==='readSwapOffer') {
+    if (request.message!=null && !/^[a-f0-9]{64}$/.test(request.message)) return state('denied');
+  } else if (action==='reviewSwapOffer') {
+    try {parseLinkedOffer(request.message ?? '',Math.floor(Date.now()/1000));} catch {return state('denied');}
   } else if (action === 'signWebsiteLogin') {
     if (!validLinkedWebsiteChallenge(origin, request.message)) return state('denied');
   } else if (request.message != null) return state('denied');
-  if ((action === 'openSwap' || action === 'receivePrimaryBtc' || action === 'openBtcPaymentDraft') && !isDesktopExtensionIdentity(origin)) return state('denied');
-  if ((action === 'shareNostrIdentity' || action === 'signNostrNote' || action === 'openSwap' || action === 'signWebsiteLogin' || action === 'signProof' || action === 'receivePrimaryBtc' || action === 'openBtcPaymentDraft') ? !(origin && validOrigin(origin) && challenge && /^[0-9a-f]{64}$/.test(challenge)) :
+  if ((action === 'readSwapOffer' || action === 'reviewSwapOffer' || action === 'openSwap' || action === 'receivePrimaryBtc' || action === 'openBtcPaymentDraft') && !isDesktopExtensionIdentity(origin)) return state('denied');
+  if ((action === 'shareNostrIdentity' || action === 'signNostrNote' || action === 'readSwapOffer' || action === 'reviewSwapOffer' || action === 'openSwap' || action === 'signWebsiteLogin' || action === 'signProof' || action === 'receivePrimaryBtc' || action === 'openBtcPaymentDraft') ? !(origin && validOrigin(origin) && challenge && /^[0-9a-f]{64}$/.test(challenge)) :
     origin !== null || challenge !== null) return state('denied');
   try {
     signal.throwIfAborted();
@@ -123,6 +132,18 @@ export async function resolveSignerRequest(request: SignerRequest, deps: Depende
       const last = await deps.grant(); current();
       if (last?.fingerprint !== wallet.fingerprint || last.linkHash !== request.linkHash) return state('unpaired');
       return state(await deps.openSwap(current) ? 'swapOpened' : 'denied');
+    }
+    if (action==='readSwapOffer' || action==='reviewSwapOffer') {
+      const last=await deps.grant(); current();
+      if(last?.linkHash!==grant.linkHash || last.fingerprint!==grant.fingerprint) return state('unpaired');
+      if(action==='readSwapOffer') return {version:1,state:'swapOffer',report:deps.nextOffer?.(request.message ?? undefined) ?? ''};
+      if(!deps.checkOffer || !deps.selectOffer) return state('unavailable');
+      deps.checkOffer(request.message!);
+      if(!await deps.approve(request,signal)) return state('denied');
+      const final=await deps.grant();current();
+      if(final?.linkHash!==grant.linkHash || final.fingerprint!==grant.fingerprint)return state('unpaired');
+      deps.selectOffer(request.message!);
+      return state('offerSelected');
     }
     if (action === 'readTorMarket' || action === 'readTorFeed') {
       if (!deps.torRead) return state('unavailable');

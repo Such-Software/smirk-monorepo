@@ -99,10 +99,14 @@ fn request_for(browser: Browser, bytes: &[u8]) -> io::Result<Request> {
     if w.action != "openBtcPaymentDraft" && (w.recipient.is_some() || w.amount_sats.is_some()) {
         return Err(invalid());
     }
-    if !matches!(w.action.as_str(),"signWebsiteLogin"|"signNostrNote") && w.message.is_some() {
+    if !matches!(w.action.as_str(),"signWebsiteLogin"|"signNostrNote"|"readSwapOffer"|"reviewSwapOffer") && w.message.is_some() {
         return Err(invalid());
     }
     match w.action.as_str() {
+        "readSwapOffer" if w.origin.as_deref()==Some(browser.identity()) && w.challenge.as_deref().is_some_and(hex32)
+            && w.message.as_deref().is_none_or(hex32) => (),
+        "reviewSwapOffer" if w.origin.as_deref()==Some(browser.identity()) && w.challenge.as_deref().is_some_and(hex32)
+            && w.message.as_ref().is_some_and(|s| s.len()<=1024 && s.starts_with('{')) => (),
         "openSwap" if w.origin.as_deref() == Some(browser.identity()) && w.challenge.as_deref().is_some_and(hex32) => (),
         "shareNostrIdentity" | "signNostrNote" if w.challenge.as_deref().is_some_and(hex32)
             && w.origin.as_ref().is_some_and(|s| s.len() <= 255 && url::Url::parse(s).is_ok_and(|u| u.scheme()=="https" && u.origin().ascii_serialization()==*s))
@@ -555,10 +559,12 @@ fn finish(
     if !matches!(reply.state.as_str(),"nostrIdentity"|"nostrSigned") && (reply.pubkey.is_some() || reply.sig.is_some()) {
         return Err("Invalid signer reply.".into());
     }
-    if reply.state != "torRead" && reply.report.is_some() {
+    if !matches!(reply.state.as_str(),"torRead"|"swapOffer") && reply.report.is_some() {
         return Err("Unexpected desktop read result.".into());
     }
     let body = match reply.state.as_str() {
+        "swapOffer" if reply.version==1 && reply.asset.is_none() && reply.address.is_none() && reply.signature.is_none()
+            && reply.report.as_ref().is_some_and(|s| s.len()<=1024) => json!({"version":1,"state":"swapOffer","report":reply.report}),
         "torRead" if reply.version == 1 && reply.asset.is_none() && reply.address.is_none() && reply.signature.is_none()
             && reply.report.as_ref().is_some_and(|s| !s.is_empty() && s.len() <= 1024) =>
         {
@@ -574,7 +580,7 @@ fn finish(
                 }
             }
 
-        "paired" | "pairedTor" | "torRequired" | "unpaired" | "denied" | "unavailable" | "draftOpened" | "swapOpened"
+        "paired" | "pairedTor" | "torRequired" | "unpaired" | "denied" | "unavailable" | "draftOpened" | "swapOpened" | "offerSelected"
             if reply.version == 1
                 && reply.asset.is_none()
                 && reply.address.is_none()

@@ -168,3 +168,47 @@ test('Desktop persists the browser Tor requirement and rechecks it through autho
   assert.equal((await resolveSignerRequest(relax,adapter,signal)).state,'paired');
   assert.deepEqual(await deps.grant(),{linkHash:hash,fingerprint:wallet.fingerprint});
 });
+
+test('a linked offer can only be selected from the current Desktop taker, after consent',async()=>{
+  const { registerLinkedOfferBook, selectLinkedOffer, currentLinkedOffer, nextLinkedOffer } =
+    await import('../../../extension/src/popup/linked-basicswap-offer');
+  const original = {
+    digest32:'11'.repeat(32), eventId32:'22'.repeat(32), offerId28:'33'.repeat(28),
+    validUntil:String(Math.floor(Date.now()/1000)+600),
+    proposal:{coin_from:'2',coin_to:'6',amount_from:'100000',amount_to:'45000000000',
+      min_bid_amount:'50000',fee_from:'1000',fee_to:'10000',lock_type:'2',lock_value:'7200'},
+  };
+  let snapshot = {scopeKey:crypto.randomUUID(), settlement:{state:'idle'}, offers:[original], busy:false};
+  const selected:string[]=[];
+  const unregister=registerLinkedOfferBook({
+    snapshot:()=>snapshot as unknown as ReturnType<import('../../../extension/src/popup/native-swap-session').NativeSwapSession['view']>,
+    select:offer=>{selected.push(offer.digest);},
+  });
+  try {
+    const deps={...harness(),nextOffer:nextLinkedOffer,checkOffer:currentLinkedOffer,selectOffer:selectLinkedOffer,
+      authorize:async()=>{assert.fail('A swap offer review must never authorize a spend.');}};
+    const hash=randomBytes(32).toString('hex'),signal=new AbortController().signal;
+    await resolveSignerRequest(request('pair',hash),deps,signal);
+    const req={...request('signProof',hash),action:'readSwapOffer' as const};
+    const read=await resolveSignerRequest(req,deps,signal);
+    assert.equal(read.state,'swapOffer');
+    if(read.state!=='swapOffer') throw Error('Missing public offer.');
+    const row=JSON.parse(read.report);
+    assert.deepEqual([row.protocol,row.pay,row.receive,row.payAtoms,row.receiveAtoms],['BasicSwap','xmr','btc','45000000000','100000']);
+    const review={...req,action:'reviewSwapOffer' as const,message:read.report};
+    assert.equal((await resolveSignerRequest({...review,origin:'https://site.example'},deps,signal)).state,'denied');
+    assert.equal((await resolveSignerRequest(review,{...deps,approve:async()=>false},signal)).state,'denied');
+    for(const change of [{payAtoms:'2'},{receiveAtoms:'1'},{protocol:'EigenSwap'},{scope:crypto.randomUUID()},{offerId:'00'.repeat(28)},{feeFrom:'9'},{expires:'1'}]){
+      assert.notEqual((await resolveSignerRequest({...review,message:JSON.stringify({...row,...change})},deps,signal)).state,'offerSelected');
+    }
+    const moved={...deps,approve:async()=>{snapshot={...snapshot,scopeKey:crypto.randomUUID()};return true;}};
+    assert.notEqual((await resolveSignerRequest(review,moved,signal)).state,'offerSelected');
+    snapshot={...snapshot,scopeKey:row.scope,busy:true};
+    assert.equal(nextLinkedOffer(undefined),'');
+    assert.notEqual((await resolveSignerRequest(review,deps,signal)).state,'offerSelected');
+    assert.deepEqual(selected,[]);
+    snapshot={...snapshot,busy:false};
+    assert.equal((await resolveSignerRequest(review,deps,signal)).state,'offerSelected');
+    assert.deepEqual(selected,[original.digest32]);
+  }finally{unregister();}
+});

@@ -1,3 +1,4 @@
+import { parseLinkedOffer } from './linked-basicswap-offer';
 import { linkedNote, type SmirkNostrSignedEvent, validLinkedWebsiteChallenge, type SmirkSignature } from '@such-software/smirk-dapp-api';
 import { syncLinkedSockets } from '../linked-sockets';
 import { blockLinkedEgress, allowLocalWalletEgress } from '../linked-egress';
@@ -75,9 +76,10 @@ export async function startDesktopLink(assertEmptyProfile: () => Promise<void>):
   });
 }
 
-type Action = 'pair' | 'pairTor' | 'requireTor' | 'useDesktopNetwork' | 'status' | 'signProof' | 'receivePrimaryBtc' | 'openBtcPaymentDraft' | 'openSwap' | 'revoke' | 'readTorMarket' | 'readTorFeed';
-type Reply = { state: 'paired' | 'pairedTor' | 'torRequired' | 'unpaired' | 'unavailable' | 'denied' | 'draftOpened' | 'swapOpened' } |
+type Action = 'pair' | 'pairTor' | 'requireTor' | 'useDesktopNetwork' | 'status' | 'signProof' | 'receivePrimaryBtc' | 'openBtcPaymentDraft' | 'readSwapOffer' | 'reviewSwapOffer' | 'openSwap' | 'revoke' | 'readTorMarket' | 'readTorFeed';
+type Reply = { state: 'paired' | 'pairedTor' | 'torRequired' | 'unpaired' | 'unavailable' | 'denied' | 'draftOpened' | 'swapOpened' | 'offerSelected' } |
   { state: 'nostrIdentity'; pubkey:string } | { state:'nostrSigned';pubkey:string;sig:string } |
+  { state: 'swapOffer'; report:string } |
   { state: 'torRead'; report: string } |
   { state: 'signed' | 'receiveAddress'; address: string; signature: string };
 
@@ -89,11 +91,13 @@ function parseReply(value: unknown): Reply {
       if (r.state==='nostrSigned' && Object.keys(r).length===4 && typeof r.sig==='string' && /^[0-9a-f]{128}$/.test(r.sig))
         return {state:'nostrSigned',pubkey:r.pubkey,sig:r.sig};
     }
+    if(r.version===1 && Object.keys(r).length===3 && r.state==='swapOffer' && typeof r.report==='string' && r.report.length<=1024)
+      return {state:'swapOffer',report:r.report};
     if (r.version === 1 && Object.keys(r).length === 3 && r.state === 'torRead' &&
         typeof r.report === 'string' && r.report.length > 0 && new TextEncoder().encode(r.report).length <= 1024)
       return {state:'torRead',report:r.report};
     if (r.version === 1 && Object.keys(r).length === 2 &&
-        (r.state === 'paired' || r.state === 'pairedTor' || r.state === 'torRequired' || r.state === 'unpaired' || r.state === 'unavailable' || r.state === 'denied' || r.state === 'draftOpened' || r.state === 'swapOpened'))
+        (r.state === 'paired' || r.state === 'pairedTor' || r.state === 'torRequired' || r.state === 'unpaired' || r.state === 'unavailable' || r.state === 'denied' || r.state === 'draftOpened' || r.state === 'swapOpened' || r.state === 'offerSelected'))
       return { state: r.state };
     if (r.version === 1 && Object.keys(r).length === 5 && (r.state === 'signed' || r.state === 'receiveAddress') && r.asset === 'btc' &&
         typeof r.address === 'string' && /^bc1q[a-z0-9]{38}$/.test(r.address) &&
@@ -151,7 +155,7 @@ function invoke(payload: object, signal: AbortSignal): Promise<Reply> {
   });
 }
 
-export async function desktopLinkAction(action: Action, signal: AbortSignal, draft?: { recipient: string; amountSats: string }): Promise<string> {
+export async function desktopLinkAction(action: Action, signal: AbortSignal, draft?: { recipient: string; amountSats: string }, offer?:string): Promise<string> {
   if (!supportsDesktopLink()) throw new Error('Desktop pairing is unavailable in this browser.');
   // Request optional browser permission inside the initiating click, before any storage read.
   const pairing = action === 'pair' || action === 'pairTor';
@@ -165,7 +169,10 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal, dra
     if (!saved || token() !== bearer) throw new Error('The desktop link changed. Reopen the extension.');
     return saved;
   };
-  const needsApproval = action === 'openSwap' || action === 'signProof' || action === 'receivePrimaryBtc' || action === 'openBtcPaymentDraft';
+  const offerAction = action==='readSwapOffer' || action==='reviewSwapOffer';
+  if(action==='reviewSwapOffer') parseLinkedOffer(offer ?? '',Math.floor(Date.now()/1000));
+  if(action==='readSwapOffer' && offer!==undefined && !hex32.test(offer)) throw Error('Invalid offer cursor.');
+  const needsApproval = offerAction || action === 'openSwap' || action === 'signProof' || action === 'receivePrimaryBtc' || action === 'openBtcPaymentDraft';
   if (action === 'openBtcPaymentDraft') {
     if (!draft || draft.recipient.length > 90 || !isValidBtcAddress(draft.recipient))
       throw new Error('Enter a valid Bitcoin mainnet recipient address.');
@@ -184,12 +191,14 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal, dra
       await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { ...saved, stage: 'revoking' } });
   });
   const reply = await invoke({ version: 1, action, linkToken: bearer,
+    ...(offerAction && offer ? {message:offer} : {}),
     ...(action === 'openBtcPaymentDraft' && draft ? { recipient: draft.recipient, amountSats: draft.amountSats } : {}),
     ...(challenge ? { origin: currentDesktopLinkIdentity(), challenge } : {}) }, signal);
   return navigator.locks.request(DESKTOP_LINK_KEY, async () => {
     const saved = await validate();
     if (reply.state === 'torRequired') throw new Error('This link requires Tor. Connect Tor in Desktop, then try again.');
     if (reply.state === 'denied') throw new Error('Desktop declined the request.');
+    if (offerAction && reply.state==='unavailable') throw Error('This offer is unavailable. Refresh the Desktop offers.');
     if (torRead && reply.state === 'unavailable') throw new Error('Could not read through Tor. Check Desktop is unlocked, Tor is connected and the wallet server is available.');
     if (reply.state === 'unavailable') throw new Error('Open and unlock the linked wallet in Desktop, then reconnect.');
     if (action === 'revoke' && reply.state === 'unpaired') {
@@ -214,6 +223,11 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal, dra
       }
       return required ? 'Connected to Smirk Desktop. This link requires Tor.' : 'Connected to Smirk Desktop.';
     }
+    if (action==='readSwapOffer' && saved.stage==='paired' && reply.state==='swapOffer'){
+      if(reply.report)parseLinkedOffer(reply.report,Math.floor(Date.now()/1000));
+      return reply.report;
+    }
+    if (action==='reviewSwapOffer' && saved.stage==='paired' && reply.state==='offerSelected')return 'Offer selected in Desktop. Review its terms there.';
     if (action === 'openSwap' && saved.stage === 'paired' && reply.state === 'swapOpened')
       return 'Swaps is open in Desktop.';
     if (torRead && saved.stage === 'paired' && reply.state === 'torRead') return reply.report;

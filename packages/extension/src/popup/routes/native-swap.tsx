@@ -9,6 +9,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { Button, copyText, LockScreen, NativeSwapMaker, NativeSwapRecovery, NativeSwapReceivedWow, NativeSwapSettlement, useRoute,
  type NativeSwapAvailability, type NativeSwapMakerActions } from '@smirk/ui';
 import {NativeFollowerRecoveryPanel} from '../native-follower-recovery-panel';
+import { currentLinkedOffer, linkedOfferSummary, registerLinkedOfferBook, type LinkedOffer } from '../linked-basicswap-offer';
 import { NativeFollowerPanel } from '../native-follower-panel';
 import {NativeReverseMakerPanel,NativeReverseRequesterPanel} from '../native-reverse-panels';
 import {NativeReverseLeaderPanel} from '../native-reverse-leader-panel';
@@ -17,7 +18,7 @@ import {NativePrechargeIdentityPanel} from '../native-precharge-identity-panel';
 import type { NativeSwapSession, NativeSwapSessionView } from '../native-swap-session';
 import { nativeDraftAmountCheck, nativeDraftPair, nativeSwapProposal, nativeSwapRecoveryProposal, type NativeSwapDraft } from '../native-swap-intent';
 import { swapErrorText } from '../native-swap-error-copy';
-import type { NativeSwapDraftScope, NativeSwapDraftPatch } from '../native-swap-draft-state';
+import { sameNativeDraftScope, type NativeSwapDraftScope, type NativeSwapDraftPatch } from '../native-swap-draft-state';
 import { atomicToText, parseAmount } from '../format';
 import { makerSettlementContext, makerSweepFeeCap } from '../native-maker-settlement-policy';
 
@@ -325,6 +326,22 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const pays = props.draft.pay ?? (section === 'browse' ? defaultBrowsePay : defaultMakerPay);
  const direction=(section==='browse'?pays==='privacy':pays==='utxo')?'ltc-for-wow' as const:'wow-for-ltc' as const;
  const effectiveDirection=view?.reverseMaker||view?.reverseRequester||view?.reverseLeader?'wow-for-ltc':section==='browse'&&view?.taker?'ltc-for-wow':direction;
+ const [linkedOffer,setLinkedOffer]=useState<LinkedOffer|null>(null);
+ useLayoutEffect(()=>{
+   setLinkedOffer(null);
+   if(globalThis.chrome?.runtime?.id!=='smirk-desktop'||section!=='browse'||effectiveDirection!=='ltc-for-wow'||!browseOwner||!props.takerAuthoringAvailable)return;
+   return registerLinkedOfferBook({snapshot:()=>{
+     const p=latest.current;
+     if(p.manager!==browseOwner || !p.draftScope || nativeDraftPair(p.draft).id!==browseOwner.pair.id ||
+       !sameNativeDraftScope(p.draftScope,props.draftScope))throw Error('The desktop wallet or server changed.');
+     const live=browseOwner.view();
+     if(JSON.stringify(live.relays)!==JSON.stringify(p.draft.relays))throw Error('The relay selection changed.');
+     return live;
+   },select:setLinkedOffer});
+ },[section,effectiveDirection,browseOwner,props.takerAuthoringAvailable,props.draftScope?.fingerprint,props.draftScope?.apiEpoch,props.draftScope?.apiStyle,props.draftScope?.backendUrl]);
+ const linkedView=linkedOffer && view && !view.taker
+   ? {...view,offers:view.offers.filter(o=>o.digest32===linkedOffer.digest && view.scopeKey===linkedOffer.scope)}
+   : view;
  const payReceive=(key:'ltc-for-wow'|'wow-for-ltc')=>(section==='browse')===(key==='ltc-for-wow')?[privacySymbol,utxoSymbol] as const:[utxoSymbol,privacySymbol] as const;
  const takerTerms=view?.takerTerms,fixedPay=takerTerms?`${atomicToText(takerTerms.payPrivacyAtoms,pair.privacy)} ${privacySymbol}`:payReceive(effectiveDirection)[0],fixedReceive=takerTerms?`${atomicToText(takerTerms.receiveUtxoAtoms,pair.utxo)} ${utxoSymbol}`:payReceive(effectiveDirection)[1];
  const historyScope = useMemo(() => ({ manager: props.manager, key: view?.scopeKey }), [
@@ -450,11 +467,19 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    {(view?.reverseRequester||view?.reverseLeader)&&<Button variant="secondary" disabled={view.busy} onClick={()=>{if(view)report(invoke(manager=>manager.closeReverse({scopeKey:view.scopeKey,revision:view.revision})));}}>Close swap session</Button>}
    {view?.settlement.state==='ready'&&<NativeSwapReminderPanel metadata={view.settlement.value} busy={view.busy}/>}
    <Button variant="secondary" onClick={closeView}>Back to Swap</Button></div>
-  : section === 'browse' ? <div><NativeFollowerPanel key={pair.id} onBackupFolder={setBackupFolder} message={message} pair={pair} view={view} sourceAvailable={pairQualified&&(view?.taker?view.takerAvailability==='available':props.takerAuthoringAvailable)} initialFundingAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
+  : section === 'browse' ? <div>{linkedOffer && !view?.taker && <section aria-label="Offer from linked browser">
+    <h3>Offer from your browser</h3>
+    <p>{linkedOfferSummary(linkedOffer)}</p>
+    {!linkedView?.offers.length && <p role="status">This offer is no longer available.</p>}
+    <button type="button" onClick={()=>setLinkedOffer(null)}>Show all offers</button>
+  </section>}<NativeFollowerPanel key={pair.id} onBackupFolder={setBackupFolder} message={message} pair={pair} view={linkedView} sourceAvailable={pairQualified&&(view?.taker?view.takerAvailability==='available':props.takerAuthoringAvailable)} initialFundingAvailable={props.takerAuthoringAvailable} availability={props.availability} relays={props.draft.relays} maxFee={takerFee}
    canTake={(()=>{try{const value=parseAmount(pair.privacy,takerFee);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}})()}
    onMaxFee={setTakerFee} onRelays={value=>{if(alive.current&&latest.current===props)props.onDraftPatch(props.draftScope,{field:'relays',value});}}
    onScan={()=>{cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanOffers(props.draft.relays,controller.signal));}} onStopScan={()=>report(invoke(manager=>manager.stopOfferScan()))}
-   onTake={digest=>{const value=parseAmount(pair.privacy,takerFee);if(value===null||value<=0n||!view)return;report(invoke(manager=>manager.takeOffer(digest,value.toString(),{scopeKey:view.scopeKey,revision:view.revision})));}}
+   onTake={digest=>{const value=parseAmount(pair.privacy,takerFee);if(value===null||value<=0n||!view)return;report(invoke(manager=>{
+     if(linkedOffer && currentLinkedOffer(JSON.stringify(linkedOffer)).digest!==digest)throw Error('The selected offer changed.');
+     return manager.takeOffer(digest,value.toString(),{scopeKey:view.scopeKey,revision:view.revision});
+   }));}}
    onAction={(action,id)=>{if(!view)return;report(invoke(manager=>manager.requestTaker(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}}
    onFile={action=>{if(!view)return;setMessage(null);void invoke(manager=>manager.takerFileGesture(action,{scopeKey:view.scopeKey,revision:view.revision}))().catch(()=>{if(alive.current&&latest.current===props)setMessage('The file operation did not finish. Review its current state before continuing.');});}}
    onRetryContinuation={()=>{if(view)report(invoke(manager=>manager.retryTakerContinuation({scopeKey:view.scopeKey,revision:view.revision})));}}

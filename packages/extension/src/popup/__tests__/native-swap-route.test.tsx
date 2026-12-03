@@ -630,3 +630,28 @@ test('the pay-privacy offer form cannot start with a missing or too-small total'
  show({...ready,draft:{...draft(),pay:'privacy' as const,sendLtc:'0.01000001',receiveWow:'1.00000000001'}});await flush();
  assert.equal(byTestId(root,'native-draft-peer-minimum'),null);
 });
+
+test('paired browser hands the selected second offer to the regular Desktop taker without dispatching a bid',async()=>{
+ const {nextLinkedOffer,selectLinkedOffer}=await import('../linked-basicswap-offer');
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'chrome');
+ Object.defineProperty(globalThis,'chrome',{configurable:true,value:{runtime:{id:'smirk-desktop'}}});
+ try{
+  await router.navigate('swap/native/browse');
+  const owner=presentation(crypto.randomUUID()), props=base(), accepted:string[]=[];
+  const offer=(n:number)=>({digest32:hash(n),eventId32:hash(n+2),offerId28:hash(n+4).slice(8),sender33:'02'+hash(n+5),
+    validUntil:String(Math.floor(Date.now()/1000)+600),proposal:{coin_from:'3',coin_to:'9',amount_from:'100000',
+      amount_to:String(11000000000+n),min_bid_amount:'100000',fee_from:'1000',fee_to:'10000',lock_type:'2',lock_value:'7200'}});
+  const pair=nativePairFromAssets('ltc','wow');
+  Object.assign(owner.manager,{pair,takeOffer:async(digest:string)=>{accepted.push(digest);}});
+  Object.assign(owner.view,{maker:null,takerAvailability:'available',offers:[offer(1),offer(2)],relays:props.draft.relays});
+  show({...props,manager:owner.manager,takerAuthoringAvailable:true,draft:{...props.draft,pay:'privacy'}});
+  await flush();
+  const second=nextLinkedOffer(offer(1).digest32);
+  assert.equal(JSON.parse(second).digest,offer(2).digest32);
+  act(()=>selectLinkedOffer(second));await flush();
+  assert.equal(byTestId(root,'native-taker-offer')!.getAttribute('data-native-offer-digest'),offer(2).digest32);
+  assert.deepEqual(accepted,[]);
+  click(byTestId(root,'native-taker-select')!);await flush();
+  assert.deepEqual(accepted,[offer(2).digest32]);
+ }finally{if(previous)Object.defineProperty(globalThis,'chrome',previous);else Reflect.deleteProperty(globalThis,'chrome');}
+});

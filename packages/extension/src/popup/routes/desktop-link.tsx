@@ -1,3 +1,5 @@
+import { atomicToText } from '../format';
+import {linkedOfferSummary,parseLinkedOffer,type LinkedOffer} from '../linked-basicswap-offer';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import { Button } from '@smirk/ui';
@@ -38,6 +40,7 @@ function LinkScreen({ link }: { link: DesktopLink }) {
   const [status, setStatus] = useState('');
   const [receiveAddress, setReceiveAddress] = useState('');
   const [error, setError] = useState('');
+  const [offer,setOffer]=useState<LinkedOffer|null>(null);
   const [recipient, setRecipient] = useState('');
   const [amountSats, setAmountSats] = useState('');
   const [busy, setBusy] = useState(false);
@@ -50,20 +53,25 @@ function LinkScreen({ link }: { link: DesktopLink }) {
     return () => { alive = false; };
   }, [link.stage]);
   useEffect(() => () => { current.current?.abort(); }, []);
-  function run(action: Parameters<typeof desktopLinkAction>[0]) {
+  function run(action: Parameters<typeof desktopLinkAction>[0],offerInput?:string) {
     if (current.current) return;
     const request = new AbortController();
     current.current = request;
     setBusy(true); setError(''); setStatus(''); setReceiveAddress('');
-    void desktopLinkAction(action, request.signal, action === 'openBtcPaymentDraft' ? { recipient: recipient.trim(), amountSats: amountSats.trim() } : undefined).then(value => {
+    void desktopLinkAction(action, request.signal, action === 'openBtcPaymentDraft' ? { recipient: recipient.trim(), amountSats: amountSats.trim() } : undefined,offerInput).then(value => {
       if (!request.signal.aborted) {
-        if (action === 'receivePrimaryBtc') setReceiveAddress(value);
+        if(action==='readSwapOffer') {
+          setOffer(value ? parseLinkedOffer(value,Math.floor(Date.now()/1000)) : null);
+          if(!value)setStatus('In Desktop, open peer offers and choose Find offers.');
+        }
+        else if (action === 'receivePrimaryBtc') setReceiveAddress(value);
         else {
           setStatus(value);
           if (action === 'openBtcPaymentDraft') { setRecipient(''); setAmountSats(''); }
         }
       }
-    }, reason => {
+    }).catch(reason => {
+      if (action==='readSwapOffer' || action==='reviewSwapOffer') setOffer(null);
       if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : 'Desktop request failed.');
     }).finally(() => { if (!request.signal.aborted) { current.current = null; setBusy(false); } });
   }
@@ -80,6 +88,15 @@ function LinkScreen({ link }: { link: DesktopLink }) {
       {link.stage !== 'revoking' && <Button variant="secondary" disabled={busy} onClick={() => run('status')}>Reconnect to Desktop</Button>}
       {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('signProof')}>Verify desktop BTC address</Button>}
       {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('receivePrimaryBtc')}>Request primary BTC receive address</Button>}
+      {link.stage === 'paired' && <details><summary>BasicSwap offers</summary>
+        <Button disabled={busy} onClick={()=>run('readSwapOffer',offer?.digest)}>{offer?'Next offer':'Show Desktop offers'}</Button>
+        {offer && <article>
+          <p>{linkedOfferSummary(offer)}</p>
+          <p>Expires {new Date(Number(offer.expires)*1000).toLocaleString()}</p>
+          <details><summary>Offer details</summary><p>Minimum bid {atomicToText(offer.minimum,offer.receive)} {offer.receive.toUpperCase()}</p><p>Offer ID <code style={{overflowWrap:'anywhere'}}>{offer.offerId}</code></p></details>
+          <Button disabled={busy||Number(offer.expires)<=Date.now()/1000} onClick={()=>run('reviewSwapOffer',JSON.stringify(offer))}>Review this offer in Desktop</Button>
+        </article>}
+      </details>}
       {link.stage === 'paired' && <Button variant="secondary" disabled={busy} onClick={() => run('openSwap')}>Open swaps in Desktop</Button>}
       {link.stage === 'paired' && <details>
         <summary>{link.requireTor ? 'Network · Desktop Tor required' : 'Network'}</summary>
