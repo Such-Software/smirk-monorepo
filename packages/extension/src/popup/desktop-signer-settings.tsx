@@ -11,30 +11,33 @@ export function DesktopSignerSettings() {
     try {await job();setStatus(message);} catch {setStatus('Could not change the desktop link.');}
     finally {setBusy(false);}
   }
-  async function enableChromiumPairing() {
+  async function enablePairing() {
     setBusy(true);
     const enabled: string[] = [];
     try {
-      for (const browser of ['brave', 'chrome'] as const) {
+      for (const browser of ['brave', 'chrome', 'firefox'] as const) {
         try {
           await api!.register(browser);
-          enabled.push(browser === 'brave' ? 'Brave' : 'Chrome');
+          enabled.push({ brave: 'Brave', chrome: 'Chrome', firefox: 'Firefox' }[browser]);
         } catch {
           // Each browser has its own host directory and may not be installed.
         }
       }
       setStatus(enabled.length
-        ? `Ready in ${enabled.join(' and ')}. Choose Link to Smirk Desktop in the extension.`
-        : 'Could not enable pairing. Open Brave or Chrome once, then try again.');
+        ? `Ready in ${enabled.join(', ')}. Choose Link to Smirk Desktop in the extension.`
+        : 'Could not enable pairing. Open your browser once, then try again.');
     } finally {
       setBusy(false);
     }
   }
-  return <section aria-label="Browser pairing">
-    <h2>Browser pairing</h2><p>Enable pairing, then match the code shown in the extension.</p>
-    <Button disabled={busy} onClick={() => void enableChromiumPairing()}>Enable pairing for Brave and Chrome</Button>
-    <Button disabled={busy} onClick={()=>void run(()=>api!.register('firefox'),'Firefox is registered. Open the Smirk extension to pair.')}>Register Firefox for pairing</Button>
-    <Button disabled={busy} onClick={()=>void run(()=>api!.revoke(),'Browser pairing revoked.')}>Revoke browser pairing</Button>
+  return <section aria-label="Link a browser extension">
+    <h2>Link a browser extension</h2>
+    <p>Enable pairing here, then choose <strong>Link to Smirk Desktop</strong> in the extension.</p>
+    <Button fullWidth={false} disabled={busy} onClick={() => void enablePairing()}>Enable pairing</Button>
     {status && <p role="status">{status}</p>}
+    <details style={{ marginTop: 12 }}>
+      <summary>Manage pairing</summary>
+      <Button variant="secondary" fullWidth={false} disabled={busy} onClick={() => void run(() => api!.revoke(), 'Browser pairing revoked.')}>Revoke browser pairing</Button>
+    </details>
   </section>;
 }

@@ -4,10 +4,10 @@ import { probeDesktopStatus, probeDesktopChains, supportsDesktopStatus, type Des
 
 const feedback: Record<DesktopStatusResult, string> = {
   available: 'Smirk Desktop is running. Open your wallet in Desktop to sign there.',
-  unavailable: 'You can continue in this extension. To check again, open Smirk Desktop and allow your browser in Connections → Browser extension status.',
+  unavailable: 'You can continue in this extension. To check again, open Smirk Desktop and allow your browser in Connections → Chrome and Brave diagnostics.',
   reopen: 'Browser access granted. Reopen the extension, then run the check again.',
   denied: 'To check the desktop app, allow browser access to native applications when prompted.',
-  'host-unavailable': 'The browser could not reach the Smirk status helper. In Smirk Desktop, open Connections → Browser extension status and allow your browser.',
+  'host-unavailable': 'The browser could not reach the Smirk status helper. In Smirk Desktop, open Connections → Chrome and Brave diagnostics and allow your browser.',
   invalid: 'The helper returned an unrecognized reply. Check that the browser helper and desktop app are compatible.',
   timeout: 'The desktop check timed out. Open Smirk Desktop and try again.',
 };
@@ -58,7 +58,7 @@ function DesktopStatusSettings() {
     }
   };
   return <section data-testid="desktop-status-settings">
-    <p>To enable diagnostics, allow your browser in Smirk Desktop under Connections → Browser extension status.</p>
+    <p>To enable diagnostics, allow your browser in Smirk Desktop under Connections → Chrome and Brave diagnostics.</p>
     <Button variant="secondary" testid="check-desktop-status" disabled={status === 'checking'} onClick={() => void check()}>
       {status === 'checking' ? 'Checking…' : 'Check Smirk Desktop'}
     </Button>

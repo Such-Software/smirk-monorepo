@@ -77,14 +77,24 @@ function LinkScreen({ link }: { link: DesktopLink }) {
   }
   return <main class="linked-wallet" data-testid="keyless-desktop-screen">
     <h1>{link.stage === 'pending' ? 'Pair with Desktop' : 'Desktop wallet'}</h1>
-    {link.stage === 'pending' && <><p>In Desktop → Connections, register your browser for pairing. Match the code before approving.</p>
+    {link.stage === 'pending' && <><p>In Desktop, open Connections and choose Enable pairing. Approve only if the codes match.</p>
       {code && <p>Pairing code <strong data-testid="desktop-link-code">{code}</strong></p>}</>}
     {canHostOnboarding() ? <>
       {link.stage === 'pending' && <>
         <label><input type="checkbox" checked={pairWithTor} disabled={busy} onChange={e => setPairWithTor(e.currentTarget.checked)} /> Require Desktop Tor</label>
         <Button disabled={busy || !code} onClick={() => run(pairWithTor ? 'pairTor' : 'pair')}>Request desktop approval</Button>
       </>}
-      {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('receivePrimaryBtc')}>Request primary BTC receive address</Button>}
+      {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('receivePrimaryBtc')}>Show Bitcoin receive address</Button>}
+    {receiveAddress && <p>Primary Bitcoin receive address<br/><code style={{ overflowWrap: 'anywhere' }}>{receiveAddress}</code><br/>Desktop reuses this address for primary BTC receipts.</p>}
+    {!receiveAddress && link.address && <p>Last verified desktop BTC address<br/><code style={{ overflowWrap: 'anywhere' }}>{link.address}</code></p>}
+      {link.stage === 'paired' && <details>
+        <summary>Prepare a Bitcoin payment</summary>
+        <form onSubmit={event => { event.preventDefault(); run('openBtcPaymentDraft'); }}>
+          <label>Recipient BTC address<input required value={recipient} disabled={busy} onInput={event => setRecipient(event.currentTarget.value)} /></label>
+          <label>Amount in satoshis<input required inputMode="numeric" value={amountSats} disabled={busy} onInput={event => setAmountSats(event.currentTarget.value)} /></label>
+          <button type="submit" disabled={busy}>Open payment draft in Desktop</button>
+        </form>
+      </details>}
       {link.stage === 'paired' && <details><summary>BasicSwap offers</summary>
         <Button disabled={busy} onClick={()=>run('readSwapOffer',offer?.digest)}>{offer?'Next offer':'Show Desktop offers'}</Button>
         {offer && <article>
@@ -104,17 +114,7 @@ function LinkScreen({ link }: { link: DesktopLink }) {
         <Button variant="secondary" disabled={busy} onClick={() => run('readTorMarket')}>Market prices</Button>
         <Button variant="secondary" disabled={busy} onClick={() => run('readTorFeed')}>Public relay notes</Button>
       </details>}
-      {link.stage === 'paired' && <details>
-        <summary>Prepare a Bitcoin payment</summary>
-        <form onSubmit={event => { event.preventDefault(); run('openBtcPaymentDraft'); }}>
-          <label>Recipient BTC address<input required value={recipient} disabled={busy} onInput={event => setRecipient(event.currentTarget.value)} /></label>
-          <label>Amount in satoshis<input required inputMode="numeric" value={amountSats} disabled={busy} onInput={event => setAmountSats(event.currentTarget.value)} /></label>
-          <button type="submit" disabled={busy}>Open payment draft in Desktop</button>
-        </form>
-      </details>}
     </> : <Button onClick={() => { void openOnboardingTab().catch(() => setError('Open the wallet in a browser tab to continue.')); }}>Open link in a tab</Button>}
-    {receiveAddress && <p>Primary Bitcoin receive address<br/><code style={{ overflowWrap: 'anywhere' }}>{receiveAddress}</code><br/>Desktop reuses this address for primary BTC receipts.</p>}
-    {!receiveAddress && link.address && <p>Last verified desktop BTC address<br/><code style={{ overflowWrap: 'anywhere' }}>{link.address}</code></p>}
     {busy && <p role="status">Waiting for Desktop…</p>}
     {status && <p role="status" style={{whiteSpace:'pre-line'}}>{status}</p>}
     {error && <p role="alert">{error}</p>}

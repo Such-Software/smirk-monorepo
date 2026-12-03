@@ -43,8 +43,8 @@ export function BrowserStatusSettings() {
     catch (e) { setError(typeof e === 'string' ? e : 'Could not change browser Tor access.'); }
     finally { setBusy(false); }
   };
-  return <section aria-label="Browser extension status">
-    <h2>Browser extension status</h2>
+  return <details>
+    <summary>Chrome and Brave diagnostics</summary>
     <p>{enabled ? 'Status sharing is on until you quit Desktop.'
       : enabled === false ? 'Let the extension check whether Desktop is running.' : error ? '' : 'Checking status sharing…'}</p>
     {enabled === false && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
@@ -60,5 +60,5 @@ export function BrowserStatusSettings() {
       <Button disabled={busy} onClick={() => void toggleRead()}>{read ? 'Stop sharing backend chains' : 'Allow backend chain checks'}</Button>
     </div>}
     {error && <p role="alert">{error}</p>}
-  </section>;
+  </details>;
 }
