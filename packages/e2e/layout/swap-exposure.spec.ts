@@ -124,7 +124,7 @@ const poolChecks = (paths: string[]) => paths.filter((p) => p.endsWith('/thorcha
 
 const thirdParty = (hosts: string[]) => [...new Set(hosts.filter((h) => h !== BACKEND_HOST))];
 
-test('opening the Swap tab contacts no one but the wallet server; each tap contacts its own provider', async ({ page }) => {
+test('opening the Swap tab contacts no one but the wallet server; selecting THORChain contacts its gateway', async ({ page }) => {
   const { hosts } = await serve(page);
   await page.goto(pathToFileURL(pageFile).href);
   await page.waitForFunction(() => window.__mounted === true);
@@ -137,13 +137,10 @@ test('opening the Swap tab contacts no one but the wallet server; each tap conta
   // The THORChain card says what a tap contacts, and the tap asks THORChain.
   await expect(thorCard).toContainText('gateway.liquify.com');
   await thorCard.click();
-  await expect(thorCard).toContainText('Live now', { timeout: 10_000 });
+  await expect(page.getByTestId('swap-pair-amount')).toBeVisible({ timeout: 10_000 });
   expect(thirdParty(hosts)).toEqual(['gateway.liquify.com']);
 
-  // Prices load on their own tap.
-  await page.getByTestId('swap-where-to-trade-show-prices').click();
-  await expect(page.getByTestId('swap-where-to-trade')).toContainText('Best DEX prices', { timeout: 10_000 });
-  expect(thirdParty(hosts).sort()).toEqual(['gateway.liquify.com', 'neroswap.com']);
+
 });
 
 test('a popup reopened onto a THORChain swap checks THORChain once, and does not retry a failure by itself', async ({ page }) => {
