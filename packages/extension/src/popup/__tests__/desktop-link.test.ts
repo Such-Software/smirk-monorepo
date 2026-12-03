@@ -13,9 +13,10 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   let nativeState = 'paired';
   let signingKey = secret;
   let calls = 0;
+  let profileBusy = false;
   const mock = (key: string, value: unknown) => Object.defineProperty(globalThis, key, { configurable: true, value });
   mock('location', { origin: DESKTOP_LINK_ORIGIN });
-  mock('navigator', { platform: 'MacIntel', userAgent: 'Chrome/130', locks: { request: (_: string, work: () => unknown) => work() } });
+  mock('navigator', { platform: 'MacIntel', userAgent: 'Chrome/130', locks: { request: (_: string, options: object | (() => unknown), work?: (lock: object | null) => unknown) => typeof options === 'function' ? options() : work!(profileBusy ? null : {}) } });
   mock('localStorage', { setItem: (k: string, v: string) => secrets.set(k, v), getItem: (k: string) => secrets.get(k), removeItem: (k: string) => secrets.delete(k) });
   mock('chrome', {
     storage: { local: { get: async () => storage, set: async (v: object) => Object.assign(storage, v), remove: async (k: string) => { delete storage[k]; } } },
@@ -53,6 +54,10 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   const act = (action: Parameters<typeof desktopLinkAction>[0]) => desktopLinkAction(action, new AbortController().signal);
   await assert.rejects(startDesktopLink(async () => { throw Error('existing wallet'); }), /existing wallet/);
   assert.equal(await readDesktopLink(), null);
+  profileBusy = true;
+  await assert.rejects(startDesktopLink(async () => {}), /recovery is active/);
+  assert.equal(secrets.size, 0);
+  profileBusy = false;
   await startDesktopLink(async () => {});
   const code = await pairingCode();
   assert.match(code, /^[a-f0-9]{8}$/);

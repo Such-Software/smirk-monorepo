@@ -1,5 +1,6 @@
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { bitcoinMessageHash, btcAddress, bytesToHex, isValidBtcAddress } from '@smirk/core';
+import { WALLET_SPEND_PROFILE_LOCK } from '@smirk/core/internal/wallet-authority';
 import { DESKTOP_LINK_KEY, DESKTOP_LINK_ORIGIN, readDesktopLink } from '../desktop-link-state';
 import { supportsDesktopStatus } from './desktop-status';
 
@@ -41,9 +42,17 @@ export async function startDesktopLink(assertEmptyProfile: () => Promise<void>):
   if (!supportsDesktopLink()) throw new Error('Desktop pairing is unavailable in this browser.');
   await navigator.locks.request(DESKTOP_LINK_KEY, async () => {
     if (await readDesktopLink()) return;
-    await assertEmptyProfile();
-    localStorage.setItem(TOKEN_KEY, freshHex());
-    await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { stage: 'pending' } });
+    await navigator.locks.request(WALLET_SPEND_PROFILE_LOCK, { mode: 'exclusive', ifAvailable: true }, async lock => {
+      if (!lock) throw new Error('Wallet setup or recovery is active in another window.');
+      await assertEmptyProfile();
+      localStorage.setItem(TOKEN_KEY, freshHex());
+      try {
+        await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { stage: 'pending' } });
+      } catch (error) {
+        localStorage.removeItem(TOKEN_KEY);
+        throw error;
+      }
+    });
   });
 }
 
