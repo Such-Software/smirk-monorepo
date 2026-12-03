@@ -155,24 +155,71 @@ fn exchange(bytes: &[u8]) -> io::Result<Vec<u8>> {
     send(&mut stream, bytes)?;
     frame(&mut stream)
 }
+#[cfg(any(target_os = "linux", test))]
+fn appimage_launcher(image: &Path) -> io::Result<String> {
+    let path = image.to_str().ok_or_else(invalid)?;
+    if !image.is_absolute() || path.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    Ok(format!(
+        "#!/bin/sh\nexec '{}' --desktop-signer-native \"$@\"\n",
+        path.replace('\'', "'\\''")
+    ))
+}
+fn install_launcher(launcher: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(image) = std::env::var_os("APPIMAGE") {
+        use std::os::unix::fs::MetadataExt;
+        let path = PathBuf::from(image);
+        if !path.is_absolute() || !path.is_file() {
+            return Err(invalid());
+        }
+        let content = appimage_launcher(&path.canonicalize()?)?;
+        if let Ok(meta) = fs::symlink_metadata(launcher) {
+            if meta.is_file()
+                && meta.uid() == unsafe { libc::geteuid() }
+                && meta.mode() & 0o077 == 0
+                && meta.len() == content.len() as u64
+                && fs::read(launcher)? == content.as_bytes()
+            {
+                return Ok(());
+            }
+            return Err(io::Error::other("Unexpected desktop signer launcher."));
+        }
+        let tmp = launcher.with_extension(format!("{}.tmp", std::process::id()));
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&tmp)?;
+        let result = file
+            .write_all(content.as_bytes())
+            .and_then(|()| file.sync_all())
+            .and_then(|()| fs::hard_link(&tmp, launcher));
+        let _ = fs::remove_file(tmp);
+        return result;
+    }
+    let exe = std::env::current_exe()?.canonicalize()?;
+    match symlink(&exe, launcher) {
+        Ok(()) => (),
+        Err(e)
+            if e.kind() == io::ErrorKind::AlreadyExists
+                && fs::read_link(launcher).is_ok_and(|p| p == exe) =>
+        {
+            ()
+        }
+        Err(e) => return Err(e),
+    }
+    Ok(())
+}
 fn register(root: &Path) -> io::Result<()> {
     if !root.is_absolute() || !root.is_dir() {
         return Err(invalid());
     }
     let dir = root.join("NativeMessagingHosts");
     fs::create_dir_all(&dir)?;
-    let exe = std::env::current_exe()?.canonicalize()?;
     let launcher = dir.join(HOST);
-    match symlink(&exe, &launcher) {
-        Ok(()) => (),
-        Err(e)
-            if e.kind() == io::ErrorKind::AlreadyExists
-                && fs::read_link(&launcher).is_ok_and(|p| p == exe) =>
-        {
-            ()
-        }
-        Err(e) => return Err(e),
-    }
+    install_launcher(&launcher)?;
     let manifest = json!({"name":HOST,"description":"Smirk Desktop approved identity proofs","path":launcher,"type":"stdio","allowed_origins":[format!("{ORIGIN}/")]});
     let path = dir.join(format!("{HOST}.json"));
     let bytes = serde_json::to_vec_pretty(&manifest)?;
@@ -200,9 +247,16 @@ pub fn native_entry() -> Option<io::Result<()>> {
             _ => Err(invalid()),
         });
     }
-    if Path::new(&entry).file_name() != Some(OsStr::new(HOST)) {
+    let arg = if arg == "--desktop-signer-native" {
+        match args.next() {
+            Some(arg) => arg,
+            None => return Some(Err(invalid())),
+        }
+    } else if Path::new(&entry).file_name() == Some(OsStr::new(HOST)) {
+        arg
+    } else {
         return None;
-    }
+    };
     Some((|| {
         if arg != format!("{ORIGIN}/").as_str() {
             return Err(invalid());
@@ -328,6 +382,25 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn appimage_launcher_preserves_arguments_and_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let image = dir.path().join("Smirk Wallet's AppImage");
+        fs::write(&image, br#"#!/bin/sh
+test "$#" = 3 && test "$1" = --desktop-signer-native && test "$2" = origin && test "$3" = 'argument with spaces'
+"#).unwrap();
+        fs::set_permissions(&image, fs::Permissions::from_mode(0o700)).unwrap();
+        let wrapper = dir.path().join("host");
+        fs::write(&wrapper, appimage_launcher(&image).unwrap()).unwrap();
+        assert!(std::process::Command::new("/bin/sh")
+            .arg(&wrapper)
+            .arg("origin")
+            .arg("argument with spaces")
+            .status()
+            .unwrap()
+            .success());
+    }
     #[test]
     fn paired_identity_has_a_domain_separated_match_code_and_no_raw_token() {
         let token = hex::encode([0x55; 32]);
