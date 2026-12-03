@@ -12,20 +12,23 @@ function approve(req: SignerRequest, signal: AbortSignal, address?: string, choo
   return new Promise(resolve => {
     const dialog = document.createElement('dialog');
     const heading = document.createElement('h2');
-    heading.textContent = req.action === 'openSwap' ? 'Open Swaps in Desktop?' : req.action === 'signWebsiteLogin' ? 'Sign in with Bitcoin?' : req.action === 'pair' ? 'Pair this browser extension?' : req.action === 'openBtcPaymentDraft' ? 'Open a BTC payment draft in Desktop?' : address ? 'Share your primary BTC receive address?' : 'Sign a desktop identity proof?';
+    heading.textContent = req.action === 'shareNostrIdentity' ? 'Share your main Nostr public key?' : req.action === 'signNostrNote' ? 'Sign this Nostr event?' : req.action === 'openSwap' ? 'Open Swaps in Desktop?' : req.action === 'signWebsiteLogin' ? 'Sign in with Bitcoin?' : req.action === 'pair' ? 'Pair this browser extension?' : req.action === 'openBtcPaymentDraft' ? 'Open a BTC payment draft in Desktop?' : address ? 'Share your primary BTC receive address?' : 'Sign a desktop identity proof?';
     heading.id = 'desktop-link-heading';
     dialog.setAttribute('aria-labelledby',heading.id);
     const terms = document.createElement('p');
     terms.id = 'desktop-link-terms';
     dialog.setAttribute('aria-describedby',terms.id);
     terms.textContent = req.action === 'pair' ? 'Match this code in your Smirk extension: ' + req.linkHash.slice(0,8)
+      : req.action === 'shareNostrIdentity' ? req.origin + '\nMain Nostr public key: ' + address
+      : req.action === 'signNostrNote' ? req.origin + '\nMain Nostr public key: ' + address + '\nEvent: ' + JSON.stringify(JSON.parse(req.message!)[1],null,2)
       : req.action === 'signWebsiteLogin' ? req.origin + ' requests a Bitcoin signature to sign in.\n' + req.message
       : req.action === 'openSwap' ? 'Choose a swap and review its terms in this wallet.'
       : 'Origin: ' + req.origin + '\nChallenge: ' + req.challenge + (address ? '\nPrimary BTC receive address: ' + address : '') + (req.action === 'openBtcPaymentDraft' ? '\nRecipient: ' + req.recipient + '\nAmount: ' + req.amountSats + ' satoshis. Review fees and confirm in Send.' : '');
+    terms.style.maxHeight='50vh'; terms.style.overflowY='auto';
     terms.style.whiteSpace = 'pre-wrap';
     terms.style.overflowWrap = 'anywhere';
     const cancel = document.createElement('button'), accept = document.createElement('button');
-    cancel.textContent = 'Decline'; accept.textContent = req.action === 'openSwap' ? 'Open Swaps' : req.action === 'signWebsiteLogin' ? 'Sign in' : req.action === 'pair' ? 'Pair extension' : req.action === 'openBtcPaymentDraft' ? 'Open payment draft' : address ? 'Share primary BTC address' : 'Sign identity proof';
+    cancel.textContent = 'Decline'; accept.textContent = req.action === 'shareNostrIdentity' ? 'Share public key' : req.action === 'signNostrNote' ? 'Sign event' : req.action === 'openSwap' ? 'Open Swaps' : req.action === 'signWebsiteLogin' ? 'Sign in' : req.action === 'pair' ? 'Pair extension' : req.action === 'openBtcPaymentDraft' ? 'Open payment draft' : address ? 'Share primary BTC address' : 'Sign identity proof';
     const complete = (approved: boolean) => {
       window.removeEventListener('blur', deny); signal.removeEventListener('abort',deny);
       dialog.remove(); resolve(approved);

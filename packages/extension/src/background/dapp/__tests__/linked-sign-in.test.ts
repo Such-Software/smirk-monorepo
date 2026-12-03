@@ -24,3 +24,22 @@ test('linked sign-in binds its method, BTC scope, top-level HTTPS document and r
   assert.equal(calls,1);
   assert((await linkedSiteSignIn(req,sender,async r=>{nextUrl='https://another.example';return approve(r);})).error);
 });
+
+test('linked NIP-07 requires top-level HTTPS, bounds the review and reports denial',async()=>{
+  const origin='https://site.example';
+  Object.assign(globalThis,{chrome:{runtime:{id:'wallet'},tabs:{get:async()=>({url:origin})},storage:{local:{get:async()=>({[DESKTOP_LINK_KEY]:{stage:'paired'}})}}}});
+  const sender={id:'wallet',frameId:0,tab:{id:1,url:origin},url:origin,origin} as chrome.runtime.MessageSender;
+  const request:SmirkWireRequest={type:'SMIRK_REQUEST',v:PROTOCOL_VERSION,id:1,method:'getNostrPublicKey',params:{}};
+  const approve:ApprovalHandler=async req=>{
+    assert.equal(req.origin.origin,origin);
+    if(req.kind==='nostrGrant')return {kind:'nostrGrant',approved:true,nostrPubkey:'af'.repeat(32)};
+    assert.equal(req.kind,'signNostrEvent');
+    return {approved:false};
+  };
+  assert.equal((await linkedSiteSignIn(request,sender,approve)).result,'af'.repeat(32));
+  const note={kind:1,content:'hello',tags:[],created_at:1700000000};
+  const sign=(event:typeof note)=>linkedSiteSignIn({...request,method:'signNostrEvent',params:{event}},sender,approve);
+  assert.equal((await sign(note)).error?.code,'USER_REJECTED');
+  assert.equal((await sign({...note,kind:27235})).error?.code,'INVALID_PARAMS');
+  assert.equal((await sign({...note,content:'a'.repeat(2200)})).error?.code,'INVALID_PARAMS');
+});

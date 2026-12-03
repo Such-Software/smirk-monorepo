@@ -45,3 +45,4 @@ export * from './nostr-tiers';
 export * from './reserved-messages';
 
 export * from './linked-website-challenge';
+export * from './linked-nostr';

@@ -1,6 +1,6 @@
-import { validLinkedWebsiteChallenge, type SmirkSignature } from '@such-software/smirk-dapp-api';
+import { linkedNote, type SmirkNostrSignedEvent, validLinkedWebsiteChallenge, type SmirkSignature } from '@such-software/smirk-dapp-api';
 import { secp256k1 } from '@noble/curves/secp256k1';
-import { bitcoinMessageHash, btcAddress, bytesToHex, isValidBtcAddress } from '@smirk/core';
+import { verifyNostrEventId, bitcoinMessageHash, btcAddress, bytesToHex, isValidBtcAddress } from '@smirk/core';
 import { WALLET_SPEND_PROFILE_LOCK } from '@smirk/core/internal/wallet-authority';
 import { DESKTOP_LINK_KEY, DESKTOP_LINK_ORIGIN, readDesktopLink } from '../desktop-link-state';
 import { supportsDesktopStatus } from './desktop-status';
@@ -62,11 +62,17 @@ export async function startDesktopLink(assertEmptyProfile: () => Promise<void>):
 
 type Action = 'pair' | 'status' | 'signProof' | 'receivePrimaryBtc' | 'openBtcPaymentDraft' | 'openSwap' | 'revoke';
 type Reply = { state: 'paired' | 'unpaired' | 'unavailable' | 'denied' | 'draftOpened' | 'swapOpened' } |
+  { state: 'nostrIdentity'; pubkey:string } | { state:'nostrSigned';pubkey:string;sig:string } |
   { state: 'signed' | 'receiveAddress'; address: string; signature: string };
 
 function parseReply(value: unknown): Reply {
   if (value && typeof value === 'object') {
     const r = value as Record<string, unknown>;
+    if (r.version===1 && typeof r.pubkey==='string' && hex32.test(r.pubkey)) {
+      if (r.state==='nostrIdentity' && Object.keys(r).length===3) return {state:'nostrIdentity',pubkey:r.pubkey};
+      if (r.state==='nostrSigned' && Object.keys(r).length===4 && typeof r.sig==='string' && /^[0-9a-f]{128}$/.test(r.sig))
+        return {state:'nostrSigned',pubkey:r.pubkey,sig:r.sig};
+    }
     if (r.version === 1 && Object.keys(r).length === 2 &&
         (r.state === 'paired' || r.state === 'unpaired' || r.state === 'unavailable' || r.state === 'denied' || r.state === 'draftOpened' || r.state === 'swapOpened'))
       return { state: r.state };
@@ -216,4 +222,35 @@ export async function signLinkedWebsiteLogin(origin: string, message: string, si
     .recoverPublicKey(bitcoinMessageHash(message)).toRawBytes(true);
   if (btcAddress(key) !== reply.address) throw Error('Desktop signature did not match this wallet.');
   return {asset:'btc',signature:reply.signature,publicKey:bytesToHex(key)};
+}
+
+export async function linkedNostrRequest(origin:string,event:unknown,signal:AbortSignal):Promise<string|SmirkNostrSignedEvent>{
+  if (!supportsDesktopLink() || new URL(origin).origin!==origin || !origin.startsWith('https://')) throw Error('Invalid Nostr site.');
+  const bearer=token();
+  const check=async()=>{
+    signal.throwIfAborted();
+    if ((await readDesktopLink())?.stage!=='paired' || token()!==bearer) throw Error('Desktop pairing changed.');
+  };
+  await check();
+  // Scope website grants to this pairing. A fresh browser link gets a new token.
+  const digest=async(text:string)=>bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text))));
+  const key='smirk.linked-nostr.'+await digest(bearer+'\n'+origin);
+  if(event===undefined){
+    const reply=await invoke({version:1,action:'shareNostrIdentity',linkToken:bearer,origin,challenge:freshHex()},signal);
+    await check();
+    if(reply.state!=='nostrIdentity') throw Error('Desktop declined to share this identity.');
+    await chrome.storage.session.set({[key]:reply.pubkey});
+    return reply.pubkey;
+  }
+  const note=linkedNote(event,NaN);
+  const expected=(await chrome.storage.session.get(key))[key];
+  if(!note || typeof expected!=='string' || !hex32.test(expected) ||
+    (event && typeof event==='object' && 'pubkey' in event && event.pubkey!==expected))
+    throw Error('Share your Nostr public key with this site before signing.');
+  const reply=await invoke({version:1,action:'signNostrNote',linkToken:bearer,origin,challenge:freshHex(),message:JSON.stringify([expected,note])},signal);
+  await check();
+  if(reply.state!=='nostrSigned' || reply.pubkey!==expected) throw Error('Desktop did not sign this event.');
+  const id=await digest(JSON.stringify([0,expected,note.created_at,note.kind,note.tags,note.content]));
+  if(!verifyNostrEventId(reply.sig,id,expected)) throw Error('The signature did not match the requested event.');
+  return {...note,id,pubkey:expected,sig:reply.sig};
 }

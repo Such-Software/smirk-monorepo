@@ -82,11 +82,14 @@ fn request(bytes: &[u8]) -> io::Result<Request> {
     if w.action != "openBtcPaymentDraft" && (w.recipient.is_some() || w.amount_sats.is_some()) {
         return Err(invalid());
     }
-    if w.action != "signWebsiteLogin" && w.message.is_some() {
+    if !matches!(w.action.as_str(),"signWebsiteLogin"|"signNostrNote") && w.message.is_some() {
         return Err(invalid());
     }
     match w.action.as_str() {
         "openSwap" if w.origin.as_deref() == Some(ORIGIN) && w.challenge.as_deref().is_some_and(hex32) => (),
+        "shareNostrIdentity" | "signNostrNote" if w.challenge.as_deref().is_some_and(hex32)
+            && w.origin.as_ref().is_some_and(|s| s.len() <= 255 && url::Url::parse(s).is_ok_and(|u| u.scheme()=="https" && u.origin().ascii_serialization()==*s))
+            && (w.action == "shareNostrIdentity" || w.message.as_ref().is_some_and(|s| s.len() <= 1300)) => (),
         "signWebsiteLogin" if w.challenge.as_deref().is_some_and(hex32)
             && w.origin.as_ref().is_some_and(|s| s.len() <= 255 && url::Url::parse(s).is_ok_and(|u| u.scheme()=="https" && u.origin().ascii_serialization()==*s))
             && w.message.as_ref().is_some_and(|s| s.len() <= 512 && s.starts_with("Smirk Authentication Challenge\n")) => (),
@@ -338,6 +341,8 @@ fn listen(webview: tauri::Webview, state: tauri::State<'_, Service>) -> Result<(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply {
+    pubkey: Option<String>,
+    sig: Option<String>,
     version: u8,
     state: String,
     asset: Option<String>,
@@ -352,7 +357,20 @@ fn finish(
     reply: Reply,
 ) -> Result<(), String> {
     caller(&webview)?;
+    if !matches!(reply.state.as_str(),"nostrIdentity"|"nostrSigned") && (reply.pubkey.is_some() || reply.sig.is_some()) {
+        return Err("Invalid signer reply.".into());
+    }
     let body = match reply.state.as_str() {
+        "nostrIdentity" | "nostrSigned" if reply.version==1 && reply.asset.is_none() && reply.address.is_none() && reply.signature.is_none()
+            && reply.pubkey.as_deref().is_some_and(hex32) => {
+                match (reply.state.as_str(),reply.sig) {
+                    ("nostrIdentity",None) => json!({"version":1,"state":reply.state,"pubkey":reply.pubkey}),
+                    ("nostrSigned",Some(sig)) if sig.len()==128 && sig.bytes().all(|b| b.is_ascii_hexdigit()) =>
+                        json!({"version":1,"state":reply.state,"pubkey":reply.pubkey,"sig":sig}),
+                    _ => return Err("Invalid Nostr signer reply.".into()),
+                }
+            }
+
         "paired" | "unpaired" | "denied" | "unavailable" | "draftOpened" | "swapOpened"
             if reply.version == 1
                 && reply.asset.is_none()

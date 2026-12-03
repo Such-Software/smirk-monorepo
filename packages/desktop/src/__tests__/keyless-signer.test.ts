@@ -98,3 +98,24 @@ test('open swaps is a paired desktop navigation requiring user consent',async()=
   assert.equal((await resolveSignerRequest(req,real,signal)).state,'swapOpened');
   assert.equal(opened,1);
 });
+
+test('NIP-07 main identity and exact note are approved separately',async()=>{
+  const deps=harness(),hash=randomBytes(32).toString('hex'),signal=new AbortController().signal;
+  await resolveSignerRequest(request('pair',hash),deps,signal);
+  const origin='https://notes.example',base={...request('signProof',hash),origin};
+  const key=await resolveSignerRequest({...base,action:'shareNostrIdentity'},deps,signal);
+  assert(key.state==='nostrIdentity');
+  const note={kind:1,content:'A test note',tags:[['t','demo']],created_at:1790000000};
+  const message=JSON.stringify([key.pubkey,note]);
+  const req:SignerRequest={...base,action:'signNostrNote',message};
+  assert.equal((await resolveSignerRequest(req,{...deps,approve:async()=>false},signal)).state,'denied');
+  const signed=await resolveSignerRequest(req,{...deps,approve:async (r,_s,pk)=>r.message===message&&pk===key.pubkey&&r.origin===origin},signal);
+  assert(signed.state==='nostrSigned');
+  const {createHash}=await import('node:crypto');
+  const {verifyNostrEventId}=await import('@smirk/core');
+  const digest=(content:string)=>createHash('sha256').update(JSON.stringify([0,key.pubkey,note.created_at,note.kind,note.tags,content])).digest('hex');
+  assert(verifyNostrEventId(signed.sig,digest(note.content),key.pubkey));
+  assert(!verifyNostrEventId(signed.sig,digest(note.content+'!'),key.pubkey));
+  for (const changed of [JSON.stringify(['ab'.repeat(32),note]),JSON.stringify([key.pubkey,{...note,kind:27235}])])
+    assert.equal((await resolveSignerRequest({...req,message:changed},deps,signal)).state,'denied');
+});
