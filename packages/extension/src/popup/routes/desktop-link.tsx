@@ -19,6 +19,7 @@ export function StartDesktopLink({ assertEmpty }: { assertEmpty: () => Promise<v
 function LinkScreen({ link }: { link: DesktopLink }) {
   const [code, setCode] = useState('');
   const [status, setStatus] = useState('');
+  const [receiveAddress, setReceiveAddress] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [forget, setForget] = useState(false);
@@ -34,24 +35,29 @@ function LinkScreen({ link }: { link: DesktopLink }) {
     if (current.current) return;
     const request = new AbortController();
     current.current = request;
-    setBusy(true); setError(''); setStatus('');
+    setBusy(true); setError(''); setStatus(''); setReceiveAddress('');
     void desktopLinkAction(action, request.signal).then(value => {
-      if (!request.signal.aborted) setStatus(value);
+      if (!request.signal.aborted) {
+        if (action === 'receivePrimaryBtc') setReceiveAddress(value);
+        else setStatus(value);
+      }
     }, reason => {
       if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : 'Desktop request failed.');
     }).finally(() => { if (!request.signal.aborted) { current.current = null; setBusy(false); } });
   }
   return <main class="native-swap-stack" style={{ padding: 20 }} data-testid="keyless-desktop-screen">
     <h1>Desktop link</h1>
-    <p>Your wallet stays in Smirk Desktop. This browser can verify its Bitcoin address. Use Desktop for payments and swaps.</p>
+    <p>Your wallet stays in Smirk Desktop. This browser can request its primary Bitcoin receive address. Use Desktop for payments and swaps.</p>
     {link.stage === 'pending' && <><p>Open the browser signer in Desktop and compare the pairing code before approving.</p>
       {code && <p>Pairing code <strong data-testid="desktop-link-code">{code}</strong></p>}</>}
     {canHostOnboarding() ? <>
       {link.stage === 'pending' && <Button disabled={busy || !code} onClick={() => run('pair')}>Request desktop approval</Button>}
       {link.stage !== 'revoking' && <Button variant="secondary" disabled={busy} onClick={() => run('status')}>Reconnect to Desktop</Button>}
       {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('signProof')}>Verify desktop BTC address</Button>}
+      {link.stage === 'paired' && <Button disabled={busy} onClick={() => run('receivePrimaryBtc')}>Request primary BTC receive address</Button>}
     </> : <Button onClick={() => { void openOnboardingTab().catch(() => setError('Open the wallet in a browser tab to continue.')); }}>Open link in a tab</Button>}
-    {link.address && <p>Last verified desktop BTC address<br/><code style={{ overflowWrap: 'anywhere' }}>{link.address}</code></p>}
+    {receiveAddress && <p>Primary Bitcoin receive address<br/><code style={{ overflowWrap: 'anywhere' }}>{receiveAddress}</code><br/>Desktop reuses this address for primary BTC receipts.</p>}
+    {!receiveAddress && link.address && <p>Last verified desktop BTC address<br/><code style={{ overflowWrap: 'anywhere' }}>{link.address}</code></p>}
     {busy && <p role="status">Waiting for Desktop…</p>}
     {status && <p role="status">{status}</p>}
     {error && <p role="alert">{error}</p>}

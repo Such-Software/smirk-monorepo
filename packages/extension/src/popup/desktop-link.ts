@@ -47,9 +47,9 @@ export async function startDesktopLink(assertEmptyProfile: () => Promise<void>):
   });
 }
 
-type Action = 'pair' | 'status' | 'signProof' | 'revoke';
+type Action = 'pair' | 'status' | 'signProof' | 'receivePrimaryBtc' | 'revoke';
 type Reply = { state: 'paired' | 'unpaired' | 'unavailable' | 'denied' } |
-  { state: 'signed'; address: string; signature: string };
+  { state: 'signed' | 'receiveAddress'; address: string; signature: string };
 
 function parseReply(value: unknown): Reply {
   if (value && typeof value === 'object') {
@@ -57,21 +57,21 @@ function parseReply(value: unknown): Reply {
     if (r.version === 1 && Object.keys(r).length === 2 &&
         (r.state === 'paired' || r.state === 'unpaired' || r.state === 'unavailable' || r.state === 'denied'))
       return { state: r.state };
-    if (r.version === 1 && Object.keys(r).length === 5 && r.state === 'signed' && r.asset === 'btc' &&
+    if (r.version === 1 && Object.keys(r).length === 5 && (r.state === 'signed' || r.state === 'receiveAddress') && r.asset === 'btc' &&
         typeof r.address === 'string' && /^bc1q[a-z0-9]{38}$/.test(r.address) &&
         typeof r.signature === 'string' && /^[A-Za-z0-9+/]{87}=$/.test(r.signature))
-      return { state: 'signed', address: r.address, signature: r.signature };
+      return { state: r.state, address: r.address, signature: r.signature };
   }
   throw new Error('The desktop signer returned an invalid response.');
 }
 
-export function verifyLinkProof(challenge: string, address: string, signature: string): boolean {
+export function verifyLinkProof(challenge: string, address: string, signature: string, primaryReceive = false): boolean {
   if (!hex32.test(challenge)) return false;
   try {
     const bytes = Uint8Array.from(atob(signature), c => c.charCodeAt(0));
     const recovery = bytes[0]! - 31;
     if (bytes.length !== 65 || recovery < 0 || recovery > 3) return false;
-    const message = 'Smirk desktop link proof v1\nOrigin: ' + DESKTOP_LINK_ORIGIN + '\nChallenge: ' + challenge;
+    const message = primaryReceive ? 'Smirk desktop primary receive v1\nOrigin: ' + DESKTOP_LINK_ORIGIN + '\nChallenge: ' + challenge + '\nAddress: ' + address : 'Smirk desktop link proof v1\nOrigin: ' + DESKTOP_LINK_ORIGIN + '\nChallenge: ' + challenge;
     const key = secp256k1.Signature.fromCompact(bytes.subarray(1)).addRecoveryBit(recovery)
       .recoverPublicKey(bitcoinMessageHash(message)).toRawBytes(true);
     return btcAddress(key) === address;
@@ -124,11 +124,11 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal): Pr
     if (!saved || token() !== bearer) throw new Error('The desktop link changed. Reopen the extension.');
     return saved;
   };
-  const challenge = action === 'signProof' ? freshHex() : undefined;
+  const challenge = (action === 'signProof' || action === 'receivePrimaryBtc') ? freshHex() : undefined;
   await navigator.locks.request(DESKTOP_LINK_KEY, async () => {
     const saved = await validate();
     if ((action === 'pair' && saved.stage !== 'pending') ||
-        (action === 'signProof' && saved.stage !== 'paired') ||
+        ((action === 'signProof' || action === 'receivePrimaryBtc') && saved.stage !== 'paired') ||
         (saved.stage === 'revoking' && action !== 'revoke'))
       throw new Error('The saved desktop link is unavailable for this request.');
     if (action === 'revoke')
@@ -152,11 +152,12 @@ export async function desktopLinkAction(action: Action, signal: AbortSignal): Pr
       if (saved.stage === 'pending') await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { ...saved, stage: 'paired' } });
       return 'Connected to Smirk Desktop.';
     }
-    if (action === 'signProof' && challenge && reply.state === 'signed' && saved.stage === 'paired') {
-      if (!verifyLinkProof(challenge, reply.address, reply.signature) || (saved.address && saved.address !== reply.address))
+    if (challenge && saved.stage === 'paired' && ((action === 'signProof' && reply.state === 'signed') ||
+        (action === 'receivePrimaryBtc' && reply.state === 'receiveAddress'))) {
+      if (!verifyLinkProof(challenge, reply.address, reply.signature, action === 'receivePrimaryBtc') || (saved.address && saved.address !== reply.address))
         throw new Error('The proof does not match the linked desktop wallet.');
       await chrome.storage.local.set({ [DESKTOP_LINK_KEY]: { ...saved, address: reply.address } });
-      return 'Desktop proved control of the BTC address.';
+      return action === 'receivePrimaryBtc' ? reply.address : 'Desktop proved control of the BTC address.';
     }
     throw new Error('Desktop did not confirm the requested operation.');
   });

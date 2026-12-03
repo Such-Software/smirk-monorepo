@@ -28,13 +28,14 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
         postMessage(payload: { action: string; challenge?: string; linkToken: string; origin?: string }) {
           calls++;
           assert.ok([...secrets.values()].includes(payload.linkToken));
-          if (payload.action === 'signProof') {
+          if (payload.action === 'signProof' || payload.action === 'receivePrimaryBtc') {
             assert.equal(payload.origin, DESKTOP_LINK_ORIGIN);
-            const msg = 'Smirk desktop link proof v1\nOrigin: ' + payload.origin + '\nChallenge: ' + payload.challenge;
+            const primary = payload.action === 'receivePrimaryBtc';
+            const msg = primary ? 'Smirk desktop primary receive v1\nOrigin: ' + payload.origin + '\nChallenge: ' + payload.challenge + '\nAddress: ' + address : 'Smirk desktop link proof v1\nOrigin: ' + payload.origin + '\nChallenge: ' + payload.challenge;
             const signature = signBitcoinMessage(msg, secret);
             assert.equal(verifyLinkProof('invalid', address, signature), false);
             assert.equal(verifyLinkProof('0'.repeat(64), address, signature), false);
-            queueMicrotask(() => receive({ version: 1, state: 'signed', asset: 'btc', address, signature }));
+            queueMicrotask(() => receive({ version: 1, state: primary ? 'receiveAddress' : 'signed', asset: 'btc', address, signature }));
           } else queueMicrotask(() => receive({ version: 1, state: nativeState }));
         },
       };
@@ -57,6 +58,7 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   await act('pair');
   await act('status');
   await act('signProof');
+  assert.equal(await act('receivePrimaryBtc'), address);
   assert.deepEqual(storage[DESKTOP_LINK_KEY], { stage: 'paired', address });
   nativeState = 'unavailable';
   await assert.rejects(act('revoke'), /unlock/);
