@@ -1,4 +1,4 @@
-import { useState } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
 
 export interface EigenOrderReport {
   initialized?: boolean;
@@ -42,6 +42,25 @@ export function EigenRegtestPanel() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const invoke = nativeOrder;
+  const trade = report?.swap?.trade ?? report?.trade;
+  const waitingFor = report?.swap?.waiting_for ?? report?.waiting_for;
+  useEffect(() => {
+    if (!invoke || !profile?.savedOrder || !trade || trade.terminal || error || busy) return;
+    let active = true;
+    // Each call drives one bounded interval from the sealed order. Schedule
+    // the next interval only after the previous one returned a fresh report.
+    const timer = window.setTimeout(async () => {
+      try {
+        const next = await invoke({ action: 'resume' });
+        if (!active) return;
+        if (next.error) setError(next.error);
+        else setReport(next);
+      } catch (cause) {
+        if (active) setError(typeof cause === 'string' ? cause : 'Could not continue the saved order.');
+      }
+    }, 3000);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [invoke, profile?.savedOrder, trade, report, error, busy]);
   if (!invoke) return null;
   const call = invoke;
 
@@ -66,7 +85,6 @@ export function EigenRegtestPanel() {
     if (next.savedOrder) setReport(await perform({ action: 'status' }));
   }
 
-  const trade = report?.swap?.trade ?? report?.trade;
   return <details class="native-swap-card" onToggle={e => {
     if (e.currentTarget.open && !profile) void run(readProfile);
   }}>
@@ -127,14 +145,11 @@ export function EigenRegtestPanel() {
         <button type="submit" disabled={busy}>Start test order</button>
       </form>}
     </>}
-    {profile?.savedOrder && <>
-      <button type="button" disabled={busy} onClick={() => void run(readProfile)}>Read order status</button>
-      <button type="button" disabled={busy || trade?.terminal} onClick={() => void run(async () => {
-        setReport(await perform({ action: 'resume' }));
-      })}>Advance saved test order</button>
-    </>}
+    {profile?.savedOrder && !trade?.terminal && (error || !trade ?
+      <button type="button" disabled={busy} onClick={() => void run(readProfile)}>Recheck saved order</button>
+      : <p>Desktop is continuing your approved order. Reopen this panel after a restart to continue.</p>)}
     {trade && <p role="status">Order {trade.swap_id} · {trade.stage.replace(/-/g, ' ')}</p>}
-    {report?.waiting_for && <p role="status">{report.waiting_for}</p>}
+    {waitingFor && <p role="status">{waitingFor}</p>}
     {busy && <p role="status">Checking private-chain order…</p>}
     {error && <p role="alert">{error}</p>}
   </details>;
