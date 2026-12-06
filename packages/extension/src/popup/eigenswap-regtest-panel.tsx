@@ -41,11 +41,12 @@ export function EigenRegtestPanel() {
   const [report, setReport] = useState<EigenOrderReport>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [continuing, setContinuing] = useState(false);
   const invoke = nativeOrder;
   const trade = report?.swap?.trade ?? report?.trade;
   const waitingFor = report?.swap?.waiting_for ?? report?.waiting_for;
   useEffect(() => {
-    if (!invoke || !profile?.savedOrder || !trade || trade.terminal || error || busy) return;
+    if (!continuing || !invoke || !profile?.savedOrder || !trade || trade.terminal || error || busy) return;
     let active = true;
     // Each call drives one bounded interval from the sealed order. Schedule
     // the next interval only after the previous one returned a fresh report.
@@ -53,14 +54,14 @@ export function EigenRegtestPanel() {
       try {
         const next = await invoke({ action: 'resume' });
         if (!active) return;
-        if (next.error) setError(next.error);
+        if (next.error) { setContinuing(false); setError(next.error); }
         else setReport(next);
       } catch (cause) {
-        if (active) setError(typeof cause === 'string' ? cause : 'Could not continue the saved order.');
+        if (active) { setContinuing(false); setError(typeof cause === 'string' ? cause : 'Could not continue the saved order.'); }
       }
     }, 3000);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [invoke, profile?.savedOrder, trade, report, error, busy]);
+  }, [continuing, invoke, profile?.savedOrder, trade, report, error, busy]);
   if (!invoke) return null;
   const call = invoke;
 
@@ -130,6 +131,7 @@ export function EigenRegtestPanel() {
             destination: String(form.get('destination')).trim(),
           });
           setReport(result);
+          setContinuing(!result.error);
           const next = await perform({ action: 'available' });
           setProfile(next);
           if (result.error) setError(result.error);
@@ -147,7 +149,9 @@ export function EigenRegtestPanel() {
     </>}
     {profile?.savedOrder && !trade?.terminal && (error || !trade ?
       <button type="button" disabled={busy} onClick={() => void run(readProfile)}>Recheck saved order</button>
-      : <p>Desktop is continuing your approved order. Reopen this panel after a restart to continue.</p>)}
+      : continuing ? <p>Desktop is continuing your approved order.</p>
+      : <><p>Your saved order is open for inspection. Continuing may submit transactions under the terms you already approved.</p>
+        <button type="button" disabled={busy} onClick={() => setContinuing(true)}>Continue approved order</button></>)}
     {trade && <p role="status">Order {trade.swap_id} · {trade.stage.replace(/-/g, ' ')}</p>}
     {waitingFor && <p role="status">{waitingFor}</p>}
     {busy && <p role="status">Checking private-chain order…</p>}

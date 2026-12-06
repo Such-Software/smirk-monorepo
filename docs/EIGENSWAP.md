@@ -144,7 +144,8 @@ Review the authenticated maker quote, then approve the BTC principal, maximum
 BTC fees, and Monero destination. Desktop rechecks the quote and fee cap inside
 setup. It saves the order before transmitting the BTC lock and can reopen the
 same order after restart. While the panel is mounted, Desktop advances the approved order automatically.
-After restart, open the panel to continue from the saved order. The test payout is subject to the Monero sweep fee.
+After restart, opening the panel reads status. Select **Continue approved order**
+to resume transaction submission under the same approved terms. The test payout is subject to the Monero sweep fee.
 
 This flow is available only with `eigen-regtest` and
 `packages/desktop/src-tauri/tauri.eigen-regtest.conf.json`. The regtest app
