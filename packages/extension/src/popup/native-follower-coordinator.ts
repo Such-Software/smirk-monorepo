@@ -297,7 +297,20 @@ export class NativeFollowerCoordinator {
   prepareDeposit(continueThroughClaim = false):Promise<void>{this.#require('recovery-ready');if(this.#backupVersion!=='base'||this.#owner.recoveryBackupFileView().phase!=='verified')return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
     return this.#run(async()=>{const row=await this.#owner.prepareWowDeposit(continueThroughClaim);this.#check();if(row.phase!=='Signed')return refuse('operation');this.#signedDeposit=Object.freeze({operation32:row.operation32,txid32:row.txid32??null,feeAtoms:row.feeAtoms??null});this.#backupVersion='none';this.#phase='deposit-signed';});}
   broadcastDeposit():Promise<void>{this.#require('deposit-signed');if(this.#backupVersion!=='signed'||this.#owner.recoveryBackupFileView().phase!=='verified'||this.#dispatched.has('deposit'))return Promise.reject(new NativeFollowerCoordinatorRefusal('phase'));
-    return this.#run(async()=>{this.#dispatched.add('deposit');const result=await this.#owner.broadcastWowDeposit();this.#check();if(result.operation32!==this.#signedDeposit?.operation32||!['submitted','unknown'].includes(result.state))return refuse('operation');this.#depositOutcome=result.state as 'submitted'|'unknown';this.#phase=result.state==='submitted'?'deposit-submitted':'deposit-unknown';});}
+    return this.#run(async()=>{
+      this.#dispatched.add('deposit');
+      // The owner may send before its promise settles, even if it later rejects.
+      this.#depositOutcome='unknown';
+      this.#phase='deposit-unknown';
+      const result=await this.#owner.broadcastWowDeposit();
+      this.#check();
+      if(result.operation32!==this.#signedDeposit?.operation32||!['submitted','unknown'].includes(result.state))return refuse('operation');
+      if(result.state==='submitted'){
+        this.#depositOutcome='submitted';
+        this.#phase='deposit-submitted';
+      }
+    });
+  }
   reconcileDeposit():Promise<void>{this.#require('deposit-submitted','deposit-unknown');return this.#run(async()=>{const result=await this.#owner.reconcileWowDeposit();this.#check();if(result.operation32!==this.#signedDeposit?.operation32||!['submitted','unknown'].includes(result.state))return refuse('operation');this.#depositOutcome=result.state as 'submitted'|'unknown';this.#phase=result.state==='submitted'?'deposit-submitted':'deposit-unknown';},false);}
   observeDeposit():Promise<void>{this.#require('deposit-submitted','deposit-unknown','deposit-observed');return this.#run(async()=>{
     // A mempool deposit reads as 503 NODE_UNAVAILABLE, and a mined one with fewer than ten confirmations is refused

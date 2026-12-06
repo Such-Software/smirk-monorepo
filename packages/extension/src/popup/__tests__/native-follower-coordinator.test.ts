@@ -112,6 +112,19 @@ test('failed, changed or revoked native ACK acceptance never pins a route',async
 test('exact cached messages may be resent after an unknown relay acknowledgement without a new producer',async()=>{const f=fixture();await f.coordinator.prepareConnect();await f.coordinator.publish('connect');await f.coordinator.publish('connect');assert.equal(f.calls.connect,1);assert.equal(f.calls.publish,2);assert.deepEqual(f.sent[0],f.sent[1]);await f.coordinator.close();});
 test('maker messages are staged without automatic signing or transaction submission',async()=>{const f=fixture();await accepted(f);f.deliver(f.frame('msg4').wire);assert.equal(f.coordinator.view().phase,'awaiting-msg4');assert.equal(f.calls.msg4,undefined);assert.equal(f.calls.postDeposit,undefined);await f.coordinator.close();});
 test('verified base and updated Signed files gate the one-shot deposit and unknown remains non-retryable',async()=>{const f=fixture();await ready(f);assert.throws(()=>f.coordinator.broadcastDeposit());await assert.rejects(f.coordinator.prepareDeposit());await backup(f);assert.equal(f.coordinator.view().backupVersion,'base');await f.coordinator.prepareDeposit();assert.equal(f.coordinator.view().backupVersion,'none');await assert.rejects(f.coordinator.broadcastDeposit());await backup(f);assert.equal(f.coordinator.view().backupVersion,'signed');await f.coordinator.broadcastDeposit();assert.equal(f.coordinator.view().phase,'deposit-unknown');assert.throws(()=>f.coordinator.broadcastDeposit());await f.coordinator.reconcileDeposit();assert.equal(f.calls.postDeposit,1);assert.equal(f.calls.signDeposit,1);assert.equal(f.calls.reconcile,1);await f.coordinator.close();});
+test('losing the reply after deposit dispatch preserves uncertainty when monitoring closes',async()=>{
+ const f=fixture();
+ await ready(f);await backup(f);await f.coordinator.prepareDeposit();await backup(f);
+ const send=f.owner.broadcastWowDeposit.bind(f.owner);
+ f.owner.broadcastWowDeposit=async()=>{await send();throw Error('Reply lost');};
+ await assert.rejects(f.coordinator.broadcastDeposit(),/Reply lost/);
+ await f.coordinator.close();
+ const view=f.coordinator.view();
+ assert.equal(view.closedFrom,'deposit-unknown');
+ assert.equal(view.depositOutcome,'unknown');
+ assert.throws(()=>f.coordinator.broadcastDeposit());
+ assert.equal(f.calls.postDeposit,1);
+});
 test('MSG5 is passed to actual native claim preparation only on explicit selection and unknown claim is retained',async()=>{const f=fixture();await ready(f);await backup(f);await f.coordinator.prepareDeposit();await backup(f);await f.coordinator.broadcastDeposit();await f.coordinator.observeDeposit();f.deliver(f.frame('msg5').wire);assert.equal(f.calls.prepareClaim,undefined);const message=f.coordinator.view().messages.find(row=>row.stage==='claim')!;await f.coordinator.prepareClaim(message.digest32);await f.coordinator.dispatch('claim');assert.equal(f.calls.dispatchClaim,1);assert.equal(f.coordinator.view().economic?.effect?.outcome,'unknown');assert.throws(()=>f.coordinator.dispatch('claim'));await f.coordinator.close();});
 test('expired cached frames never reach the relay publisher',async()=>{const f=fixture();await f.coordinator.prepareConnect();f.advance(7201);await assert.rejects(f.coordinator.publish('connect'));assert.equal(f.calls.publish,undefined);await f.coordinator.close();});
 test('close owns a late signing result and suppresses its exposure',async()=>{const f=fixture();await ready(f);await backup(f);const gate=f.holdDeposit();const preparing=f.coordinator.prepareDeposit();await new Promise<void>(yes=>setImmediate(yes));let ended=false;const close=f.coordinator.close().then(()=>{ended=true;});await new Promise<void>(yes=>setImmediate(yes));assert.equal(ended,false);gate.resolve();await assert.rejects(preparing);await close;assert.equal(f.coordinator.view().signedDeposit,null);assert.equal(f.calls.postDeposit,undefined);});
