@@ -1,3 +1,4 @@
+import { NativeOfferAmounts } from '../native-offer-amounts';
 import { Fragment } from 'preact';
 import { BASICSWAP_MAX_RELAYS, nativePairCompletionBudgetSeconds, nextAutoRecoveryAction, swapMinimumHint } from '@smirk/core';
 import {activePrivateBrowserCandidate} from '../../../../core/dist/internal/native-private-browser-candidate.js';
@@ -456,7 +457,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
      {props.reverseRequesterAvailable&&props.availability.state==='needs-full-unlock'&&<Button variant="secondary" onClick={startUnlock}>Unlock fully</Button>}
      {props.reverseRequesterAvailable&&props.availability.state==='needs-persistent-window'&&<Button variant="secondary" onClick={()=>report(props.onOpenPersistent)}>Open persistent wallet</Button>}
      {props.reverseRequesterAvailable&&!reverseWalletReady&&!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&<Button variant="secondary" onClick={startExtend}>Keep wallet unlocked for this swap</Button>}
-     {view?.reverseOffers.map(offer=><article key={offer.digest32} data-native-offer-digest={offer.digest32} data-native-offer-event={offer.eventId32} data-native-offer-id={offer.offerId28} data-native-offer-sender={offer.sender33}><p>Receive {atomicToText(offer.proposal.amount_from,pair.privacy)} {privacySymbol} and pay {atomicToText(offer.proposal.amount_to,pair.utxo)} {utxoSymbol}.</p>
+     {view?.reverseOffers.map(offer=><article class="native-swap-card native-offer" key={offer.digest32} data-native-offer-digest={offer.digest32} data-native-offer-event={offer.eventId32} data-native-offer-id={offer.offerId28} data-native-offer-sender={offer.sender33}><NativeOfferAmounts pay={`${atomicToText(offer.proposal.amount_to,pair.utxo)} ${utxoSymbol}`} receive={`${atomicToText(offer.proposal.amount_from,pair.privacy)} ${privacySymbol}`}/>
       <p>Expires {new Date(Number(offer.validUntil)*1000).toLocaleString()}.</p><Button disabled={!view.reverseAvailability.requester||view.busy} onClick={()=>{if(view.reverseAvailability.requester&&!view.busy)report(invoke(manager=>manager.takeReverseOffer(offer.digest32,{scopeKey:view.scopeKey,revision:view.revision})));}}>Review and take offer</Button></article>)}
     </div>}
    {view?.reverseLeader?.phase==='recovery-prepared'&&<label>Maximum total {privacySymbol} sweep fee<input data-testid="reverse-leader-sweep-fee" style={inputStyle} value={sweepFee} inputMode="decimal" maxLength={32} onInput={event=>setSweepFee(event.currentTarget.value)} /></label>}

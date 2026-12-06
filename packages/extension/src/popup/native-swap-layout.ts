@@ -60,6 +60,11 @@ export const nativeSwapLayoutCss = `
 .native-swap-page button.native-flip { width:44px; border:1px solid var(--smirk-border); border-radius:50%; padding:0 !important; font-size:20px; background:transparent; color:inherit; }
 .native-offer-browser { display:grid; gap:10px; justify-items:start; }
 .native-offer-browser button { width:auto; }
+.native-swap-page .native-offer { display:grid; gap:10px; width:100%; }
+.native-swap-page .native-offer-amounts { grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.native-swap-page .native-offer-amounts dt { font-size:14px; }
+.native-swap-page .native-offer-amounts dd { font:inherit; font-size:18px; font-weight:650; }
+.native-swap-page .native-offer summary { min-height:44px; line-height:44px; }
 @media(max-width:420px){
   .native-swap-page .native-trade-nav button { flex:1 1 0; min-width:0; font-size:12px; padding:8px !important; white-space:normal; }
   .native-trade-picker{gap:4px}.native-trade-leg{padding:8px}.native-swap-page .native-trade-leg select{font-size:14px}}

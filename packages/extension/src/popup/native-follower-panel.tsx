@@ -1,3 +1,4 @@
+import { NativeOfferAmounts } from './native-offer-amounts';
 import {BASICSWAP_MAX_RELAYS,LEGACY_NATIVE_CHAIN_PAIR,nativePairCompletionBudgetSeconds,type NativeChainPair} from '@smirk/core';
 /** Taker presentation contains public progress only. All actions return to the wallet manager. */
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -137,10 +138,11 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
     onInput={event=>{if(!busy)props.onMaxFee(event.currentTarget.value);}}/></label>
     {!props.relays.length&&<p role="status">No compatible swap relay is selected. Enter one here before scanning.</p>}
    </div></details>
-   {view?.offers.map(offer=><article key={offer.digest32} data-testid="native-taker-offer" data-native-offer-digest={offer.digest32} data-native-offer-event={offer.eventId32} data-native-offer-id={offer.offerId28} data-native-offer-sender={offer.sender33} style={{border:'1px solid currentColor',borderRadius:8,padding:12}}>
-    <p>Receive {atomicToText(offer.proposal.amount_from,pair.utxo)} {u} for {atomicToText(offer.proposal.amount_to,pair.privacy)} {q}.</p>
-    <p>Offer {formatDeadline(Number(offer.validUntil))}. Maker <code title={offer.sender33}>{offer.sender33.slice(0,8)}…{offer.sender33.slice(-6)}</code></p>
-    <p>Network fee rates: {satPerVb(offer.proposal.fee_from)} sat/vB for {u}, {atomicToText(offer.proposal.fee_to,pair.privacy)} {q} per kB for {q}.</p>
+   {view?.offers.map(offer=><article key={offer.digest32} data-testid="native-taker-offer" data-native-offer-digest={offer.digest32} data-native-offer-event={offer.eventId32} data-native-offer-id={offer.offerId28} data-native-offer-sender={offer.sender33} class="native-swap-card native-offer">
+    <NativeOfferAmounts pay={`${atomicToText(offer.proposal.amount_to,pair.privacy)} ${q}`} receive={`${atomicToText(offer.proposal.amount_from,pair.utxo)} ${u}`}/>
+    <p>Offer {formatDeadline(Number(offer.validUntil))}.</p>
+    <details><summary>Offer details</summary><p>Maker <code title={offer.sender33}>{offer.sender33.slice(0,8)}…{offer.sender33.slice(-6)}</code></p>
+    <p>Network fee rates: {satPerVb(offer.proposal.fee_from)} sat/vB for {u}, {atomicToText(offer.proposal.fee_to,pair.privacy)} {q} per kB for {q}.</p></details>
     <Button testid="native-taker-select" disabled={!active||!props.canTake} onClick={()=>{if(active&&props.canTake){lastTake.current=offer.digest32;props.onTake(offer.digest32);}}}>Review and take offer</Button>
    </article>)}
    {props.message&&lastTake.current&&view?.offers.some(offer=>offer.digest32===lastTake.current)&&<div data-testid="native-taker-refusal">
