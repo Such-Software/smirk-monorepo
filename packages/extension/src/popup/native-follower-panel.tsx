@@ -3,7 +3,7 @@ import {BASICSWAP_MAX_RELAYS,LEGACY_NATIVE_CHAIN_PAIR,nativePairCompletionBudget
 /** Taker presentation contains public progress only. All actions return to the wallet manager. */
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Button, NativeSwapProgress, formatDeadline } from '@smirk/ui';
-import { followerPollDelay, fileGesture, fundsLocked, lockedFunds, nextAutoStep, takerFundsMayHaveLeft, takerNotice, takerOutcome, takerStages, takerWaiting } from './native-follower-progress';
+import { followerPollDelay, fileGesture, fundsLocked, depositStatus, nextAutoStep, takerFundsMayHaveLeft, takerNotice, takerOutcome, takerStages, takerWaiting } from './native-follower-progress';
 import type { NativeSwapSessionView, NativeTakerAction } from './native-swap-session';
 import { atomicToText } from './format';
 import { explorerUrlForPendingOutgoing } from './explorer';
@@ -104,7 +104,7 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
   :fundStage?{label:`Lock your ${q} (saves the recovery file first)`,disabled:!active||props.initialFundingAvailable===false,onClick:()=>{if(!active)return;if(props.onContinueFunding){props.onContinueFunding();return;}setConsent(true);setRetry(n=>n+1);}}
   :view?.continuationPaused&&props.onRetryContinuation?{label:'Resume swap',disabled:!active,onClick:props.onRetryContinuation}
   :props.message?(canRetry?{label:'Try again',disabled:!active,onClick:retryNow}:takerFundsMayHaveLeft(taker)?undefined:back):undefined;
- const notice=view?.continuationPaused?{tone:'warn' as const,what:'Automatic progress paused.',funds:'Review the last transaction and recovery status.',next:'Resume when you are ready.'}:terminal?(props.message?{tone:'error' as const,what:props.message,funds:takerFundsMayHaveLeft(taker!)?lockedFunds(q):'Nothing has left your wallet yet.',next:outcome!.kind==='monitoring-paused'?'Open the swap from Saved swaps with your recovery file.':'Go back to Swap to find another offer.'}:undefined)
+ const notice=view?.continuationPaused?{tone:'warn' as const,what:'Automatic progress paused.',funds:'Review the last transaction and recovery status.',next:'Resume when you are ready.'}:terminal?(props.message?{tone:'error' as const,what:props.message,funds:takerFundsMayHaveLeft(taker!)?depositStatus(taker!,q):'Nothing has left your wallet yet.',next:outcome!.kind==='monitoring-paused'?'Open the swap from Saved swaps with your recovery file.':'Go back to Swap to find another offer.'}:undefined)
   :taker?takerNotice(taker,u,q,props.message??null,new Date(nowMs),sec=>formatDeadline(sec,props.nowMs,'matures'),canRetry||Boolean(fundStage)):undefined;
  const fundingCutoff=terms?.fundingDeadline??null;
  const actionDeadline=taker&&!terminal&&fundingCutoff!==null&&FUNDING_PHASES.includes(phase!)&&taker.depositOutcome==='none'?`Lock your ${q} before ${clockTime(fundingCutoff*1000)}`:undefined;
@@ -193,7 +193,7 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
    {phase==='recovery-ready'&&action('prepare-deposit','Review and sign WOW deposit',taker.backupVersion==='base'&&props.initialFundingAvailable!==false)}
    {taker.signedDeposit&&<p>{q} transaction: {taker.signedDeposit.txid32??'signed locally'}. Fee: {taker.signedDeposit.feeAtoms?atomicToText(taker.signedDeposit.feeAtoms,pair.privacy):'unavailable'} {q}.</p>}
    {phase==='deposit-signed'&&<><p>Save and verify the updated signed recovery file before broadcasting.</p>{action('broadcast-deposit','Broadcast the signed WOW deposit',taker.backupVersion==='signed'&&props.initialFundingAvailable!==false)}</>}
-   {postDeposit&&<><p>{q} submission: {taker.depositOutcome}. An unknown response does not authorize a retry.</p>{action('reconcile-deposit','Check retained submission status')}{action('observe-deposit','Verify WOW deposit confirmations')}</>}
+   {postDeposit&&<><p>{q} submission: {taker.depositOutcome}. An unknown response does not authorize a retry.</p>{phase!=='deposit-observed'&&action('reconcile-deposit','Check deposit status')}{action('observe-deposit','Verify WOW deposit confirmations')}</>}
    {phase==='deposit-observed'&&taker.messages.filter(row=>row.stage==='claim').map(row=><div key={row.digest32}>{action('prepare-claim','Verify peer release and prepare LTC claim',true,row.digest32)}</div>)}
    {phase==='claim-ready'&&action('dispatch-claim','Broadcast the retained LTC claim')}
    {(postDeposit||phase==='swipe-ready'||phase==='sweep-prepared'||phase==='sweep-signed')&&<details><summary>Refund and recovery</summary>
