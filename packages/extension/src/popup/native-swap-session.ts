@@ -179,7 +179,6 @@ export class NativeSwapSession {
   #removeFollowerRecoveryListener:(()=>void)|undefined;
   #removeTakerListener:(()=>void)|undefined;
   readonly #offers=new Map<string,{offer:NativeFollowerOffer;wire:Uint8Array}>();
-  readonly #offerInspections=new Set<Promise<void>>();
   #scanner:NativeMakerRelay|undefined; #scannerAbort:AbortController|undefined;
   #offerScan:NativeSwapSessionView['offerScan']='idle';
   #settlement: OwnedSettlementHandle | undefined;
@@ -965,15 +964,14 @@ export class NativeSwapSession {
       const abort=new AbortController();this.#scannerAbort=abort;const cancel=()=>abort.abort();cancelSignal?.addEventListener('abort',cancel,{once:true});if(cancelSignal?.aborted)cancel();
       const scanner=new NativeMakerRelay({signal:abort.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-172800),assertCurrent:()=>{this.#takerForeground();if(abort.signal.aborted)return refuse('closed');},trackTerminal:terminal=>{
         this.#jobs.add(terminal);void terminal.then(()=>this.#jobs.delete(terminal),()=>{this.#cleanupFailed=true;this.#jobs.delete(terminal);});}},relays);this.#scanner=scanner;
-      const listener=scanner.listen(message=>{if(this.#offerInspections.size>=8||this.#reverseOffers.size>=12||this.#closing||abort.signal.aborted)return;
+      const listener=scanner.listenForOffers(async message=>{if(this.#reverseOffers.size>=12||this.#closing||abort.signal.aborted)return;
         const wire=new Uint8Array(message.wire);let retained=false;
-        const work=Promise.resolve().then(async()=>{try{this.#takerForeground();const offer=await inspectNativeReverseOffer(wire);this.#takerForeground();if(!this.#matchesPair(offer.proposal,false))return;
+        try{this.#takerForeground();const offer=await inspectNativeReverseOffer(wire);this.#takerForeground();if(!this.#matchesPair(offer.proposal,false))return;
           if(abort.signal.aborted||this.#scanner!==scanner||!this.#reverseFree()||Number(offer.validUntil)<=Math.floor(Date.now()/1000))return;
           const event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(wire));
           if(event.id!==offer.eventId32||offer.digest32!==bytesToHex(sha256(wire))||this.#reverseOffers.has(offer.digest32)||this.#reverseOffers.size>=12)return;
           this.#reverseOffers.set(offer.digest32,{offer,wire});retained=true;this.#emit();
-        }catch{/* Unsolicited relay data cannot initialize a reverse requester. */}finally{if(!retained)wire.fill(0);}});
-        this.#offerInspections.add(work);void work.then(()=>this.#offerInspections.delete(work),()=>this.#offerInspections.delete(work));
+        }catch{/* Unsolicited relay data cannot initialize a reverse requester. */}finally{if(!retained)wire.fill(0);}
      }, 90 /* peers answer in seconds to a minute; 30 s missed real relays */);this.#offerScan='scanning';
       void listener.done.then(async outcome=>{cancelSignal?.removeEventListener('abort',cancel);await listener.close();await scanner.close();if(this.#scanner===scanner&&!this.#closing){this.#offerScan=outcome;this.#scanner=undefined;this.#scannerAbort=undefined;this.#emit();}}).catch(()=>{if(this.#scanner===scanner){this.#offerScan='unknown';this.#emit();}});
     });
@@ -1098,7 +1096,7 @@ export class NativeSwapSession {
     });
   }
   async #stopDiscovery():Promise<void>{const scanner=this.#scanner;this.#scannerAbort?.abort();
-    if(scanner)await scanner.close();await Promise.allSettled([...this.#offerInspections]);
+    if(scanner)await scanner.close();
     if(this.#scanner===scanner){this.#scanner=undefined;this.#scannerAbort=undefined;if(this.#offerScan==='scanning')this.#offerScan='closed';}
   }
   /** Explicit relay scan only. The constructor and route mounting remain local. */
@@ -1112,16 +1110,15 @@ export class NativeSwapSession {
       const scanner=new NativeMakerRelay({signal:abort.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-172800),assertCurrent:()=>{this.#takerForeground();if(abort.signal.aborted)return refuse('closed');},trackTerminal:terminal=>{
         this.#jobs.add(terminal);void terminal.then(()=>this.#jobs.delete(terminal),()=>{this.#cleanupFailed=true;this.#jobs.delete(terminal);});
       }},relays);this.#scanner=scanner;
-      const listener=scanner.listen(message=>{
-        if(this.#offerInspections.size>=8||this.#offers.size>=12||this.#closing||abort.signal.aborted)return;
+      const listener=scanner.listenForOffers(async message=>{
+        if(this.#offers.size>=12||this.#closing||abort.signal.aborted)return;
         const wire=new Uint8Array(message.wire);let retained=false;
-        const work=Promise.resolve().then(async()=>{try{this.#takerForeground();const offer=await inspectNativeFollowerOffer(wire);this.#takerForeground();if(!this.#matchesPair(offer.proposal,true))return;
+        try{this.#takerForeground();const offer=await inspectNativeFollowerOffer(wire);this.#takerForeground();if(!this.#matchesPair(offer.proposal,true))return;
           if(abort.signal.aborted||this.#scanner!==scanner||this.#taker||Number(offer.validUntil)<=Math.floor(Date.now()/1000))return;
           const event=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(wire));
           if(event.id!==offer.eventId32||typeof event.pubkey!=='string'||!/^[0-9a-f]{64}$/.test(event.pubkey)||offer.digest32!==bytesToHex(sha256(wire))||this.#offers.has(offer.digest32)||this.#offers.size>=12)return;
           this.#offers.set(offer.digest32,{offer,wire});retained=true;this.#emit();
-        }catch{/* Unsolicited relay data cannot initialize a taker. */}finally{if(!retained)wire.fill(0);}});
-        this.#offerInspections.add(work);void work.then(()=>this.#offerInspections.delete(work),()=>this.#offerInspections.delete(work));
+        }catch{/* Unsolicited relay data cannot initialize a taker. */}finally{if(!retained)wire.fill(0);}
      }, 90 /* peers answer in seconds to a minute; 30 s missed real relays */);
       this.#offerScan='scanning';
       void listener.done.then(async outcome=>{cancelSignal?.removeEventListener('abort',cancel);await listener.close();await scanner.close();if(this.#scanner===scanner&&!this.#closing){this.#offerScan=outcome;this.#scanner=undefined;this.#scannerAbort=undefined;this.#emit();}}).catch(()=>{if(this.#scanner===scanner){this.#offerScan='unknown';this.#emit();}});
@@ -1404,7 +1401,7 @@ export class NativeSwapSession {
     this.#emit();
     void (async () => {
       const handles = [this.#maker, this.#settlement,this.#fundedRecovery,this.#taker,this.#scanner,this.#followerRecovery,this.#reverseMaker,this.#reverseRequester,this.#reverseLeader].filter((value): value is NativeMakerCoordinator | OwnedSettlementHandle | NativeFollowerCoordinator | NativeMakerRelay | NativeFollowerRecoveryController | NativeReverseMakerCoordinator | NativeReverseRequesterCoordinator | NativeReverseLeaderCoordinator => Boolean(value));
-      await Promise.allSettled([...handles.map(handle => this.#retire(handle)), ...this.#jobs,...this.#offerInspections]);
+      await Promise.allSettled([...handles.map(handle => this.#retire(handle)), ...this.#jobs]);
       while (this.#cleanups.size) await Promise.allSettled([...this.#cleanups]);
       if (this.#cleanupFailed) throw new NativeSwapSessionRefusal('closed');
     })().then(resolve, reject);

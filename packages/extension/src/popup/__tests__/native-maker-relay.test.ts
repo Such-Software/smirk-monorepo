@@ -119,3 +119,67 @@ test('the signed deadline clips the relay timer and an expired offer opens no so
   assert.throws(()=>relay.listen(()=>{},900,undefined,undefined,until),NativeMakerRelayRefusal);
   assert.equal(Socket.all.length,1);await relay.close();
 });
+
+test('an offer at the end of five full history pages reaches discovery', async t => {
+  fake(t);
+  const relay = new NativeMakerRelay(scope().value, BASICSWAP_DEFAULT_RELAYS);
+  const received: string[] = [];
+  const listener = relay.listen(message => received.push(message.eventId));
+  const unrelated = event(), target = event();
+  await tick();
+  for (const [index, socket] of Socket.all.entries()) {
+    const [, subscription, filter] = JSON.parse(socket.sent[0]!);
+    assert.equal(filter.limit, 32);
+    for (let i = 0; i < 32; i++) {
+      socket.message(['EVENT', subscription, index === 4 && i === 31 ? target : unrelated]);
+    }
+    socket.message(['EOSE', subscription]);
+  }
+  assert.equal(received.length, 160);
+  assert.equal(received.at(-1), target.id);
+  await listener.close();
+  await relay.close();
+});
+
+test('a busy relay cannot stop a healthy peer and partial history has an explicit outcome', async t => {
+  fake(t);
+  const relay = new NativeMakerRelay(scope().value, BASICSWAP_DEFAULT_RELAYS.slice(0, 2));
+  const received: string[] = [];
+  const listener = relay.listen(message => received.push(message.eventId), 1);
+  await tick();
+  const [busy, healthy] = Socket.all;
+  const subscription = JSON.parse(busy!.sent[0]!)[1];
+  for (let i = 0; i < 129; i++) busy!.message(['EOSE', subscription]);
+  const target = event();
+  healthy!.message(['EVENT', subscription, target]);
+  healthy!.message(['EOSE', subscription]);
+  assert.deepEqual(received, [target.id]);
+  assert.equal(await listener.done, 'limit');
+  await relay.close();
+});
+
+test('busy offer inspection drains distinct history before reporting the search outcome', async t => {
+  fake(t);
+  const relay = new NativeMakerRelay(scope().value, BASICSWAP_DEFAULT_RELAYS);
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  const received: string[] = [];
+  const listener = relay.listenForOffers(async message => {
+    await ready;
+    received.push(message.eventId);
+  }, 1);
+  await tick();
+  const history = Array.from({length: 32}, () => event()), target = event();
+  for (const [index, socket] of Socket.all.entries()) {
+    const subscription = JSON.parse(socket.sent[0]!)[1];
+    for (const [i, item] of history.entries()) {
+      socket.message(['EVENT', subscription, index === 4 && i === 31 ? target : item]);
+    }
+    socket.message(['EOSE', subscription]);
+  }
+  assert.equal(received.length, 0);
+  release();
+  assert.equal(await listener.done, 'elapsed');
+  assert.deepEqual(received, [...history, target].map(item => item.id));
+  await relay.close();
+});

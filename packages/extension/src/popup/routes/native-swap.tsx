@@ -10,7 +10,7 @@ import { Button, copyText, LockScreen, NativeSwapMaker, NativeSwapRecovery, Nati
  type NativeSwapAvailability, type NativeSwapMakerActions } from '@smirk/ui';
 import {NativeFollowerRecoveryPanel} from '../native-follower-recovery-panel';
 import { currentLinkedOffer, linkedOfferSummary, registerLinkedOfferBook, type LinkedOffer } from '../linked-basicswap-offer';
-import { NativeFollowerPanel } from '../native-follower-panel';
+import { NativeFollowerPanel, OfferSearchStatus } from '../native-follower-panel';
 import {NativeReverseMakerPanel,NativeReverseRequesterPanel} from '../native-reverse-panels';
 import {NativeReverseLeaderPanel} from '../native-reverse-leader-panel';
 import {NativeOrdinaryPublicDetails} from '../native-ordinary-public-details';
@@ -446,8 +446,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     :<div class="native-offer-browser"><h2>Offers</h2>
      {view?.offerScan !== 'scanning' && <Button testid="reverse-browse-scan" disabled={!pairQualified||!props.reverseRequesterAvailable||!reverseWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseMaker)} onClick={()=>{if(!props.reverseRequesterAvailable||!reverseWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||view?.busy||view?.maker||view?.taker||view?.reverseMaker)return;cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanReverseOffers!(props.draft.relays,controller.signal));}}>Find offers</Button>}
      {view?.offerScan==='scanning' && <Button variant="secondary" disabled={view.busy} onClick={()=>report(invoke(manager=>manager.stopOfferScan()))}>Stop search</Button>}
-     {view?.offerScan==='scanning'&&<p role="status">Searching for offers…</p>}
-     {view?.offerScan==='elapsed'&&!view.reverseOffers.length&&<p role="status">No matching offers found.</p>}
+     <OfferSearchStatus state={view?.offerScan} count={view?.reverseOffers.length ?? 0}/>
      <details class="native-swap-card"><summary>Search settings</summary><div class="native-swap-stack">
      <label>Offer relays (one per line)<textarea style={relayStyle} rows={2} data-testid="reverse-browse-relays" value={props.draft.relays.join('\n')} maxLength={BASICSWAP_MAX_RELAYS * 2048 + BASICSWAP_MAX_RELAYS - 1} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=BASICSWAP_MAX_RELAYS&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label>
       {!props.draft.relays.length&&<p role="status">No compatible swap relay is selected. Enter one here before scanning.</p>}

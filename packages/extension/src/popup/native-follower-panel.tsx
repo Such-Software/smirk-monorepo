@@ -6,6 +6,17 @@ import { followerPollDelay, fileGesture, fundsLocked, lockedFunds, nextAutoStep,
 import type { NativeSwapSessionView, NativeTakerAction } from './native-swap-session';
 import { atomicToText } from './format';
 import { explorerUrlForPendingOutgoing } from './explorer';
+export function OfferSearchStatus({state, count}: {state?: NativeSwapSessionView['offerScan'] | undefined; count: number}) {
+  switch (state) {
+    case 'scanning': return <p role="status">Searching for offers…</p>;
+    case 'elapsed': return count ? null : <p role="status">No matching offers found.</p>;
+    case 'closed': return <p role="status">Search stopped.</p>;
+    case 'unknown': return <p role="status">Search incomplete. Check your relay connection and try again.</p>;
+    case 'limit': return <p role="status">Search incomplete. A relay reached its traffic limit.</p>;
+    default: return null;
+  }
+}
+
 export interface NativeFollowerPanelProps {
   readonly pair?:Readonly<NativeChainPair>;
   readonly reverseMaker?:boolean;
@@ -106,12 +117,11 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
   {!taker&&<>
    <div class="native-offer-browser">
     {view?.offerScan==='scanning' ? <>
-     <p role="status">Searching for offers…</p>
      <Button variant="secondary" disabled={busy} onClick={props.onStopScan}>Stop search</Button>
     </> : <Button testid="native-taker-scan" disabled={busy||closed||reason==='unavailable'||Boolean(view?.maker)||!props.relays.length}
      onClick={()=>{if(reason==='needs-persistent-window'){props.onPersistent();return;}if(!busy&&!closed&&reason!=='unavailable'&&!view?.maker&&props.relays.length)props.onScan();}}>Find offers</Button>}
     {reason==='unavailable'&&<p role="status">Offer search is unavailable. Reopen the wallet to try again.</p>}
-    {view?.offerScan==='elapsed'&&!view.offers.length&&<p role="status">No matching offers found.</p>}
+    <OfferSearchStatus state={view?.offerScan} count={view?.offers.length ?? 0}/>
    </div>
    {reason==='needs-duration'&&<div><p>This swap can take up to {Math.ceil(nativePairCompletionBudgetSeconds(pair)/3600)} hours, and your wallet would lock sooner. Keep it unlocked for the swap and you will not need to leave this screen.</p><Button onClick={props.onSettings}>Keep wallet unlocked for this swap</Button></div>}
    {reason==='needs-full-unlock'&&<Button variant="secondary" onClick={props.onUnlock}>Unlock fully</Button>}
@@ -133,7 +143,6 @@ export function NativeFollowerPanel(props:NativeFollowerPanelProps){
     <p>Network fee rates: {satPerVb(offer.proposal.fee_from)} sat/vB for {u}, {atomicToText(offer.proposal.fee_to,pair.privacy)} {q} per kB for {q}.</p>
     <Button testid="native-taker-select" disabled={!active||!props.canTake} onClick={()=>{if(active&&props.canTake){lastTake.current=offer.digest32;props.onTake(offer.digest32);}}}>Review and take offer</Button>
    </article>)}
-   {!view?.offers.length&&view?.offerScan==='elapsed'&&<p>No compatible offers were returned by the selected relays.</p>}
    {props.message&&lastTake.current&&view?.offers.some(offer=>offer.digest32===lastTake.current)&&<div data-testid="native-taker-refusal">
     <Button testid="native-taker-retry-take" disabled={!active||!props.canTake} onClick={()=>{const digest=lastTake.current;if(active&&props.canTake&&digest)props.onTake(digest);}}>Try again</Button></div>}
   </>}

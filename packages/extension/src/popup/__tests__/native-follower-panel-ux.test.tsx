@@ -252,3 +252,16 @@ test('manual bid preparation and publication describe the action for both forwar
   }
  } finally {m.done();}
 });
+
+test('offer search explains each terminal state when the list is empty', () => {
+  const m = mount();
+  try {
+    for (const [offerScan, expected] of Object.entries({
+      elapsed: /No matching offers found/, closed: /Search stopped/,
+      unknown: /Search incomplete.*relay connection/, limit: /Search incomplete.*traffic limit/,
+    })) {
+      m.draw(props({ view: { ...baseView, offers: [], offerScan } }));
+      assert.match(m.root.textContent, expected);
+    }
+  } finally { m.done(); }
+});

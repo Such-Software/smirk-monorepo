@@ -26,13 +26,13 @@ export interface NativeMakerRelayListener {
   close(): Promise<void>;
 }
 const MAX_EVENT = 72 * 1024;
-const MAX_INGRESS_BYTES = 4 * 1024 * 1024;
-const MAX_INGRESS_MESSAGES = 128;
+const MAX_BYTES_PER_RELAY = 4 * 1024 * 1024;
+const MAX_MESSAGES_PER_RELAY = 128;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const wallNow = Date.now.bind(Date);
 const hash = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
-/** Real peers answer in minutes, not seconds. Protocol listens use the long window; offer scans keep 30 s. */
+/** Real peers answer in minutes, not seconds. Protocol listens use the long window; offer scans use a shorter window. */
 export const NATIVE_PEER_LISTEN_SECONDS = 300;
 export const NATIVE_PEER_LISTEN_MAX_SECONDS = 900;
 export function makerOfferListenUntil(expiresAt: number | undefined, now: number): number {
@@ -201,7 +201,6 @@ export class NativeMakerRelay {
     let subscription: string;
     try { subscription = 'smirk-native-' + globalThis.crypto.randomUUID(); } catch { return refuse('scope'); }
     this.#listening = true;
-    const controller = new AbortController();
     const sockets: OwnedSocket[] = [];
     let resolve!: (outcome: 'elapsed' | 'closed' | 'unknown' | 'limit') => void;
     const done = new Promise<'elapsed' | 'closed' | 'unknown' | 'limit'>(yes => { resolve = yes; });
@@ -210,9 +209,10 @@ export class NativeMakerRelay {
     const confirm = (socket: WebSocket) => {
       if (!subscribed.has(socket)) { subscribed.add(socket); report(); }
     };
-    let stopped = false, messages = 0, bytes = 0, closedCount = 0;
+    const historyComplete = new Set<WebSocket>();
+    let stopped = false, retired = 0, limited = false;
     const finish = (outcome: 'elapsed' | 'closed' | 'unknown' | 'limit') => {
-      if (stopped) return; stopped = true; clearTimeout(timer); controller.abort();
+      if (stopped) return; stopped = true; clearTimeout(timer);
       if (subscribed.size) { subscribed.clear(); report(); }
       this.#controller.signal.removeEventListener('abort', canceled);
       sockets.forEach(owned => owned.close());
@@ -220,7 +220,11 @@ export class NativeMakerRelay {
       resolve(outcome);
     };
     const canceled = () => finish('closed');
-    const timer = setTimeout(() => finish('elapsed'), duration);
+    const timer = setTimeout(() => {
+      // A signed protocol deadline still expires even if the relay never replies.
+      if (until !== undefined || historyComplete.size === this.#relays.length) finish('elapsed');
+      else finish(limited ? 'limit' : 'unknown');
+    }, duration);
     this.#controller.signal.addEventListener('abort', canceled, { once: true });
     this.#track(done);
     try {
@@ -231,31 +235,42 @@ export class NativeMakerRelay {
         const owned = this.#socket(url); sockets.push(owned);
         this.#scope.trackTerminal(owned.terminal);
         const socket = owned.socket;
-        let refused = false;
+        // Each selected relay has its own history page, control frames and budget.
+        let refused = false, messages = 0, bytes = 0;
+        const retire = (overLimit = false) => {
+          if (stopped || refused) return;
+          refused = true;
+          limited ||= overLimit;
+          if (subscribed.delete(socket)) report();
+          historyComplete.delete(socket);
+          retired++;
+          owned.close();
+          if (retired === this.#relays.length) finish(limited ? 'limit' : 'unknown');
+        };
         socket.addEventListener('open', () => {
-          if (stopped) { owned.close(); return; }
+          if (stopped || refused) { owned.close(); return; }
           try {
             const openedAt = this.#check();
             if (until !== undefined && openedAt >= until * 1000) { finish('elapsed'); return; }
-            socket.send(JSON.stringify(['REQ', subscription, { kinds: [4859], '#t': ['bsx'], since, limit: 32, ...(author ? { authors: [author] } : {}) }]));
-          } catch { finish('unknown'); }
+          } catch { finish('unknown'); return; }
+          try { socket.send(JSON.stringify(['REQ', subscription, { kinds: [4859], '#t': ['bsx'], since, limit: 32, ...(author ? { authors: [author] } : {}) }])); }
+          catch { retire(); }
         }, { once: true });
         socket.addEventListener('message', event => {
           if (stopped || refused) return;
           messages++;
-          if (typeof event.data !== 'string' || event.data.length > MAX_EVENT + 512 || messages > MAX_INGRESS_MESSAGES) { finish('limit'); return; }
+          if (typeof event.data !== 'string' || event.data.length > MAX_EVENT + 512 || messages > MAX_MESSAGES_PER_RELAY) { retire(true); return; }
           bytes += encoder.encode(event.data).length;
-          if (bytes > MAX_INGRESS_BYTES) { finish('limit'); return; }
+          if (bytes > MAX_BYTES_PER_RELAY) { retire(true); return; }
           try {
             const receivedAt = this.#check();
             if (until !== undefined && receivedAt >= until * 1000) { finish('elapsed'); return; }
-            const frame: unknown = JSON.parse(event.data);
+            let frame: unknown;
+            try { frame = JSON.parse(event.data); } catch { retire(); return; }
             if (!Array.isArray(frame) || frame[1] !== subscription) return;
-            if (frame.length === 2 && frame[0] === 'EOSE') { confirm(socket); return; }
+            if (frame.length === 2 && frame[0] === 'EOSE') { historyComplete.add(socket); confirm(socket); return; }
             if (frame.length === 3 && frame[0] === 'CLOSED') {
-              refused = true;
-              if (subscribed.delete(socket)) report();
-              owned.close(); return;
+              retire(); return;
             }
             if (frame.length !== 3 || frame[0] !== 'EVENT') return;
             const wire = encoder.encode(JSON.stringify(frame[2]));
@@ -269,12 +284,30 @@ export class NativeMakerRelay {
             if (!(error instanceof NativeMakerRelayRefusal) || error.cause !== 'event') finish('unknown');
           }
         });
-        socket.addEventListener('close', () => { if (subscribed.delete(socket)) report(); closedCount++; if (closedCount === sockets.length) finish('unknown'); }, { once: true });
-        socket.addEventListener('error', () => finish('unknown'), { once: true });
+        socket.addEventListener('close', () => retire(), { once: true });
+        socket.addEventListener('error', () => retire(), { once: true });
       }
       if (this.#controller.signal.aborted) finish('closed');
     } catch { finish('unknown'); }
     return Object.freeze({ done, close: async () => { finish('closed'); await Promise.all(sockets.map(owned => owned.terminal)); } });
+  }
+  /** History can arrive from every relay before the native inspector finishes loading. */
+  listenForOffers(inspect: (message: NativeMakerRelayMessage) => Promise<void>, seconds: number): NativeMakerRelayListener {
+    const seen = new Set<string>();
+    let pending = Promise.resolve(), canceled = false, inspectionFailed = false;
+    const listener = this.listen(message => {
+      // The listener already bounds messages and bytes per relay. Only queue each signed event once.
+      if (seen.has(message.eventId)) return;
+      seen.add(message.eventId);
+      pending = pending.then(async () => {
+        if (!canceled && !this.#controller.signal.aborted) await inspect(message);
+      }).catch(() => { inspectionFailed = true; });
+    }, seconds);
+    const done = this.#track(listener.done.then(async outcome => {
+      await pending;
+      return inspectionFailed && outcome === 'elapsed' ? 'unknown' : outcome;
+    }));
+    return { done, close: async () => { canceled = true; await listener.close(); await done; } };
   }
   close(): Promise<void> {
     if (this.#closing) return this.#closing;
