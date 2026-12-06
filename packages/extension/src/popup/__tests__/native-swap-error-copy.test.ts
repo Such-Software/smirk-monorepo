@@ -19,10 +19,11 @@ test('raw owner, session and pair refusals become plain words and keep their cau
 });
 test('an unknown cause still reads as a sentence, and words written for people pass through unchanged', () => {
  const unknown = swapErrorCopy('Protocol journal refused: something-new.');
- assert.equal(unknown.code, 'something-new'); assert.equal(unknown.what, 'This step did not finish.');
+ assert.equal(unknown.code, 'something-new'); assert.equal(unknown.what, 'Smirk couldn’t confirm this step.');
  assert.equal(swapErrorText('The backend did not answer.'), 'The backend did not answer.'); assert.equal(isRawSwapRefusal('The backend did not answer.'), false);
  assert.equal(isRawSwapRefusal(Error('Native swap session refused: busy.')), true);
- assert.match(swapErrorText(undefined), /^This step did not finish\. Try again\./);
+ for (const rejection of [undefined, { kind: 'OutcomeUnknown' }, Error('')])
+  assert.equal(swapErrorText(rejection), 'Smirk couldn’t confirm this step. Check its status in Saved swaps before trying again.');
 });
 test('the copy never claims where funds are: a refusal alone does not prove whether a broadcast happened', () => {
  for (const family of ['Protocol journal refused', 'Native swap session refused']) for (const cause of ['backend', 'artifact', 'storage', 'outcome-unknown', 'busy', 'closed'])

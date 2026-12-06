@@ -172,7 +172,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
    // The view re-renders while an action runs, so the captured props are routinely stale by the time it fails.
    // Never drop the failure for that reason: log it and always tell the user.
    try{console.error('[swap-owner] swap action failed',{name:(error as Error)?.name,message:String((error as Error)?.message??error).slice(0,500),stack:String((error as Error)?.stack??'').slice(0,2000)});}catch{/* diagnostics only */}
-   if (alive.current) setMessage(error instanceof Error&&error.message ? swapErrorText(error) : 'The action did not complete. Its outcome is unknown. Nothing was sent; try again.');
+   if (alive.current) setMessage(swapErrorText(error instanceof Error ? error : undefined));
   });
  };
  const closeView = () => { invalidatePublicOffer(); cancelScan();props.onCancelUnlock(); void navigate('swap'); };

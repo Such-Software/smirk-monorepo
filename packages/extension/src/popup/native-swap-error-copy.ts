@@ -47,7 +47,7 @@ const patterns: readonly [RegExp, (cause: string) => Row | undefined][] = [
   [/^Native swap session refused: (.+?)\.?$/, cause => session[cause]],
   [/^Native chain pair refused: (.+?)\.?$/, () => pair],
 ];
-const generic: Row = ['This step did not finish.', 'Try again. If it keeps failing, continue from Saved swaps with your recovery file.'];
+const generic: Row = ['Smirk couldn’t confirm this step.', 'Check its status in Saved swaps before trying again.'];
 
 /** Structured copy for one raw message. `code` is null when the message was already plain words. */
 export function swapErrorCopy(raw: unknown): SwapErrorCopy {
