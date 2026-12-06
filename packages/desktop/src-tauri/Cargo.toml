@@ -59,7 +59,7 @@ eigenswap-net = { path = "../../../crates/eigenswap-net", optional = true }
 tauri = { version = "2", features = [] }
 tauri-plugin-shell = "2"
 # Native HTTP, so Trocador calls bypass the webview's CORS. See main.rs.
-tauri-plugin-http = "2"
+tauri-plugin-http = "~2.6.1"
 tauri-plugin-updater = "2"
 
 serde = { version = "1", features = ["derive"] }
