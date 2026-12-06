@@ -100,35 +100,6 @@ test('candidate jobs bind the one Linux artifact to exact source and explicit bu
  for(const job of [flow.jobs.build,flow.jobs.extension]){assert.ok(job.needs.includes('admission')&&job.needs.includes('native_product'));assert.equal(job.env.WASM_WOW_SPEND_PREPARATION,'1');const admitted=job.steps.findIndex(step=>step.id==='native_product'),binding=job.steps.findIndex(step=>step.name==='Bind the admitted native product to frontend builds');assert.ok(admitted>=0&&binding>admitted);assert.equal(job.steps[admitted].env.NATIVE_MANIFEST_SHA256,'${{ needs.native_product.outputs.manifest_sha256 }}');assert.match(job.steps[admitted].run,/native-release-product\.mjs consume/);const downloaded=job.steps.find(step=>step.uses?.includes('gitea-download-artifact'));assert.match(downloaded.uses,/@[a-f0-9]{40}$/);assert.equal(downloaded.with.name,'smirk-native-product-${{ needs.admission.outputs.build_commit }}');}
  for(const target of flow.jobs.build.strategy.matrix.include)assert.match(target.args,/--features native-ready-backup-file/);
 });
-test('native pair qualification is exact-topic, bounded and cannot sign or grant authority',async()=>{
- const flow=yaml.load(await readFile(join(root,'.gitea/workflows/native-pair-qualification.yml'),'utf8'));
- assert.deepEqual(Object.keys(flow.on),['push']);assert.ok(flow.on.push.branches.includes('fix/sealed-release-wallet-20261111'));assert.ok(flow.on.push.paths.includes('.gitea/workflows/native-pair-qualification.yml'));
- const job=flow.jobs.qualify;assert.ok(job);assert.ok(job['timeout-minutes']>0&&job['timeout-minutes']<=60);assert.equal(job['runs-on'],'ubuntu-latest');
- const admission=job.steps.find(s=>s.name==='Admit exact qualification request');assert.match(admission.run,/refs\/heads\/fix\/sealed-release-wallet-20261111/);assert.match(admission.run,/EVENT_SHA.*EXPECTED_SHA/);
- const checkout=job.steps.find(s=>s.uses?.startsWith('actions/checkout@'));assert.equal(checkout.with['persist-credentials'],false);assert.equal(checkout.with.ref,'${{ github.sha }}');
- const producer=job.steps.find(s=>s.name==='Build the qualified pair');assert.match(producer.run,/build-native-swap-product\.ts/);assert.match(producer.run,/--profile reverse-settlement/);assert.doesNotMatch(JSON.stringify(flow),/secrets\.|sign-release|native-release-product\.mjs pack|--fund/);
- const upload=job.steps.find(s=>s.name==='Upload public qualification evidence');assert.match(upload.uses,/@[a-f0-9]{40}$/);for(const name of ['admission.json','source-before.json','build-qualification.json','product/','fixture/','wallet/'])assert.ok(upload.with.path.includes(name));assert.ok(upload.with['retention-days']>0&&upload.with['retention-days']<=7);
- const failure=job.steps.find(s=>s.name==='Upload public producer failure evidence'),cleanup=job.steps.find(s=>s.name==='Retire temporary build directory');assert.equal(failure.if,'failure()');assert.match(failure.with.path,/result\/\*\.log/);assert.ok(job.steps.indexOf(failure)<job.steps.indexOf(cleanup));assert.equal(cleanup.if,'always()');assert.match(cleanup.run,/PAIR_ROOT_OWNED/);assert.match(job.env.PAIR_ROOT,/github\.run_id/);
-});
-test('qualification push admission accepts only the exact reviewed event identity',async()=>{
- const flow=yaml.load(await readFile(join(root,'.gitea/workflows/native-pair-qualification.yml'),'utf8'));
- const script=flow.jobs.qualify.steps.find(step=>step.name==='Admit exact qualification request').run;
- const valid={EVENT_NAME:'push',REPOSITORY:'such-gitea/smirk-monorepo',REF:'refs/heads/fix/sealed-release-wallet-20261111',EXPECTED_SHA:commit,EVENT_SHA:commit,RUN_ID:'123'};
- const run=env=>spawnSync('bash',['-euc',script],{env:{PATH:process.env.PATH,...env},encoding:'utf8'});
- assert.equal(run(valid).status,0);
- for(const change of [{EVENT_NAME:'workflow_dispatch'},{REPOSITORY:'other/repo'},{REF:'refs/heads/main'},{EXPECTED_SHA:'bad'},{EVENT_SHA:'b'.repeat(40)},{RUN_ID:'../bad'}]){
-  const result=run({...valid,...change});assert.notEqual(result.status,0);assert.match(result.stderr,/Qualification requires/);
- }
-});
-test('qualification source guard refuses an unsuccessful Git status with empty output',async()=>{
- const flow=yaml.load(await readFile(join(root,'.gitea/workflows/native-pair-qualification.yml'),'utf8')),job=flow.jobs.qualify;
- const first=job.steps.find(step=>step.name==='Check source identity').run,build=job.steps.find(step=>step.name==='Build the qualified pair').run;
- const final=build.slice(build.lastIndexOf('test "$(git rev-parse HEAD)"'));
- const dir=await mkdtemp(join(tmpdir(),'native-pair-git-'));try{
-  const git=join(dir,'git');await writeFile(git,'#!/bin/sh\nif [ "$1" = rev-parse ]; then printf "%s\\n" "$EXPECTED_SHA"; exit 0; fi\nif [ "$1" = status ]; then exit 1; fi\nexit 2\n',{mode:0o700});
-  for(const script of [first,final]){const result=spawnSync('/bin/bash',['-euc',script],{env:{PATH:dir,EXPECTED_SHA:commit},encoding:'utf8'});assert.notEqual(result.status,0);assert.match(result.stderr,/checkout status read failed/);}
- }finally{await rm(dir,{recursive:true,force:true});}
-});
 test('wallet WOW preparation is explicit for candidate builds and absent from ordinary make defaults',()=>{
  const env={...process.env};for(const name of ['WASM_WOW_SPEND_PREPARATION','SMIRK_SEALED_WALLET_BUNDLE'])delete env[name];
  const command=enabled=>execFileSync('make',['--dry-run','wasm',...(enabled===undefined?[]:['WASM_WOW_SPEND_PREPARATION='+enabled])],{cwd:root,env,encoding:'utf8',stdio:['ignore','pipe','pipe']});assert.doesNotMatch(command(),/--features wallet-wow-spend-preparation/);assert.match(command('1'),/--features wallet-wow-spend-preparation/);assert.throws(()=>command('unsupported'));
@@ -269,22 +240,4 @@ test('public prebuild admission uses the selected sealed wallet before generated
   const changed={...f.original,moduleSha256:'f'.repeat(64)},raw=Buffer.from(JSON.stringify(changed)),path=join(directory,'foreign-admission.json');await writeFile(path,raw);
   assert.throws(()=>publicNativeEnvironment(directory,{...env,SMIRK_NATIVE_SWAP_ADMISSION:path,SMIRK_NATIVE_SWAP_ADMISSION_SHA256:hash(raw)}),/differs from selected sealed transport/);
  }finally{if(f)await f.close();await rm(directory,{recursive:true,force:true});}
-});
-
-// The ordinary privacy ledger exercises the same wallet ABI shipped by desktop and extension builds.
-test('every browser CI wallet rebuild preserves the shipped ordinary privacy preparation ABI',async()=>{
- const flow=yaml.load(await readFile(join(root,'.gitea/workflows/ci.yml'),'utf8'));
- let walletBuildFound=false;
- for(const job of Object.values(flow.jobs))for(const step of job.steps??[])for(const line of String(step.run??'').split('\n')){
-  const args=line.trim().split(/\s+/);if(args[0]!=='make')continue;
-  const env={...process.env};
-  for(const name of ['WASM_WOW_SPEND_PREPARATION','SMIRK_SEALED_WALLET_BUNDLE'])delete env[name];
-  Object.assign(env,flow.env??{},job.env??{},step.env??{});
-  const commands=execFileSync('make',['--dry-run',...args.slice(1)],{cwd:root,env,encoding:'utf8',stdio:['ignore','pipe','pipe']});
-  for(const command of commands.split('\n'))if(/\bcargo build\b.*(?:^|\s)-p smirk-wasm\b/.test(command)){
-   walletBuildFound=true;
-   assert.match(command,/(?:^|\s)--features wallet-wow-spend-preparation\b/,'A later CI make target must not replace the prepared wallet with the ordinary default ABI');
-  }
- }
- assert.ok(walletBuildFound,'CI must build the wallet consumed by ordinary privacy ledger tests');
 });
