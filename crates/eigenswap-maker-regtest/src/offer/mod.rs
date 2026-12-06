@@ -71,7 +71,7 @@ impl Offer {
                 redeem_address: self.bitcoin_address.clone(),
                 punish_address: self.bitcoin_address.clone(),
                 fee_sat_per_kvb: 1000,
-                redeem_multiplier: 1,
+                redeem_multiplier: 250,
             },
         })
     }
@@ -149,6 +149,9 @@ impl Owner {
                     )
                     .await;
                 let (peer, mut io) = stream.into_parts();
+                if let Err(ref error) = result {
+                    self.report(&format!("Setup refused: {error}"))?;
+                }
                 if let Ok(ExchangeOutcome::Persisted(id)) = result {
                     self.restore(id, peer)?;
                     // Losing the response leaves the order owned and recoverable.
@@ -348,4 +351,27 @@ pub async fn serve(dir: &Path, request: Option<Offer>) -> Result<(), Failure> {
         Ok::<(), Failure>(())
     };
     tokio::select! {result=wire::pump(swarm,incoming,responses)=>result,result=run=>result}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn approved_offer_uses_valid_wire_fee_parameters() {
+        let wallet = eigenswap_regtest::wallet::Wallet::from_secret_bytes([3; 32]).unwrap();
+        let offer = Offer {
+            electrum: String::new(),
+            monerod: String::new(),
+            wallet_rpc: String::new(),
+            wallet_address: String::new(),
+            bitcoin_address: wallet.address().to_owned(),
+            listen_port: 9949,
+            bitcoin_sat: 1_000_000,
+            monero_piconero: 1_000_000_000_000,
+        };
+        let terms = offer.terms().unwrap();
+        assert_eq!(terms.price.sat_per_xmr, 1_000_000);
+        eigenswap_core::bitcoin::fees::check_redeem_multiplier(terms.maker.redeem_multiplier)
+            .unwrap();
+    }
 }
