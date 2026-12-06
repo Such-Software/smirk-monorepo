@@ -447,6 +447,22 @@ impl TransactionGraph {
         Ok(signature)
     }
 
+    /// Signs the maker's full-refund template, encrypted to the taker's
+    /// declared spend share. A different signer or an absent template fails.
+    pub fn encrypted_sign_full_refund_as_maker(
+        &self,
+        key: &BitcoinSecretKey,
+        taker_share: &SecpPublicKey,
+    ) -> Result<EncryptedSignature, GraphError> {
+        let digest = &self.template(TxKind::FullRefund)?.digest;
+        if &key.public_key() != self.shared.maker_key() {
+            return Err(GraphError::InvalidMakerSignature(TxKind::FullRefund));
+        }
+        let signature = adaptor::encrypted_sign(key, taker_share, digest);
+        adaptor::verify_encrypted(self.shared.maker_key(), taker_share, digest, &signature)?;
+        Ok(signature)
+    }
+
     /// Verifies the maker's adaptor signature on a refund template: signer
     /// `A`, encryption key the taker's own `S_b^P`, the locally built digest
     /// (XMR-50, BTC-36, SET-53).
@@ -481,6 +497,30 @@ impl TransactionGraph {
         self.verify_refund_encsig(kind, &spend_share.public_secp(), maker_encsig)?;
         let maker_signature = adaptor::decrypt(spend_share, maker_encsig);
         let taker_signature = self.sign_any(kind, key)?;
+        self.complete(kind, &taker_signature, &maker_signature)
+    }
+
+    /// Completes the maker's Bitcoin redeem with the taker's adaptor
+    /// signature. Callers must establish the confirmed Monero lock before
+    /// generating or releasing this transaction.
+    pub fn complete_redeem_as_maker(
+        &self,
+        maker_key: &BitcoinSecretKey,
+        maker_share: &CrossCurveSecret,
+        taker_encsig: &EncryptedSignature,
+    ) -> Result<Transaction, GraphError> {
+        let kind = TxKind::Redeem;
+        if &maker_key.public_key() != self.shared.maker_key() {
+            return Err(GraphError::InvalidMakerSignature(kind));
+        }
+        adaptor::verify_encrypted(
+            self.shared.taker_key(),
+            &maker_share.public_secp(),
+            &self.template(kind)?.digest,
+            taker_encsig,
+        )?;
+        let taker_signature = adaptor::decrypt(maker_share, taker_encsig);
+        let maker_signature = self.sign_any(kind, maker_key)?;
         self.complete(kind, &taker_signature, &maker_signature)
     }
 

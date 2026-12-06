@@ -21,7 +21,7 @@ use std::{
 };
 
 use eigenswap_core::{
-    keys::MakerSpendShare,
+    keys::{JointMoneroKeys, MakerSpendShare, MoneroSpendKey},
     machine::SwapRecord,
     monero::{confirmations, LockEvidence, LockTransactionBytes, VerifiedLock},
     params::MONERO_SPENDABLE_CONFIRMATIONS,
@@ -522,9 +522,28 @@ pub async fn build(
     destination: &str,
     ring_path: &Path,
 ) -> Result<BuiltSweep, SweepError> {
-    let destination = parse_destination(destination)?;
-    // XMR-80: `s = s_a + s_b`, checked against `S` by the core.
     let spend_key = record.spend_key(maker_share).map_err(refused)?;
+    build_joint(
+        monerod,
+        record.joint_keys(),
+        &spend_key,
+        verified,
+        destination,
+        ring_path,
+    )
+    .await
+}
+
+/// Sign a private-chain sweep with a lexically scoped joint spend key.
+pub async fn build_joint(
+    monerod: &Monerod,
+    joint: &JointMoneroKeys,
+    spend_key: &MoneroSpendKey,
+    verified: &VerifiedLock,
+    destination: &str,
+    ring_path: &Path,
+) -> Result<BuiltSweep, SweepError> {
+    let destination = parse_destination(destination)?;
 
     // XMR-82: the lock transaction must be mined; one transaction, one block.
     let found = monerod
@@ -558,8 +577,7 @@ pub async fn build(
         ));
     }
     // The check a sweep rests on, before any signature exists.
-    record
-        .check_lock_output_control(maker_share, verified, &evidence)
+    eigenswap_core::monero::check_output_control(joint, spend_key, verified, &evidence)
         .map_err(refused)?;
 
     // SPEC-GAP(XMR-82): the clause fetches the block; the output's global
@@ -570,8 +588,8 @@ pub async fn build(
         .first()
         .ok_or_else(|| retry("the daemon did not report the lock transaction's output indices"))?;
     let outputs = scan_transaction(
-        record.joint_keys().spend_public(),
-        &record.joint_keys().view_private().to_bytes(),
+        joint.spend_public(),
+        &joint.view_private().to_bytes(),
         &found.raw,
         first_index,
         version,

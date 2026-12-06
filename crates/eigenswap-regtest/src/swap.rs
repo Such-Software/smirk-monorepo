@@ -65,6 +65,8 @@ pub struct SwapRequest {
     /// the maker's setup offer but is no opinion about the price itself: a
     /// wallet must take this limit from its user.
     pub price_limit: Option<PriceLimit>,
+    /// A desktop order must match the reviewed quote and fit its BTC fee budget.
+    pub reviewed: Option<(Value, u64)>,
     /// A shorter deadline for requests to the maker than the 60 s of the
     /// specification, when the operator asks for one.
     pub request_timeout: Option<Duration>,
@@ -152,6 +154,7 @@ struct WalletHooks<'a> {
     wallet: &'a Wallet,
     log: &'a Log,
     rate_per_kvb: u64,
+    maximum_btc_fee: Option<u64>,
     draft: Option<LockDraft>,
     signed: Option<(Transaction, u64, u64)>,
 }
@@ -193,6 +196,11 @@ impl SetupHooks for WalletHooks<'_> {
                 tip,
             )
             .map_err(|refusal| HookRefusal(refusal.to_string()))?;
+        if self.maximum_btc_fee.is_some_and(|cap| draft.fee > cap) {
+            return Err(HookRefusal(
+                "the lock fee exceeds the reviewed BTC fee cap".into(),
+            ));
+        }
         let output_script_lens: Vec<usize> = draft
             .unsigned
             .outputs
@@ -257,6 +265,22 @@ impl SetupHooks for WalletHooks<'_> {
         // recovered from even with an honest maker.
         if final_terms.cooperative_redeem_at_risk {
             self.log.warn("the fees of this swap exceed a quarter of the amount: after a punish the maker would refuse the cooperative redeem (FSM-78)");
+        }
+        if self.maximum_btc_fee.is_some_and(|cap| {
+            final_terms.cooperative_redeem_at_risk
+                || [
+                    final_terms.refund_path_fee,
+                    final_terms.punish_path_fee,
+                    final_terms.early_refund_path_fee,
+                    final_terms.redeem_path_fee,
+                ]
+                .into_iter()
+                .any(|fee| final_terms.lock_fee.saturating_add(fee) > cap)
+        }) {
+            self.log.warn(
+                "the setup exceeds the reviewed BTC fee cap or cannot be cooperatively recovered",
+            );
+            return Decision::Abort;
         }
         // SET-64: everything that can still fail locally, before committing.
         let Some(draft) = self.draft.as_ref() else {
@@ -341,6 +365,16 @@ pub async fn start(
             return Err(silent_maker("quote", error));
         }
     };
+    if request
+        .reviewed
+        .as_ref()
+        .is_some_and(|(approved, _)| *approved != quote_json(&received))
+    {
+        client.close().await;
+        return Err(HarnessError::Refused(
+            "the maker quote changed; review a fresh quote".into(),
+        ));
+    }
     let quote = received.accept().map_err(|refusal| {
         HarnessError::Refused(format!("the maker's quote cannot be used: {refusal}"))
     })?;
@@ -406,6 +440,7 @@ pub async fn start(
             wallet,
             log,
             rate_per_kvb: rate,
+            maximum_btc_fee: request.reviewed.as_ref().map(|(_, cap)| *cap),
             draft: None,
             signed: None,
         };
@@ -525,6 +560,10 @@ pub fn quote_json(received: &eigenswap_net::client::ReceivedQuote) -> Value {
         "min_quantity_sat": quote.min_quantity,
         "max_quantity_sat": quote.max_quantity,
         "anti_spam_deposit_ratio": quote.refund_policy.anti_spam_deposit_ratio.to_string(),
+        "refund_policy": match quote.refund_policy.kind {
+            eigenswap_core::wire::quote::RefundPolicyKind::FullRefund => "Full refund",
+            eigenswap_core::wire::quote::RefundPolicyKind::PartialRefund => "Partial refund",
+        },
         "reserve_proof_present": quote.reserve_proof.is_some(),
         "usable": received.accept().is_ok(),
         "refusal": received.accept().err().map(|refusal| refusal.to_string()),

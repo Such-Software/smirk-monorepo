@@ -1,0 +1,208 @@
+//! Desktop test order entry point. The harness enforces both chain identities,
+//! authenticated maker identity, and loopback endpoints before handling test coins.
+use std::{path::Path, time::Instant};
+
+use eigenswap_regtest::{commands, store};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tauri::Manager;
+use tokio::sync::Mutex;
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
+enum OrderRequest {
+    Available,
+    Initialize {
+        electrum: String,
+        monerod: String,
+        maker: String,
+        peer: String,
+    },
+    Balance,
+    Quote,
+    Start {
+        quote_id: u32,
+        amount_sat: String,
+        max_btc_fee_sat: String,
+        destination: String,
+    },
+    Status,
+    Resume,
+}
+
+#[derive(Default)]
+struct Orders(Mutex<Review>);
+
+#[derive(Default)]
+struct Review {
+    id: u32,
+    terms: Option<(Instant, Value)>,
+}
+
+fn bounded_text(value: String, limit: usize) -> Result<String, String> {
+    if value.is_empty() || value.len() > limit || value.bytes().any(|b| !b.is_ascii_graphic()) {
+        return Err("Check the endpoint or address.".into());
+    }
+    Ok(value)
+}
+
+fn positive(value: &str) -> Result<u64, String> {
+    if value.len() <= 20 && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        if let Ok(value) = value.parse::<u64>() {
+            if value > 0 {
+                return Ok(value);
+            }
+        }
+    }
+    Err("Enter a positive whole number in satoshis.".into())
+}
+
+async fn run(dir: &Path, command: &str, parameters: &[String]) -> Result<Value, String> {
+    let path = dir
+        .to_str()
+        .ok_or("The test order directory is unavailable.")?;
+    let mut arguments = vec![command.into(), "--data-dir".into(), path.into()];
+    arguments.extend_from_slice(parameters);
+    let (_, report) = commands::execute(&arguments).await;
+    // All supported commands produce public reports. A failure can follow a
+    // broadcast, so return it to the UI with the order's durable identity.
+    Ok(report)
+}
+
+#[tauri::command]
+async fn order(
+    webview: tauri::Webview,
+    state: tauri::State<'_, Orders>,
+    request: OrderRequest,
+) -> Result<Value, String> {
+    let url = webview
+        .url()
+        .map_err(|_| "The wallet origin is unavailable.")?;
+    let local = (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
+        || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"));
+    if !local || webview.label() != "main" || webview.window().label() != "main" {
+        return Err("The bundled wallet must submit test orders.".into());
+    }
+    let dir = webview
+        .app_handle()
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "The test order directory is unavailable.")?
+        .join("eigen-private-chain");
+    let config = dir.join("config.json");
+    let swap = store::SwapDir::in_data_dir(&dir);
+    if matches!(request, OrderRequest::Available) {
+        return Ok(json!({"initialized": config.is_file(), "savedOrder": swap.has_record()}));
+    }
+    let mut approved = state
+        .0
+        .try_lock()
+        .map_err(|_| "A test order operation is still running.")?;
+    match request {
+        OrderRequest::Initialize {
+            electrum,
+            monerod,
+            maker,
+            peer,
+        } => {
+            if config.exists() || swap.has_record() {
+                return Err("This desktop test profile already has saved settings.".into());
+            }
+            let result = run(
+                &dir,
+                "init",
+                &[
+                    "--electrum".into(),
+                    bounded_text(electrum, 64)?,
+                    "--monerod".into(),
+                    bounded_text(monerod, 64)?,
+                    "--maker".into(),
+                    bounded_text(maker, 64)?,
+                    "--maker-peer-id".into(),
+                    bounded_text(peer, 128)?,
+                ],
+            )
+            .await?;
+            Ok(result)
+        }
+        OrderRequest::Balance => run(&dir, "balance", &[]).await,
+        OrderRequest::Quote if !swap.has_record() => {
+            approved.terms = None;
+            let mut result = run(&dir, "quote", &[]).await?;
+            if result.get("usable") == Some(&Value::Bool(true)) {
+                let mut terms = result.clone();
+                for key in ["command", "ok", "exit_code"] {
+                    terms
+                        .as_object_mut()
+                        .ok_or("Invalid quote report.")?
+                        .remove(key);
+                }
+                approved.id = approved
+                    .id
+                    .checked_add(1)
+                    .ok_or("Restart to review a new quote.")?;
+                approved.terms = Some((Instant::now(), terms));
+                result["quoteId"] = json!(approved.id);
+                for field in ["price_sat_per_xmr", "min_quantity_sat", "max_quantity_sat"] {
+                    result[field] = Value::String(result[field].to_string());
+                }
+            }
+            Ok(result)
+        }
+        OrderRequest::Start {
+            quote_id,
+            amount_sat,
+            max_btc_fee_sat,
+            destination,
+        } if !swap.has_record() => {
+            let amount = positive(&amount_sat)?;
+            let cap = positive(&max_btc_fee_sat)?;
+            let destination = bounded_text(destination, 128)?;
+            if approved.id != quote_id {
+                return Err("Review the current test quote first.".into());
+            }
+            let (at, quote) = approved
+                .terms
+                .take()
+                .ok_or("Review the current test quote first.")?;
+            if at.elapsed().as_secs() >= 180 {
+                return Err("The quote expired. Request a fresh quote.".into());
+            }
+            let price = quote["price_sat_per_xmr"]
+                .as_u64()
+                .ok_or("Invalid quote price.")?;
+            run(
+                &dir,
+                "swap",
+                &[
+                    "--amount-sat".into(),
+                    amount.to_string(),
+                    "--max-btc-fee-sat".into(),
+                    cap.to_string(),
+                    "--xmr-address".into(),
+                    destination,
+                    "--max-price-sat-per-xmr".into(),
+                    price.to_string(),
+                    "--reviewed-quote".into(),
+                    quote.to_string(),
+                    "--wait-secs".into(),
+                    "8".into(),
+                ],
+            )
+            .await
+        }
+        OrderRequest::Status => run(&dir, "status", &[]).await,
+        OrderRequest::Resume => run(&dir, "resume", &["--wait-secs".into(), "8".into()]).await,
+        _ => Err("Resume the existing test order in this desktop profile.".into()),
+    }
+}
+
+pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("eigen-regtest")
+        .setup(|app, _| {
+            app.manage(Orders::default());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![order])
+        .build()
+}

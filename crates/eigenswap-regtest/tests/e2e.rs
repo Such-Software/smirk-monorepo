@@ -318,6 +318,37 @@ async fn cancel_and_full_refund_with_a_zero_deposit_maker() {
         (0, Some(1_000_000), Some(true)),
         "{out}"
     );
+    let mut approved_quote = out;
+    for key in ["command", "ok", "exit_code"] {
+        approved_quote.as_object_mut().unwrap().remove(key);
+    }
+    let mut changed_quote = approved_quote.clone();
+    changed_quote["price_sat_per_xmr"] = serde_json::json!(1_000_001);
+    for (quote, fee_cap, refusal) in [
+        (changed_quote, "100000", "quote changed"),
+        (approved_quote.clone(), "1", "reviewed BTC fee cap"),
+    ] {
+        let (code, out) = rig
+            .cli(
+                "swap",
+                &[
+                    "--amount-sat",
+                    "1000000",
+                    "--xmr-address",
+                    XMR_ADDRESS,
+                    "--max-price-sat-per-xmr",
+                    "1000000",
+                    "--max-btc-fee-sat",
+                    fee_cap,
+                    "--reviewed-quote",
+                    &quote.to_string(),
+                ],
+            )
+            .await;
+        assert_eq!(code, 1, "{out}");
+        assert!(out["error"].as_str().unwrap().contains(refusal), "{out}");
+        assert!(rig.chain.lock().unwrap().broadcasts.is_empty());
+    }
     let (code, out) = rig.cli("status", &[]).await;
     assert_eq!((code, &out["swap"]), (0, &Value::Null), "{out}");
     let (code, out) = rig.cli("resume", &[]).await;
@@ -332,6 +363,12 @@ async fn cancel_and_full_refund_with_a_zero_deposit_maker() {
                 "1000000",
                 "--xmr-address",
                 XMR_ADDRESS,
+                "--max-price-sat-per-xmr",
+                "1000000",
+                "--max-btc-fee-sat",
+                "100000",
+                "--reviewed-quote",
+                &approved_quote.to_string(),
                 "--stop-after",
                 "btc-locked",
                 "--wait-secs",
@@ -909,6 +946,7 @@ async fn a_state_is_written_and_read_back_before_its_effects() {
         xmr_address: XMR_ADDRESS.into(),
         fee_estimate_per_kvb: None,
         price_limit: None,
+        reviewed: None,
         request_timeout: None,
         test_keys: None,
     };
@@ -1670,6 +1708,7 @@ async fn cancel_path_with_crash(crash: Option<u32>) -> (String, u32, usize) {
         xmr_address: XMR_ADDRESS.into(),
         fee_estimate_per_kvb: None,
         price_limit: None,
+        reviewed: None,
         request_timeout: None,
         test_keys: None,
     };
@@ -1746,6 +1785,7 @@ async fn a_lying_electrum_server_cannot_stop_the_cancel_and_refund() {
         xmr_address: XMR_ADDRESS.into(),
         fee_estimate_per_kvb: None,
         price_limit: None,
+        reviewed: None,
         request_timeout: None,
         test_keys: None,
     };
@@ -1960,6 +2000,7 @@ async fn captured(name: &str, change: impl FnOnce(&mut Behavior)) -> Captured {
         xmr_address: destination.address.clone(),
         fee_estimate_per_kvb: None,
         price_limit: None,
+        reviewed: None,
         request_timeout: Some(Duration::from_secs(2)),
         test_keys: Some(TestKeys {
             swap_id,
