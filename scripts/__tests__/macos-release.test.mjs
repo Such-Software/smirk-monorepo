@@ -15,11 +15,19 @@ function check(t, failure = '', managed = false) {
   mkdirSync(join(app, 'Contents/MacOS'), { recursive:true });
   if (managed) for (const name of ['smirk-desktop','smirk-connector']) {
     if (name === 'smirk-connector' && failure === 'missing-connector') continue;
-    writeFileSync(join(app,'Contents/MacOS',name), 'fixture', { mode:0o755 });
+    const executable = name === 'smirk-connector'
+      ? '#!/bin/sh\necho "usage: smirk-connector tor --state DIR --cache DIR" >&2\n[ "$FAIL_STEP" = connector-startup ] && exit 1\nexit 2\n'
+      : 'fixture';
+    writeFileSync(join(app,'Contents/MacOS',name), executable, { mode:0o755 });
   }
-  for (const tool of ['codesign', 'xcrun', 'spctl', 'lipo']) {
+  for (const tool of ['codesign', 'xcrun', 'spctl', 'lipo', 'otool']) {
     writeFileSync(join(directory, tool), `#!/usr/bin/env bash
 set -eu
+if [ '${tool}' = otool ]; then
+  echo 'smirk-connector:'
+  echo '  /usr/lib/libSystem.B.dylib (compatibility version 1.0.0)'
+  if [ "$FAIL_STEP" = connector-dependency ]; then echo '  /usr/local/lib/extra.dylib'; fi
+fi
 if [ '${tool}' = lipo ] && [ "$FAIL_STEP" != lipo ]; then echo "x86_64 arm64"; fi
 if [ "$FAIL_STEP" = '${tool}' ]; then echo 'fixture verification failure' >&2; exit 1; fi
 if [ '${tool}' = codesign ] && [ "$1" = --display ]; then
@@ -52,8 +60,9 @@ for (const failure of ['codesign', 'xcrun', 'spctl', 'wrong-team']) {
 }
 
 test('managed Tor verifies the wallet and nested connector on both architectures', (t) => {
-  assert.equal(check(t,'',true).status, 0);
-  for (const failure of ['missing-connector','connector-team','lipo']) {
+  const result = check(t,'',true);
+  assert.equal(result.status, 0, result.stderr);
+  for (const failure of ['missing-connector','connector-team','lipo','otool','connector-dependency','connector-startup']) {
     assert.notEqual(check(t,failure,true).status, 0, failure);
   }
 });
