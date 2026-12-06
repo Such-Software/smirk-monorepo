@@ -10,6 +10,7 @@ export interface ImportRestorePolicy {
     policy: 'existing-only' | 'create-only' | 'bounded' | 'unlimited' | 'unknown';
     maxDepthDays?: number;
     resumeSupported?: boolean;
+    heightSupported?: boolean;
   }>;
 }
 
@@ -18,6 +19,9 @@ const restoreNoticeStyle = { padding: 12, border: '1px solid var(--smirk-negativ
 const names: Record<RestoreAsset, string> = { xmr: 'Monero', wow: 'Wownero', grin: 'Grin' };
 
 function policyLabel(rule: ImportRestorePolicy['assets'][number]): string {
+  if (rule.heightSupported === false && rule.policy !== 'unknown') return rule.resumeSupported === false
+    ? 'Restore is unavailable for this asset on this server.'
+    : 'Only a saved scan can resume on this server.';
   switch (rule.policy) {
     case 'unknown': return 'Restore policy is unavailable. Custom historical scans are disabled.';
     case 'existing-only': return 'Only scan histories already admitted on this server can resume.';
@@ -74,7 +78,7 @@ export function ImportRestore({ policy, initial, onContinue, onBack, onRetryPoli
         if (rule.resumeSupported === false) { setError(`${names[asset]} saved scan origins cannot be verified on this server. Skip this asset or choose an updated server.`); return; }
         continue;
       }
-      if (!policy.planningSupported || (rule.policy !== 'bounded' && rule.policy !== 'unlimited')) {
+      if (!policy.planningSupported || rule.heightSupported === false || (rule.policy !== 'bounded' && rule.policy !== 'unlimited')) {
         setError(`${names[asset]} custom restore heights are disabled by this server.`); return;
       }
       const raw = heights[asset];
@@ -99,7 +103,7 @@ export function ImportRestore({ policy, initial, onContinue, onBack, onRetryPoli
       Wallet setup is already pending. Retry the saved choices; changing them requires an explicit recovery review.
     </p>}
     {policy?.assets.map(rule => {
-      const custom = policy.planningSupported && (rule.policy === 'bounded' || rule.policy === 'unlimited');
+      const custom = policy.planningSupported && rule.heightSupported !== false && (rule.policy === 'bounded' || rule.policy === 'unlimited');
       return <fieldset key={rule.asset} style={{ border: '1px solid var(--smirk-border)', background: 'var(--smirk-bg-elevated)', borderRadius: 'var(--smirk-radius-lg)', padding: 14, minWidth: 0, margin: 0 }}>
         <legend style={{ fontWeight: 600, padding: '0 4px' }}>{names[rule.asset]}</legend>
         <label htmlFor={`restore-mode-${rule.asset}`}>Scan source</label>

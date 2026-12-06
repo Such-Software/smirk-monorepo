@@ -51,8 +51,8 @@ export function buildKeysList(wallet: Pick<UnlockedWallet, 'keys'>) {
   ];
 }
 
-export function supportsRestorePlanning(caps: BackendCapabilities | null | undefined): boolean {
-  const p = caps?.restore?.planning;
+export function supportsRestorePlanning(caps: BackendCapabilities | null | undefined, asset?: RestoreAsset): boolean {
+  const p = caps?.restore?.planning ?? (asset === 'grin' ? undefined : caps?.restore?.cryptonote_planning);
   return p?.version === 1 && p.deferred_import === true && p.date_selection === false;
 }
 /** This narrow capability permits existing Grin history only. It grants no scan creation. */
@@ -88,7 +88,7 @@ function enabled(caps: BackendCapabilities): RestoreAsset[] {
   if (supportsRestorePlanning(caps)) {
     for (const asset of ASSETS) {
       const chain = caps.chains?.[asset];
-      if (!chain || typeof chain.enabled !== 'boolean' || (chain.enabled && (typeof chain.network !== 'string' || !chain.network))) throw new Error(`The server did not declare the ${asset.toUpperCase()} restore network and availability.`);
+      if (!chain || typeof chain.enabled !== 'boolean' || (chain.enabled && supportsRestorePlanning(caps, asset) && (typeof chain.network !== 'string' || !chain.network))) throw new Error(`The server did not declare the ${asset.toUpperCase()} restore network and availability.`);
     }
   }
   return ASSETS.filter(a => caps.chains?.[a]?.enabled !== false);
@@ -108,8 +108,8 @@ export async function importAuthMode(api: SmirkApi, identity: Identity, intent: 
   if (intent.kind !== 'import') return undefined;
   const pin = pinBackend(api);
   const caps = await capabilities(api, pin);
+  if (!supportsRestorePlanning(caps, 'grin') && enabled(caps).includes('grin') && !legacyGrinSelectionSupported(caps, intent)) throw new Error('This server cannot verify the requested Grin restore history. Skip Grin or choose a restore-capable server.');
   if (supportsRestorePlanning(caps)) return 'import';
-  if (enabled(caps).includes('grin') && !legacyGrinSelectionSupported(caps, intent)) throw new Error('This legacy server cannot verify Grin restore history. Skip Grin or choose a restore-capable server.');
   if (!restore.exists || restore.keysValid !== true || !identity.fingerprint
     || enabled(caps).some(a => intent.assets[a].kind === 'height')) {
     throw new Error('This server cannot safely import unknown history. Choose a restore-capable server or resume a matching registered wallet.');
@@ -129,7 +129,7 @@ export async function preflightImport(api: SmirkApi, identity: Identity, intent:
   const restore = needsHistory ? await requireRestoreState(api, identity) : { exists: false };
   pin.assertCurrent();
   if (!planningSupported && !restore.exists) throw new Error('This server cannot safely import an unknown wallet. Choose a restore-capable server.');
-  if (!planningSupported && enabled(caps).includes('grin') && !legacyGrinSelectionSupported(caps, intent)) throw new Error('This legacy server cannot verify Grin restore history. Skip Grin or choose a restore-capable server.');
+  if (!supportsRestorePlanning(caps, 'grin') && enabled(caps).includes('grin') && !legacyGrinSelectionSupported(caps, intent)) throw new Error('This legacy server cannot verify Grin restore history. Skip Grin or choose a restore-capable server.');
   for (const asset of enabled(caps)) {
     const s = intent.assets[asset];
     if (s.kind === 'skip') continue;
@@ -137,7 +137,7 @@ export async function preflightImport(api: SmirkApi, identity: Identity, intent:
       if (!restore.exists) throw new Error(`${asset.toUpperCase()} has no registered history on this server. Choose a permitted start height or another server.`);
       continue;
     }
-    if (!planningSupported) throw new Error('This server does not support explicit historical imports.');
+    if (!supportsRestorePlanning(caps, asset)) throw new Error('This server does not support explicit historical imports.');
     const r = await api.getRestoreLimits(asset); pin.assertCurrent();
     if (r.error || !r.data) throw new Error(`Could not check ${asset.toUpperCase()} restore limits. Retry before importing.`);
     validateLimits(r.data, asset, caps);
@@ -149,7 +149,7 @@ export async function preflightImport(api: SmirkApi, identity: Identity, intent:
   if (options.verifyRetainedGrin && intent.assets.grin.kind === 'resume' && enabled(caps).includes('grin')) {
     const key = options.grinRewindHash;
     if (!key) throw new Error('Grin scan identity is unavailable. Existing restore choices were not changed.');
-    if (planningSupported) {
+    if (supportsRestorePlanning(caps, 'grin')) {
       const result = await api.planWalletRestore({ selections: [{ asset: 'grin', mode: 'resume', scan_key: key }] }); pin.assertCurrent();
       const plan = result.data;
       if (result.error || !plan || plan.version !== 1 || plan.height_unit !== 'block-index' || !plan.backend_url
@@ -235,11 +235,21 @@ export async function planImportRestore(api: SmirkApi, wallet: UnlockedWallet, i
         identityDigest: digest(a, scanKey(a)), network: caps.chains?.[a]?.network ?? 'unknown', policy: Object.freeze({}) });
     }
   } else {
-    const selections = selected.map(asset => {
+    const plannedAssets = selected.filter(asset => supportsRestorePlanning(caps, asset));
+    if (selected.includes('grin') && !plannedAssets.includes('grin')) {
+      if (!legacyGrinSelectionSupported(caps, intent)) throw new Error('Grin retained-origin resume is unavailable.');
+      const key = scanKey('grin');
+      digest('grin', key);
+      const proof = await retainedGrinOrigin(api, pin, key);
+      assets.grin = Object.freeze({ asset: 'grin', mode: 'resume', startHeight: proof.startHeight,
+        grinCoverage: Object.freeze(proof), identityDigest: digest('grin', key),
+        network: caps.chains?.grin?.network ?? 'unknown', policy: Object.freeze({}) });
+    }
+    const selections = plannedAssets.map(asset => {
       const s = intent.assets[asset];
       if (s.kind === 'skip') throw new Error('Skipped asset entered restore planning.');
       digest(asset, scanKey(asset));
-      const viewKey = caps.restore?.planning?.privacy_view_key === true && asset !== 'grin'
+      const viewKey = (caps.restore?.planning ?? caps.restore?.cryptonote_planning)?.privacy_view_key === true && asset !== 'grin'
         ? bytesToHex(wallet.keys[asset].privateViewKey) : undefined;
       return { asset, mode: s.kind, scan_key: scanKey(asset),
         ...(viewKey !== undefined ? { view_key: viewKey } : {}),
@@ -250,10 +260,10 @@ export async function planImportRestore(api: SmirkApi, wallet: UnlockedWallet, i
       const r = result.data;
       if (result.error || !r || r.version !== 1 || r.height_unit !== 'block-index'
         || typeof r.backend_url !== 'string' || !r.backend_url || !Array.isArray(r.assets)
-        || r.assets.length !== selected.length) throw new Error('The selected server did not return a valid restore plan.');
+        || r.assets.length !== plannedAssets.length) throw new Error('The selected server did not return a valid restore plan.');
       backendIdentity = r.backend_url;
       for (const row of r.assets) {
-        if (!selected.includes(row.asset) || assets[row.asset]) throw new Error('The restore plan contains unexpected or duplicate assets.');
+        if (!plannedAssets.includes(row.asset) || assets[row.asset]) throw new Error('The restore plan contains unexpected or duplicate assets.');
         validatePlanRow(row, intent.assets[row.asset], caps);
         if (row.result !== 'permitted') {
           const reason = typeof row.blocked_reason === 'string' && BLOCK_REASONS.has(row.blocked_reason) ? ` (${row.blocked_reason})` : '';
@@ -330,7 +340,7 @@ export async function admitImportRestore(api: SmirkApi, wallet: UnlockedWallet, 
   for (const a of ASSETS) {
     const c = context.assets[a]; if (!c) continue;
     assertRestoreContext(context, api, wallet, grinRewindHash, false);
-    if (context.legacyReadOnly) {
+    if (context.legacyReadOnly || c.grinCoverage) {
       if (a === 'grin') {
         if (!supportsGrinRetainedOrigin(state.caps) || c.mode !== 'resume' || !validHeight(c.startHeight)) throw new Error('Grin retained-origin resume is unavailable.');
         const proof = await retainedGrinOrigin(api, state.pin, grinRewindHash!);
@@ -417,7 +427,8 @@ export async function admitCreatedWalletScans(api: SmirkApi, wallet: UnlockedWal
   assertCurrent();
   const caps = await capabilities(api, pin); assertCurrent();
   const selected = enabled(caps);
-  const planning = supportsRestorePlanning(caps);
+  // Mixed deployments preserve durable create origins for every legacy client.
+  const planning = supportsRestorePlanning(caps, 'grin');
   const legacyHeights = { ...options.startHeights };
   if (!planning && selected.length) {
     if (!options.retainStartHeight) throw new Error('Legacy scan creation requires durable origin storage. Retry Create completion.');

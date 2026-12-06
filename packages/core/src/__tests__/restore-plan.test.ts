@@ -528,3 +528,28 @@ test('legacy Create without retained-origin evidence never narrows a known older
   });
   assert.deepEqual(kept, []);
 });
+
+test('five-chain server plans XMR and WOW while retaining Grin generation evidence', async () => {
+  const { api, calls, caps } = fixture();
+  caps.restore!.cryptonote_planning = { ...caps.restore!.planning!, privacy_view_key: true };
+  delete caps.restore!.planning;
+  caps.features.grin_retained_origin_v2 = true;
+  caps.chains.grin.network = null;
+  let generation = 1;
+  api.getGrinRestoreOrigin = async () => ({ data: { version: 2, exists: true, start_height: 0, scan_height: 100,
+    scan_generation: generation, completed_scan_generation: generation } });
+  const plan = api.planWalletRestore;
+  api.planWalletRestore = async request => {
+    assert.deepEqual(request.selections.map(row => row.asset), ['xmr', 'wow']);
+    assert.ok(request.selections.every(row => row.view_key));
+    return plan(request);
+  };
+  await assert.rejects(preflightImport(api, identity, explicit()), /Grin/);
+  const intent = explicit();
+  intent.assets.grin = { kind: 'resume' };
+  await preflightImport(api, identity, intent, { verifyRetainedGrin: true, grinRewindHash: rewind });
+  const context = await planImportRestore(api, wallet, intent, { grinRewindHash: rewind });
+  generation++;
+  await assert.rejects(admitImportRestore(api, wallet, { userId: 'fixture', isNew: false }, context, rewind), /origin changed/);
+  assert.equal(calls.some(call => call.method === 'scan'), false);
+});
