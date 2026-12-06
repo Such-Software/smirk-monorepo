@@ -3,6 +3,7 @@ import { PRIVATE_USE, assertPrivateCapture } from './capture-policy.mjs';
 
 assertPrivateCapture();
 process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1';
+process.env.E2E_MIN_EXECUTED ??= 'selected';
 
 /** Actual extension storage, controller and WASM against isolated loopback API doubles. */
 export default defineConfig({
