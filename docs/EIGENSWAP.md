@@ -1,13 +1,14 @@
 # Eigenwallet XMR/BTC swap interoperability
 
-> Status: regtest taker, loopback maker discovery and desktop checkpoint inspection · Updated 2026-11-27 · Applies to: Smirk desktop and extension clients
+> Status: private-chain Desktop maker and taker settlement · Updated 2026-12-06 · Applies to: Smirk desktop and extension clients
 
 This document covers taking XMR/BTC offers from eigenwallet makers and making
 Smirk discoverable to eigenwallet takers on the same network. The behavioral specification
 lives in [`eigenswap/spec/`](eigenswap/spec/README.md).
 [Outbound streams](TRANSPORTS.md) owns how the wallet reaches a maker.
 [Peer-to-peer swaps](P2P_SWAPS.md) owns the shared interaction and recovery
-contract. The taker runs in the regtest harness. Production funding and desktop deadline monitoring remain under development.
+contract. The private-chain Desktop build runs both roles against the reference
+5.0.4 peer. Public wallet execution and offline deadline monitoring remain open.
 
 ## Decisions
 
@@ -16,10 +17,9 @@ contract. The taker runs in the regtest harness. Production funding and desktop 
   specification from it, implement from the specification alone, then compare
   the two for mismatches and for weaknesses on either side.
 - **Taker and maker roles.** The Smirk taker pays BTC and receives XMR. The
-  maker direction pays XMR and receives BTC. Its first implementation
-  registers an identity and serves zero-capacity quotes on loopback. A
-  funded maker still needs inventory reservation, setup, settlement and
-  deadline recovery.
+  maker pays XMR and receives BTC. A private Desktop maker opens a single
+  fixed-amount offer, reserves its local wallet inventory during setup, and
+  resumes from the encrypted order record after operator confirmation.
 - **Desktop first.** Swaps, the Tor client and the timelock watcher live in
   the desktop app. The extension reaches them in connected mode. An
   extension-only mode through a backend stream gateway is a later, additive
@@ -152,6 +152,29 @@ This flow is available only with `eigen-regtest` and
 uses a separate local profile. Release builds provide quote and checkpoint
 inspection.
 
+## Private-chain Desktop maker offers
+
+Open **Offer test XMR for BTC** on the welcome screen. Enter the XMR amount
+in piconero, the BTC lock amount in satoshis, the Bitcoin redeem address, the
+exclusive fakechain wallet address and the private service endpoints. Select
+**Create offer** after reviewing both amounts. The maker checks wallet identity,
+chain synchronization and unlocked inventory. Give the stock taker the displayed
+loopback address. The peer must share the private network namespace.
+
+One accepted setup consumes the offer. The maker persists the authenticated
+setup before confirming it to the stock taker. Desktop checks the Bitcoin lock
+before preparing the Monero payment. It saves exact signed chain effects before
+broadcast. After a restart the saved order opens for inspection. **Continue
+approved offer** resumes monitoring and the approved settlement or timeout
+recovery. A complete maker order has three Bitcoin redeem confirmations.
+
+On December 6 the Linux Desktop maker completed a 1 XMR for 1,000,000 sat order
+with the reference 5.0.4 taker after reopening its saved order. The independent
+Bitcoin wallet received 999,625 sat. The reference taker reported 992,917,100,000
+piconero after its sweep. The Linux Desktop taker also completed the reverse
+role against the reference maker and a separate recipient wallet confirmed
+the payout. Both private profiles used the actual bundled Desktop UI.
+
 ## Regtest execution checkpoints
 
 The loopback harness seals the full swap record, state and progress in one of
@@ -199,7 +222,7 @@ For a private registrar with a known peer ID, the same binary accepts
 `serve /ip4/127.0.0.1/tcp/PORT/p2p/RENDEZVOUS_PEER`. The maker stays up
 for 60 seconds, then requests deregistration. A killed process can leave a
 stale record until the registrar expires it. Both modes bind only loopback.
-The maker advertises no inventory and a stock UI may hide zero-capacity
+The discovery probe advertises no inventory and a stock UI may hide zero-capacity
 makers.
 
 The official 5.0.4 Linux registrar also accepted the signed Smirk maker
