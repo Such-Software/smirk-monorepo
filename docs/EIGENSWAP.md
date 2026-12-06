@@ -175,6 +175,14 @@ piconero after its sweep. The Linux Desktop taker also completed the reverse
 role against the reference maker and a separate recipient wallet confirmed
 the payout. Both private profiles used the actual bundled Desktop UI.
 
+At implementation commit 3f288408 one Linux executable completed both trade
+directions and both timeout recoveries. With the private maker offline, Desktop
+taker canceled its lock and recovered 999,700 sat. When a stock taker went
+offline after the Monero lock, Desktop maker reopened the expired order, sent
+the Bitcoin cancel and waited for the stock taker's full refund. The maker
+then recovered 992,917,100,000 piconero to its original wallet. Independent
+chain and receiving-wallet checks verified the returned outputs.
+
 ## Regtest execution checkpoints
 
 The loopback harness seals the full swap record, state and progress in one of
