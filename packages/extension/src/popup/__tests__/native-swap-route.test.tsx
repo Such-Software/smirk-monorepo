@@ -655,3 +655,16 @@ test('paired browser hands the selected second offer to the regular Desktop take
   assert.deepEqual(accepted,[offer(2).digest32]);
  }finally{if(previous)Object.defineProperty(globalThis,'chrome',previous);else Reflect.deleteProperty(globalThis,'chrome');}
 });
+
+test('a forward maker can review a longer unlock before reviewing the offer', async () => {
+ let starts = 0;
+ const ready = {...base(), availability: {state: 'ready' as const}, takerAuthoringAvailable: true,
+  onExtendUnlock: async () => {}, onInitialize: async () => { starts++; }};
+ show({...ready, walletExpiryMs: Date.now() + 60_000});
+ await flush();
+ assert.ok(isDisabled(byTestId(root, 'native-maker-initialize')!));
+ click(byTestId(root, 'native-maker-extend-unlock')!);
+ await flush();
+ assert.ok(byTestId(root, 'native-full-unlock'));
+ assert.equal(starts, 0);
+});

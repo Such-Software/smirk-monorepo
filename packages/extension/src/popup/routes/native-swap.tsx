@@ -129,7 +129,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const [sweepFee,setSweepFee]=useState<string>(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:''),[wowTransaction,setWowTransaction]=useState(''),[takerFee,setTakerFee]=useState<string>(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');
  useLayoutEffect(()=>{setSweepFee(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');setTakerFee(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');},[pair.id]);
  const validWowFee=(text:string)=>{try{const value=parseAmount(pair.privacy,text);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}};
- const reverseWalletReady=!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&Number.isSafeInteger(props.walletExpiryMs)
+ const swapWalletReady=!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&Number.isSafeInteger(props.walletExpiryMs)
   &&props.walletExpiryMs!==undefined&&props.walletExpiryMs-Date.now()>nativePairCompletionBudgetSeconds(pair)*1000;
  const [unlocking, setUnlocking] = useState(false), [message, setMessage] = useState<string | null>(null);
  const [publicOffer, setPublicOffer] = useState<PublicOfferDetails | null>(null);
@@ -445,7 +445,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     report(invoke(manager=>manager.requestReverseLeader(action,{scopeKey:view.scopeKey,revision:view.revision},id,fee?.toString())));}} />
     :view?.reverseRequester?<NativeReverseRequesterPanel view={view.reverseRequester} sourceAvailable={view.reverseAvailability.requester} onAction={(action,id)=>{if(view)report(invoke(manager=>manager.requestReverseRequester(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}} />
     :<div class="native-offer-browser"><h2>Offers</h2>
-     {view?.offerScan !== 'scanning' && <Button testid="reverse-browse-scan" disabled={!pairQualified||!props.reverseRequesterAvailable||!reverseWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseMaker)} onClick={()=>{if(!props.reverseRequesterAvailable||!reverseWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||view?.busy||view?.maker||view?.taker||view?.reverseMaker)return;cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanReverseOffers!(props.draft.relays,controller.signal));}}>Find offers</Button>}
+     {view?.offerScan !== 'scanning' && <Button testid="reverse-browse-scan" disabled={!pairQualified||!props.reverseRequesterAvailable||!swapWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseMaker)} onClick={()=>{if(!props.reverseRequesterAvailable||!swapWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||view?.busy||view?.maker||view?.taker||view?.reverseMaker)return;cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanReverseOffers!(props.draft.relays,controller.signal));}}>Find offers</Button>}
      {view?.offerScan==='scanning' && <Button variant="secondary" disabled={view.busy} onClick={()=>report(invoke(manager=>manager.stopOfferScan()))}>Stop search</Button>}
      <OfferSearchStatus state={view?.offerScan} count={view?.reverseOffers.length ?? 0}/>
      <details class="native-swap-card"><summary>Search settings</summary><div class="native-swap-stack">
@@ -453,10 +453,10 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
       {!props.draft.relays.length&&<p role="status">No compatible swap relay is selected. Enter one here before scanning.</p>}
      </div></details>
      {!props.reverseRequesterAvailable&&<p role="status">This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.</p>}
-     {props.reverseRequesterAvailable&&!reverseWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than {Math.ceil(nativePairCompletionBudgetSeconds(pair)/60)} minutes remaining.</p>}
+     {props.reverseRequesterAvailable&&!swapWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than {Math.ceil(nativePairCompletionBudgetSeconds(pair)/60)} minutes remaining.</p>}
      {props.reverseRequesterAvailable&&props.availability.state==='needs-full-unlock'&&<Button variant="secondary" onClick={startUnlock}>Unlock fully</Button>}
      {props.reverseRequesterAvailable&&props.availability.state==='needs-persistent-window'&&<Button variant="secondary" onClick={()=>report(props.onOpenPersistent)}>Open persistent wallet</Button>}
-     {props.reverseRequesterAvailable&&!reverseWalletReady&&!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&<Button variant="secondary" onClick={startExtend}>Keep wallet unlocked for this swap</Button>}
+     {props.reverseRequesterAvailable&&!swapWalletReady&&!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&<Button variant="secondary" onClick={startExtend}>Keep wallet unlocked for this swap</Button>}
      {view?.reverseOffers.map(offer=><article class="native-swap-card native-offer" key={offer.digest32} data-native-offer-digest={offer.digest32} data-native-offer-event={offer.eventId32} data-native-offer-id={offer.offerId28} data-native-offer-sender={offer.sender33}><NativeOfferAmounts pay={`${atomicToText(offer.proposal.amount_to,pair.utxo)} ${utxoSymbol}`} receive={`${atomicToText(offer.proposal.amount_from,pair.privacy)} ${privacySymbol}`}/>
       <p>Expires {new Date(Number(offer.validUntil)*1000).toLocaleString()}.</p><Button disabled={!view.reverseAvailability.requester||view.busy} onClick={()=>{if(view.reverseAvailability.requester&&!view.busy)report(invoke(manager=>manager.takeReverseOffer(offer.digest32,{scopeKey:view.scopeKey,revision:view.revision})));}}>Review and take offer</Button></article>)}
     </div>}
@@ -548,12 +548,12 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     {field('feeWow',`${privacySymbol} fee, ${privacySymbol} per 1000 bytes`)}{field('feeLtc',`${utxoSymbol} fee rate, sat/vB (up to 3 decimal places)`)}{field('offerSeconds','Public offer lifetime, seconds (at least 600)')}
     <label>Offer relays (one per line)<textarea style={relayStyle} rows={2} data-testid="reverse-maker-relays" value={props.draft.relays.join('\n')} maxLength={BASICSWAP_MAX_RELAYS * 2048 + BASICSWAP_MAX_RELAYS - 1} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=BASICSWAP_MAX_RELAYS&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label></div></details>
     {!props.reverseMakerAvailable&&<p role="status">This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.</p>}
-    {props.reverseMakerAvailable&&!reverseWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than {Math.ceil(nativePairCompletionBudgetSeconds(pair)/60)} minutes remaining.</p>}
+    {props.reverseMakerAvailable&&!swapWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than {Math.ceil(nativePairCompletionBudgetSeconds(pair)/60)} minutes remaining.</p>}
     {props.reverseMakerAvailable&&props.availability.state==='needs-full-unlock'&&<Button variant="secondary" onClick={startUnlock}>Unlock fully</Button>}
     {props.reverseMakerAvailable&&props.availability.state==='needs-persistent-window'&&<Button variant="secondary" onClick={()=>report(props.onOpenPersistent)}>Open persistent wallet</Button>}
-    {props.reverseMakerAvailable&&!reverseWalletReady&&!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&<Button variant="secondary" onClick={startExtend}>Keep wallet unlocked for this swap</Button>}
+    {props.reverseMakerAvailable&&!swapWalletReady&&!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&<Button variant="secondary" onClick={startExtend}>Keep wallet unlocked for this swap</Button>}
     {!amountsReady&&<p role="status" data-testid="reverse-maker-amounts-needed">{amountCheck.issues.length?'Fix the amount marked above to continue.':'Enter both amounts to continue.'}</p>}
-    <Button testid="reverse-maker-initialize" disabled={!amountsReady||!pairQualified||!props.reverseMakerAvailable||!reverseWalletReady||!props.onInitializeReverse||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseRequester)} onClick={()=>{if(amountsReady&&props.reverseMakerAvailable&&reverseWalletReady&&props.onInitializeReverse&&!view?.busy&&!view?.maker&&!view?.taker&&!view?.reverseRequester)report(props.onInitializeReverse);}}>Review and initialize offer</Button>
+    <Button testid="reverse-maker-initialize" disabled={!amountsReady||!pairQualified||!props.reverseMakerAvailable||!swapWalletReady||!props.onInitializeReverse||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseRequester)} onClick={()=>{if(amountsReady&&props.reverseMakerAvailable&&swapWalletReady&&props.onInitializeReverse&&!view?.busy&&!view?.maker&&!view?.taker&&!view?.reverseRequester)report(props.onInitializeReverse);}}>Review and initialize offer</Button>
    </>}
    {view?.reverseMaker&&!view.taker&&<>{['awaiting-intent','handoff-ready'].includes(view.reverseMaker.phase)&&<label>Maximum fee per {privacySymbol} transaction<input data-testid="reverse-maker-max-fee" style={inputStyle} value={view.reverseMaker.phase==='handoff-ready'&&view.reverseMakerMaxFeeAtoms?atomicToText(view.reverseMakerMaxFeeAtoms,pair.privacy):takerFee} inputMode="decimal" maxLength={32} disabled={view.reverseMaker.phase==='handoff-ready'} onInput={event=>setTakerFee(event.currentTarget.value)} /></label>}
     <NativeReverseMakerPanel view={view.reverseMaker} sourceAvailable={view.reverseAvailability.maker} canAcceptIntent={validWowFee(takerFee)} canHandoff={Boolean(view.reverseMakerMaxFeeAtoms&&/^[1-9][0-9]{0,19}$/.test(view.reverseMakerMaxFeeAtoms)&&BigInt(view.reverseMakerMaxFeeAtoms)<=0xffffffffffffffffn)} onAction={(action,id)=>{if(!view)return;
@@ -603,6 +603,8 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
       rows={2} style={relayStyle} />
     </label>
     <p>The authoring deadline is at most {props.takerAuthoringAvailable?'four hours':'30 minutes'} and never exceeds the wallet unlock. Consent delays can cause expiry.</p></div></details>
+    {props.takerAuthoringAvailable && props.onExtendUnlock && availability.state === 'ready' && !swapWalletReady &&
+     <Button testid="native-maker-extend-unlock" variant="secondary" onClick={startExtend}>Keep wallet unlocked for this swap</Button>}
     {draftError && amountCheck.issues.length===0 && (props.draft.sendLtc.trim()||props.draft.receiveWow.trim()) && <p role="status">{draftError}</p>}
     {amountCheck.issues.length>0 && <p role="status" data-testid="native-draft-amounts-needed">Fix the amount marked above to continue.</p>}
    </div>}
