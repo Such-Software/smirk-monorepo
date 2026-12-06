@@ -23,6 +23,7 @@ use libp2p::{
 
 type Upgrade = ReadyUpgrade<StreamProtocol>;
 
+#[derive(Debug)]
 pub struct AuthenticatedSetupStream {
     peer: PeerId,
     stream: Stream,
@@ -56,7 +57,7 @@ impl AuthenticatedSetupStream {
 
 /// A private fixture for one explicitly selected Noise-authenticated peer.
 pub struct SetupTransport {
-    expected_peer: PeerId,
+    expected_peer: Option<PeerId>,
     next: Option<AuthenticatedSetupStream>,
     #[cfg(test)]
     open: bool,
@@ -90,9 +91,20 @@ fn new_swarm(
 }
 
 impl SetupTransport {
+    /// Accept a counterparty on loopback for an explicitly opened offer.
+    /// The setup transcript binds each reservation to its Noise identity.
+    pub(crate) fn for_local_offer() -> Self {
+        Self {
+            expected_peer: None,
+            next: None,
+            #[cfg(test)]
+            open: false,
+        }
+    }
+
     fn pinned_to(peer: PeerId) -> Self {
         Self {
-            expected_peer: peer,
+            expected_peer: Some(peer),
             next: None,
             #[cfg(test)]
             open: false,
@@ -104,7 +116,7 @@ impl SetupTransport {
         peer: PeerId,
         address: &Multiaddr,
     ) -> Result<THandler<Self>, ConnectionDenied> {
-        if peer != self.expected_peer || !loopback_tcp(address) {
+        if self.expected_peer.is_some_and(|expected| expected != peer) || !loopback_tcp(address) {
             return Err(denied());
         }
         let protocol =
@@ -173,7 +185,9 @@ impl NetworkBehaviour for SetupTransport {
         addresses: &[Multiaddr],
         _: Endpoint,
     ) -> Result<Vec<Multiaddr>, ConnectionDenied> {
-        if peer.is_some_and(|peer| peer != self.expected_peer)
+        if self
+            .expected_peer
+            .is_some_and(|expected| peer.is_some_and(|actual| actual != expected))
             || addresses.is_empty()
             || addresses.iter().any(|address| !loopback_tcp(address))
         {
@@ -212,7 +226,7 @@ impl NetworkBehaviour for SetupTransport {
         #[cfg(test)]
         if std::mem::take(&mut self.open) {
             return Poll::Ready(ToSwarm::NotifyHandler {
-                peer_id: self.expected_peer,
+                peer_id: self.expected_peer.expect("test peer is pinned"),
                 handler: libp2p::swarm::NotifyHandler::Any,
                 event: Upgrade::new(StreamProtocol::new(SETUP_PROTOCOL_ID)),
             });

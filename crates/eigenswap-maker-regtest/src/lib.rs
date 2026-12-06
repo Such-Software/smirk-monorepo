@@ -8,3 +8,5 @@ pub mod inventory;
 pub mod setup;
 pub mod stream;
 pub mod transport;
+
+pub mod offer;

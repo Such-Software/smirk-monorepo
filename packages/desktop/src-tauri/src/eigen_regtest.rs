@@ -2,6 +2,7 @@
 //! authenticated maker identity, and loopback endpoints before handling test coins.
 use std::{path::Path, time::Instant};
 
+use eigenswap_maker_regtest::offer::{self, Offer};
 use eigenswap_regtest::{commands, store};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -12,6 +13,18 @@ use tokio::sync::Mutex;
 #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
 enum OrderRequest {
     Available,
+    MakerStatus,
+    ContinueOffer,
+    CreateOffer {
+        electrum: String,
+        monerod: String,
+        wallet_rpc: String,
+        wallet_address: String,
+        bitcoin_address: String,
+        listen_port: u16,
+        bitcoin_sat: String,
+        monero_piconero: String,
+    },
     Initialize {
         electrum: String,
         monerod: String,
@@ -31,7 +44,76 @@ enum OrderRequest {
 }
 
 #[derive(Default)]
-struct Orders(Mutex<Review>);
+struct Orders(Mutex<Review>, Mutex<MakerWorker>);
+
+#[derive(Default)]
+struct MakerWorker {
+    task: Option<tokio::task::JoinHandle<Result<(), String>>>,
+    failure: Option<String>,
+}
+impl MakerWorker {
+    async fn dispatch(&mut self, dir: &Path, request: OrderRequest) -> Result<Value, String> {
+        if self.task.as_ref().is_some_and(|t| t.is_finished()) {
+            if let Some(done) = self.task.take() {
+                self.failure = match done.await {
+                    Ok(Ok(())) => None,
+                    Ok(Err(msg)) => Some(msg),
+                    Err(_) => Some("The private maker worker stopped.".into()),
+                };
+            }
+        }
+        let start = match request {
+            OrderRequest::CreateOffer {
+                electrum,
+                monerod,
+                wallet_rpc,
+                wallet_address,
+                bitcoin_address,
+                listen_port,
+                bitcoin_sat,
+                monero_piconero,
+            } => Some(Some(Offer {
+                electrum: bounded_text(electrum, 64)?,
+                monerod: bounded_text(monerod, 64)?,
+                wallet_rpc: bounded_text(wallet_rpc, 64)?,
+                wallet_address: bounded_text(wallet_address, 128)?,
+                bitcoin_address: bounded_text(bitcoin_address, 128)?,
+                listen_port,
+                bitcoin_sat: positive(&bitcoin_sat)?,
+                monero_piconero: positive(&monero_piconero)?,
+            })),
+            OrderRequest::ContinueOffer => Some(None),
+            OrderRequest::MakerStatus => None,
+            _ => return Err("Unknown maker operation.".into()),
+        };
+        if let Some(terms) = start {
+            if self.task.is_some() {
+                return Err("The approved maker offer is already running.".into());
+            }
+            let path = dir.to_owned();
+            self.failure = None;
+            self.task = Some(tokio::spawn(async move {
+                offer::serve(&path, terms).await.map_err(|e| e.to_string())
+            }));
+        }
+        let stored = dir
+            .join("offer.json")
+            .try_exists()
+            .map_err(|_| "Private offer storage is unavailable.")?;
+        let path = dir.join("status.json");
+        let status = if path
+            .try_exists()
+            .map_err(|_| "Private offer status is unavailable.")?
+        {
+            store::read_json(&path).map_err(|_| "The saved maker status could not be read.")?
+        } else {
+            Value::Null
+        };
+        Ok(
+            json!({"makerSaved":stored,"makerRunning":self.task.is_some(),"makerError":self.failure,"makerReport":status}),
+        )
+    }
+}
 
 #[derive(Default)]
 struct Review {
@@ -89,6 +171,17 @@ async fn order(
         .app_local_data_dir()
         .map_err(|_| "The test order directory is unavailable.")?
         .join("eigen-private-chain");
+    if matches!(
+        request,
+        OrderRequest::MakerStatus | OrderRequest::ContinueOffer | OrderRequest::CreateOffer { .. }
+    ) {
+        return state
+            .1
+            .lock()
+            .await
+            .dispatch(&dir.join("offer"), request)
+            .await;
+    }
     let config = dir.join("config.json");
     let swap = store::SwapDir::in_data_dir(&dir);
     if matches!(request, OrderRequest::Available) {

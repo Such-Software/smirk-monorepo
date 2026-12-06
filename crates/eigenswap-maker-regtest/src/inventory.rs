@@ -234,6 +234,29 @@ impl Inventory {
         Ok(())
     }
 
+    /// Recover the one counterparty authorized by a fixed-amount local offer.
+    /// Unfinished setup has no acknowledged commitment and can be retired.
+    pub(crate) fn recover_offer(&mut self) -> Result<Option<(SwapId, PeerId)>, InventoryError> {
+        let mut active = None;
+        for (encoded, row) in self.read()?.orders {
+            if row.stage == ReservationStage::Aborted {
+                continue;
+            }
+            let id = SwapId::from_bytes(
+                eigenswap_regtest::hex::decode_array(&encoded).ok_or(InventoryError::Corrupt)?,
+            );
+            let peer = row.peer.parse().map_err(|_| InventoryError::Corrupt)?;
+            if row.stage == ReservationStage::Setup && !self.archive_path(&id).try_exists()? {
+                self.abort_setup(&id, &peer)?;
+                continue;
+            }
+            if active.replace((id, peer)).is_some() {
+                return Err(InventoryError::Corrupt);
+            }
+        }
+        Ok(active)
+    }
+
     pub fn reservation(&self, id: &SwapId) -> Result<Option<Reservation>, InventoryError> {
         Ok(self.read()?.orders.remove(&id_text(id)))
     }

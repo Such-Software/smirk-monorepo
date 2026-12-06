@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'preact/hooks';
 
 export interface EigenOrderReport {
+  makerSaved?: boolean;
+  makerRunning?: boolean;
+  makerError?: string;
+  makerReport?: { stage: string; peer: string; listenPort: number; orderId?: string };
   initialized?: boolean;
   savedOrder?: boolean;
   ok?: boolean;
@@ -86,7 +90,7 @@ export function EigenRegtestPanel() {
     if (next.savedOrder) setReport(await perform({ action: 'status' }));
   }
 
-  return <details class="native-swap-card" onToggle={e => {
+  return <><details class="native-swap-card" onToggle={e => {
     if (e.currentTarget.open && !profile) void run(readProfile);
   }}>
     <summary>EigenSwap private-chain test order</summary>
@@ -156,5 +160,69 @@ export function EigenRegtestPanel() {
     {waitingFor && <p role="status">{waitingFor}</p>}
     {busy && <p role="status">Checking private-chain order…</p>}
     {error && <p role="alert">{error}</p>}
+  </details><EigenMakerPanel call={call} /></>;
+}
+
+function EigenMakerPanel({call}: {call: OrderInvoke}) {
+  const [open, setOpen] = useState(false);
+  const [status, setStatus] = useState<EigenOrderReport>();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function refresh() {
+      try {
+        const next = await call({action:'maker-status'});
+        if (active) setStatus(next);
+      } catch {
+        if (active) setFailure('Could not read the private maker profile.');
+      } finally {
+        if (active) timer=setTimeout(() => void refresh(), 1500);
+      }
+    }
+    void refresh();
+    return () => {active=false; clearTimeout(timer);};
+  }, [open, call]);
+  async function submit(request: Record<string,string|number>) {
+    if (busy) return;
+    setBusy(true);
+    setFailure('');
+    try { setStatus(await call(request)); }
+    catch (cause) {setFailure(typeof cause==='string'?cause:'Could not start this offer.');}
+    finally {setBusy(false);}
+  }
+  const report=status?.makerReport;
+  return <details class="native-swap-card" onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary>Offer test XMR for BTC</summary>
+    {status && !status.makerSaved && !status.makerRunning && <form class="native-swap-stack" onSubmit={event=>{
+      event.preventDefault();
+      const fields=new FormData(event.currentTarget);
+      void submit({...Object.fromEntries(Array.from(fields.entries(),([k,v])=>[k,String(v).trim()])), action:'create-offer',listen_port:Number(fields.get('listen_port'))});
+    }}>
+      <label>Offer Monero (piconero)<input name="monero_piconero" required inputMode="numeric" pattern="[1-9][0-9]*" /></label>
+      <label>Bitcoin lock to receive (sat, before redeem fee)<input name="bitcoin_sat" required inputMode="numeric" pattern="[1-9][0-9]*" /></label>
+      <label>Receive Bitcoin at (regtest)<input name="bitcoin_address" required maxLength={128}/></label>
+      <label>Maker fakechain wallet primary address<input name="wallet_address" required maxLength={128}/></label>
+      <label>Fakechain wallet RPC<input name="wallet_rpc" required maxLength={64}/></label>
+      <label>Monero fakechain daemon<input name="monerod" required maxLength={64}/></label>
+      <label>Bitcoin regtest Electrum<input name="electrum" required maxLength={64}/></label>
+      <label>Local offer port<input name="listen_port" type="number" required min="1" max="65535" /></label>
+      <p>One taker can fill these terms. Desktop verifies its Bitcoin lock before paying from the selected test wallet. Keep Desktop open to settle or recover the order.</p>
+      <label><input type="checkbox" required /> I approve these amounts, my Bitcoin destination and automatic settlement. The Monero lock fee is capped at 0.003 XMR.</label>
+      <button type="submit" disabled={busy}>Create offer</button>
+    </form>}
+    {status?.makerRunning && !report && <p role="status">Checking the private chains and available balance…</p>}
+    {status?.makerRunning && report && <>
+      <p role="status">{report.stage}</p>
+      {report.stage==='Offer open' && <p>Local maker address <code>/ip4/127.0.0.1/tcp/{report.listenPort}/p2p/{report.peer}</code></p>}
+    </>}
+    {report?.orderId && <p>Saved order {report.orderId}</p>}
+    {status?.makerSaved && !status.makerRunning && <>
+      <p>Saved offer · {report?.stage ?? 'Status unavailable'}. The maker is offline.</p>
+      <button type="button" disabled={busy} onClick={()=>void submit({action:'continue-offer'})}>Continue approved offer</button>
+    </>}
+    {(failure || status?.makerError) && <p role="alert">{failure || status?.makerError}</p>}
   </details>;
 }
