@@ -526,9 +526,9 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
  }
  phase='owned-retirement';
  for(const fault of ['none','dispose','native','free']){
-  current=await create();const original=current.session,dispose=original.dispose,storageGet=storage.get.bind(storage);
+  current=await create();const original=current.session,dispose=original.dispose,readPresence=storage.readPresence.bind(storage);
   let enteredCapture,releaseCapture;const captureBegan=new Promise(resolve=>{enteredCapture=resolve;}),captureGate=new Promise(resolve=>{releaseCapture=resolve;});
-  storage.get=async key=>{if(key===core.BACKEND_CONFIG_KEY){enteredCapture();await captureGate;}return storageGet(key);};
+  storage.readPresence=async key=>{if(key===core.BACKEND_CONFIG_KEY){enteredCapture();await captureGate;}return readPresence(key);};
   let releaseNative,nativeDone=false,frees=0,operationDone=false,earlyFree=false,reentered,handle,previewCalls=0,watchCalls=0;const readCalls=calls;
   const nativeGate=new Promise(resolve=>{releaseNative=resolve;});
   const future=String(Math.floor(Date.now()/1000)+600),metadata=JSON.stringify({schema:1,tag:'leader-settlement',session32:'11'.repeat(32),graphDigest32:'22'.repeat(32),capsuleDigest32:'33'.repeat(32),unsignedLockTxid:'44'.repeat(32),watchAcknowledged:false,messageExpiresAt:{msg4:future,msg5:future},fundingValidUntil:future,wowWatchAddress:'W'.repeat(97),wowRestoreOrigin:'100'});
@@ -540,7 +540,7 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
   const rejected=assert.rejects(operation,e=>e.cause==='wallet');await captureBegan;
   const closing=handle.close(),retired=assert.rejects(closing,e=>e.cause==='retirement');assert.equal(closing,reentered);assert.equal(handle.close(),closing);
   releaseNative();await Promise.resolve();assert.equal(frees,0);releaseCapture();await rejected;await retired;
-  assert.equal(frees,1);assert.equal(earlyFree,false);assert.equal(previewCalls,0);assert.equal(watchCalls,0);assert.equal(calls,readCalls);storage.get=storageGet;
+  assert.equal(frees,1);assert.equal(earlyFree,false);assert.equal(previewCalls,0);assert.equal(watchCalls,0);assert.equal(calls,readCalls);storage.readPresence=readPresence;
  }
  phase='backup-owned-cleanup';
  {

@@ -64,7 +64,7 @@ let previousRaf: typeof hookOptions.requestAnimationFrame;
 before(async () => {
   (chrome as unknown as { runtime: { getURL: (path: string) => string } }).runtime = { getURL: (path) => path };
   // finish() closes the window shortly after writing the result.
-  (globalThis as { window?: unknown }).window = { close() {} };
+  (globalThis as { window?: unknown }).window = Object.assign(new EventTarget(), { close() {} });
   await initialize(await readFile(new URL('../../../../../crates/smirk-wasm/pkg/smirk_wasm_bg.wasm', import.meta.url)));
 });
 
