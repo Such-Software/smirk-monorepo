@@ -196,7 +196,7 @@ export function GrinRequestWizard(props: GrinRequestWizardProps) {
       {step === 1 && fields.amountText !== undefined && (
         ((fields.grinLegacyPending || fields.grinLegacyPreserved) ? <div><p>{fields.grinLegacyPreserved ? 'This saved exchange is preserved for inspection. Its earlier signing history is unknown.' : 'This saved exchange needs verified migration. Its original state is preserved.'}</p>
           {!fields.grinLegacyPreserved && props.onMigrate && <Button testid="grin-migrate" onClick={() => { void props.onMigrate!().catch(() => setResumeError('The original exchange was preserved. Wallet ownership or storage could not be verified.')); }}>Preserve saved exchange</Button>}</div> : ['response_bound', 'signed', 'submission_intent', 'submission_unknown', 'submitted'].includes(fields.phase ?? '') ?
-          <div data-testid="grin-status"><p>{fields.phase === 'submitted' ? 'Submitted. Confirmation pending.' : fields.phase === 'response_bound' ? 'The accepted response is retained. Finalization requires your consent.' : 'Submission is unknown. The exact transaction is preserved.'}</p>
+          <div data-testid="grin-status"><p>{fields.phase === 'submitted' ? 'Submitted. Confirmation pending.' : fields.phase === 'response_bound' ? 'The accepted response is retained. Finalization requires your consent.' : fields.phase === 'signed' ? 'The transaction is signed and ready to submit.' : 'Submission is unknown. The exact transaction is preserved.'}</p>
             {fields.sessionRef && props.onContinue && fields.phase === 'response_bound' && <Button testid="grin-continue" onClick={async () => {
               const result = await props.onContinue!(fields.sessionRef!);
               if (result.ok) await wizard.patchFields({ phase: result.phase, lastKernelExcessHex: result.kernel_excess_hex });
@@ -206,7 +206,7 @@ export function GrinRequestWizard(props: GrinRequestWizardProps) {
               const result = await props.onRetry!(fields.sessionRef!);
               if (result.ok) await wizard.patchFields({ phase: result.phase, lastKernelExcessHex: result.kernel_excess_hex });
               else await wizard.patchFields({ exchangeError: result.error });
-            }}>Retry exact transaction</Button>}
+            }}>{fields.phase === 'signed' ? 'Submit signed transaction' : 'Retry exact transaction'}</Button>}
             {fields.exchangeError && <p>{fields.exchangeError}</p>}
           </div> : <Exchange
           assetId={props.assetId}
