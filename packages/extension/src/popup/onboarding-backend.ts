@@ -144,7 +144,7 @@ export function onboardingImportPolicy(caps: BackendCapabilities): ImportRestore
       assets.push({ asset, policy: 'unknown' });
       continue;
     }
-    assets.push({ asset, policy: rule.policy, ...(asset === 'grin' && !supported && !supportsGrinRetainedOrigin(caps) ? { resumeSupported: false } : {}), ...(rule.policy === 'bounded' && Number.isSafeInteger(rule.max_depth_days) && (rule.max_depth_days ?? 0) > 0
+    assets.push({ asset, policy: rule.policy, ...(!supportsRestorePlanning(caps, asset) ? { heightSupported: false } : {}), ...(asset === 'grin' && !supportsRestorePlanning(caps, asset) && !supportsGrinRetainedOrigin(caps) ? { resumeSupported: false } : {}), ...(rule.policy === 'bounded' && Number.isSafeInteger(rule.max_depth_days) && (rule.max_depth_days ?? 0) > 0
       ? { maxDepthDays: rule.max_depth_days! } : {}) });
   }
   return { planningSupported: supported, assets };
