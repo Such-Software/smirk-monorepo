@@ -72,7 +72,14 @@ impl WalletObserver {
         let address = self
             .call("get_address", json!({"account_index": 0}))
             .await?;
-        let height = self.call("get_height", json!({})).await?;
+        if address["address"].as_str() != Some(self.expected_primary_address.as_str()) {
+            return Err(WalletRpcError::Unknown);
+        }
+        let mut height = self.call("get_height", json!({})).await?;
+        if height["height"].as_u64().is_some_and(|h| h < before.height) {
+            self.call("refresh", json!({})).await?;
+            height = self.call("get_height", json!({})).await?;
+        }
         let balance = self
             .call("get_balance", json!({"account_index": 0, "strict": true}))
             .await?;
