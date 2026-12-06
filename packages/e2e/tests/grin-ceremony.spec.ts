@@ -98,7 +98,7 @@ test.beforeAll(async () => {
       if (holdBroadcast) {
         holdBroadcast = false;
         response.writeHead(200, { 'content-type': 'application/json', 'access-control-allow-origin': '*' });
-        response.flushHeaders(); response.write('{"success":');
+        response.flushHeaders(); response.write('{"ok":');
         releaseBroadcast = () => response.end('true}'); broadcastEntered?.(); return;
       }
       if (dropNext) {
@@ -108,7 +108,7 @@ test.beforeAll(async () => {
         response.flushHeaders(); response.write('{');
         setTimeout(() => response.destroy(), 10); return;
       }
-      json(response, { success: true }); return;
+      json(response, { ok: true }); return;
     }
     unexpected++; json(response, { error: 'Unlisted fixture route' }, 404);
   })().catch(() => { unexpected++; if (!response.headersSent) json(response, { error: 'Fixture request refused' }, 400); else response.destroy(); }); });

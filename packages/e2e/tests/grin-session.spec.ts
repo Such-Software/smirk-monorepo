@@ -24,7 +24,7 @@ test.beforeAll(async () => {
         if (!id || !/^[0-9a-f-]{36}$/.test(id)) { response.statusCode = 400; response.end(); return; }
         const prior = broadcastProof.get(id);
         broadcastProof.set(id, { digest: createHash('sha256').update(body).digest('hex'), count: (prior?.count ?? 0) + 1 });
-        response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ success: true }));
+        response.setHeader('content-type', 'application/json'); response.end(JSON.stringify({ ok: true }));
       });
     } else if (request.url?.startsWith('/broadcast-proof/')) {
       response.setHeader('content-type', 'application/json'); response.end(JSON.stringify(broadcastProof.get(request.url.slice('/broadcast-proof/'.length)) ?? null));
