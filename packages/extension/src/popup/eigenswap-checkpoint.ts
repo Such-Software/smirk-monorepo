@@ -1,4 +1,4 @@
-import type { UnlockedWallet, WalletKeystore } from '@smirk/core';
+import { readEigenBitcoinCoins, type UnlockedWallet, type WalletKeystore } from '@smirk/core';
 import { approvedFundingSigner, privateChainBitcoinAddress, privateChainPublicKey } from './eigenswap-funding';
 import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
@@ -84,6 +84,17 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
   let fundingPublic: string | undefined;
   return {
     walletId: fp,
+    async availableBitcoinFunding() {
+      check();
+      const lease = await owner.beginUtxoSpend(wallet,'btc');
+      try {
+        const {readUtxoScan} = await import('./receive-utxo');
+        const scan = await readUtxoScan(wallet,'btc',lease);
+        const coins = await readEigenBitcoinCoins(wallet,lease,scan?.refs);
+        check();
+        return coins.slice(0,25).reduce((sum,c)=>sum+BigInt(c.value),0n).toString();
+      } finally {await lease.close();}
+    },
     fundingPublicKey: () => { const seed = check(); return fundingPublic ??= privateChainPublicKey(seed); },
     payoutAddresses: () => {
       const seed = check();

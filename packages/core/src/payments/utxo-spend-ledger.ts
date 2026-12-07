@@ -79,7 +79,8 @@ export interface LtcSpendPlan {
   readonly asset?: 'btc';
   readonly schema: 1;
   readonly version: 2;
-  readonly lockTime: 0;
+  readonly lockTime: number;
+  readonly eigenLock?: Readonly<{swapId: string; makerKey: string; takerKey: string; returnScript: string}>;
   readonly inputs: readonly LtcPlanInput[];
   readonly outputs: readonly Readonly<{
     script: string;
@@ -134,7 +135,7 @@ export function createLtcSpendPlan(args: {
 export function createUtxoSpendPlan(asset:NativeUtxoAsset,args:Omit<Parameters<typeof createLtcSpendPlan>[0],'asset'>):LtcSpendPlan { return createLtcSpendPlan({...args,asset:utxoLedgerAsset(asset)}); }
 export function validateLtcSpendPlan(value: unknown): LtcSpendPlan {
   const p = plain(value),asset=utxoRecordAsset(value),maximum=asset==='btc'?2100000000000000:MONEY;
-  if (p.schema !== 1 || p.version !== 2 || p.lockTime !== 0 || !Array.isArray(p.inputs) || p.inputs.length < 1 || p.inputs.length > 4096
+  if (p.schema !== 1 || p.version !== 2 || !integer(p.lockTime, 499999999) || !Array.isArray(p.inputs) || p.inputs.length < 1 || p.inputs.length > 4096
     || !Array.isArray(p.outputs) || p.outputs.length < 1 || p.outputs.length > 3 || !amount(p.amountAtoms) || BigInt(p.amountAtoms) === 0n || !amount(p.feeAtoms)
     || typeof p.feeRate !== 'number' || !Number.isFinite(p.feeRate) || p.feeRate <= 0)
     return fail('invalid_plan');
@@ -159,11 +160,24 @@ export function validateLtcSpendPlan(value: unknown): LtcSpendPlan {
       script: o.script, valueAtoms: o.valueAtoms
     });
   });
+  let eigenLock: LtcSpendPlan['eigenLock'];
+  if (p.eigenLock !== undefined) {
+    const e = plain(p.eigenLock);
+    const compressed = (v: unknown): v is string => typeof v === 'string' && /^(02|03)[0-9a-f]{64}$/.test(v) && secp256k1.utils.isValidPublicKey(hexToBytes(v));
+    if (asset !== 'btc' || !p.lockTime || typeof e.swapId !== 'string' || !/^[0-9a-f]{32}$/.test(e.swapId)
+      || !compressed(e.makerKey) || !compressed(e.takerKey) || e.makerKey === e.takerKey
+      || typeof e.returnScript !== 'string' || !/^0014[0-9a-f]{40}$/.test(e.returnScript)
+      || inputs.length > 25 || inputs.some(i => i.sequence !== 0xfffffffd) || outputs.length > 2
+      || (outputs.length === 2 && outputs[1]!.script !== e.returnScript)) return fail('invalid_eigen_lock');
+    const witness = hexToBytes('21' + e.makerKey + 'ad21' + e.takerKey + 'ac');
+    if (outputs[0]!.script !== '0020' + digest(witness) || p.feeAtoms === '0') return fail('invalid_eigen_lock');
+    eigenLock = Object.freeze({swapId:e.swapId, makerKey:e.makerKey, takerKey:e.takerKey, returnScript:e.returnScript});
+  } else if (p.lockTime !== 0) return fail('invalid_plan');
   const total = inputs.reduce((s, i) => s + BigInt(i.valueAtoms), 0n), paid = outputs.reduce((s, o) => s + BigInt(o.valueAtoms), 0n);
   if (total > BigInt(maximum) || paid > total || total - paid !== BigInt(p.feeAtoms) || outputs[0]!.valueAtoms !== p.amountAtoms)
     return fail('plan_totals');
   return Object.freeze({
-    ...utxoAssetHeader(asset), schema: 1, version: 2, lockTime: 0, inputs: Object.freeze(inputs), outputs: Object.freeze(outputs), amountAtoms: p.amountAtoms, feeAtoms: p.feeAtoms, feeRate: p.feeRate
+    ...utxoAssetHeader(asset), schema: 1, version: 2, lockTime: p.lockTime as number, ...(eigenLock ? {eigenLock} : {}), inputs: Object.freeze(inputs), outputs: Object.freeze(outputs), amountAtoms: p.amountAtoms, feeAtoms: p.feeAtoms, feeRate: p.feeRate
   });
 }
 export function validateSignedLtcPlan(plan: LtcSpendPlan, wire: string): {
@@ -783,7 +797,7 @@ export async function withUtxoBookMutation<T>(storage: PlatformStorage, fingerpr
 export interface LtcSpendOperation {
   readonly id: string;
   readonly planDigest: string;
-  submit(wire: string): Promise<{
+  submit(wire: string, persistEigenRecovery?: (wire:string,txid:string)=>Promise<void>): Promise<{
     ok: boolean;
     txid: string;
     error?: string;
@@ -1225,8 +1239,9 @@ class Session {
           op.state = 'ReleasedBeforeIntent';
         });
       },
-      submit: async (wire: string) => {
+      submit: async (wire: string, persistEigenRecovery?: (wire:string,txid:string)=>Promise<void>) => {
         this.current();
+        if (Boolean(plan.eigenLock) !== (typeof persistEigenRecovery==='function')) return fail('eigen_recovery_required');
         if (attempted)
           return fail('submission_already_reserved');
         attempted = true;
@@ -1242,14 +1257,22 @@ class Session {
         this.current();
         let submitted = false;
         let relayWarning: string | undefined;
+        let recoveryPending = Boolean(persistEigenRecovery);
         try {
+          if (persistEigenRecovery) {
+            await bounded(persistEigenRecovery(wire,actual.txid),10000);
+            this.current();
+            recoveryPending = false;
+          }
           const response = await bounded(broadcast(wire), 10000);
           submitted = !response.error && response.data?.txid === actual.txid;
           relayWarning = response.relayWarning;
         }
         catch { /* Retain the exact intent. */ }
         const unverified = {
-          ok: false, txid: actual.txid, error: 'Payment submission outcome unknown; retained intent requires reconciliation.',
+          ok: false, txid: actual.txid, error: recoveryPending
+            ? 'The swap recovery checkpoint could not be confirmed. The wallet retained the signed lock for reconciliation.'
+            : 'Payment submission outcome unknown; retained intent requires reconciliation.',
           ...(relayWarning ? { relayWarning } : {}),
         };
         try {

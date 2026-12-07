@@ -117,3 +117,5 @@ export { BASICSWAP_MIN_AMOUNT_ATOMS, BASICSWAP_DECIMALS, NATIVE_MAX_UTXO_ATOMS, 
 export type { BasicSwapFloorAsset, SwapAmountSide, SwapAmountIssue } from './swaps/basicswap/offer-amount-limits';
 export type { NativeChainPair, NativeUtxoAsset, NativePrivacyAsset, NativePairId, NativePairDirection, NativePairRole } from './swaps/basicswap/chain-pair';
 export type {NativeSwapDeadlineObservation,SwapReminderState,SwapReminderClock,NativeRefundTiming,NativeAutoRecoveryAction} from "./swaps/basicswap/deadline-observation";
+
+export { readEigenBitcoinCoins, reserveEigenBitcoinLock } from './payments/eigen-btc-funding';

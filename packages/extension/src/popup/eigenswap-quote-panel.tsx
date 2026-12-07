@@ -24,7 +24,8 @@ function quoteError(error: unknown): string {
   return 'Could not read a quote over Tor. Check Tor status and the maker details.';
 }
 
-export function EigenQuotePanel() {
+export function EigenQuotePanel({funding}: {funding?: (()=>Promise<string>) | undefined} = {}) {
+  const [available,setAvailable]=useState<string>();
   const [address, setAddress] = useState('');
   const [peer, setPeer] = useState('');
   const [busy, setBusy] = useState(false);
@@ -35,6 +36,7 @@ export function EigenQuotePanel() {
 
   async function requestQuote() {
     if (!readQuote || busy || !address.trim() || !peer.trim()) return;
+    setAvailable(undefined);
     setBusy(true);
     setQuote(null);
     setError('');
@@ -64,6 +66,13 @@ export function EigenQuotePanel() {
         <p>{atomicToText(quote.priceSatPerXmr, 'btc')} BTC per XMR</p>
         <p>Trade range · {atomicToText(quote.minSat, 'btc')} to {atomicToText(quote.maxSat, 'btc')} BTC</p>
         <p>Refund deposit ratio · {quote.depositRatio}</p>
+        {funding && <button type="button" disabled={busy} onClick={async ()=>{
+          setBusy(true);setError('');setAvailable(undefined);
+          try {setAvailable(await funding());}
+          catch {setError('Could not verify available Bitcoin inputs for this wallet.');}
+          finally {setBusy(false);}
+        }}>Check wallet funding</button>}
+        {available !== undefined && <p>{atomicToText(available,'btc')} BTC in confirmed, unreserved inputs before fees (up to 25 inputs).</p>}
         <p>Authenticated maker · {quote.makerPeer}</p>
       </div>}
     </form>
