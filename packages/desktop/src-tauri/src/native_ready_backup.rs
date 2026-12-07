@@ -46,6 +46,31 @@ fn encrypted_archive_supported(bytes: &[u8]) -> bool {
         .any(|prefix| bytes.len() > prefix.len() && bytes.starts_with(prefix))
 }
 
+fn archive_from_ipc(body: &tauri::ipc::InvokeBody) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+    use tauri::ipc::InvokeBody;
+    use zeroize::Zeroizing;
+    let bytes = match body {
+        InvokeBody::Raw(raw) if raw.len() <= MAX_ARCHIVE => Zeroizing::new(raw.clone()),
+        // Tauri's postMessage transport serializes a Uint8Array as an array of integers.
+        InvokeBody::Json(serde_json::Value::Array(values)) if values.len() <= MAX_ARCHIVE => {
+            let mut bytes = Zeroizing::new(Vec::with_capacity(values.len()));
+            for value in values {
+                let byte = value
+                    .as_u64()
+                    .and_then(|n| u8::try_from(n).ok())
+                    .ok_or_else(|| fail("raw-archive-required"))?;
+                bytes.push(byte);
+            }
+            bytes
+        }
+        _ => return Err(fail("raw-archive-required")),
+    };
+    if !encrypted_archive_supported(&bytes) {
+        return Err(fail("archive-bounds"));
+    }
+    Ok(bytes)
+}
+
 fn origin(label: &str, window_label: &str, url: &url::Url) -> Result<()> {
     if label != "main"
         || window_label != "main"
@@ -152,16 +177,8 @@ async fn save_readback(
     {
         use std::str::FromStr;
         use tauri_plugin_dialog::DialogExt;
-        use zeroize::Zeroizing;
         let mut lease = state.begin()?;
-        let input = match request.body() {
-            tauri::ipc::InvokeBody::Raw(bytes) => bytes,
-            _ => return Err(fail("raw-archive-required")),
-        };
-        if !encrypted_archive_supported(input) {
-            return Err(fail("archive-bounds"));
-        }
-        let bytes = Zeroizing::new(input.clone());
+        let bytes = archive_from_ipc(request.body())?;
         let id = request
             .headers()
             .get("Smirk-Backup-Started")
@@ -548,6 +565,26 @@ mod unix {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fallback_transport_accepts_only_exact_bounded_archive_bytes() {
+        use serde_json::json;
+        use tauri::ipc::InvokeBody;
+        let mut archive = PORTABLE_FOLLOWER_ARCHIVE_MAGIC.to_vec();
+        archive.push(42);
+        let body = InvokeBody::Json(json!(archive));
+        assert_eq!(archive_from_ipc(&body).unwrap().as_slice(), archive);
+        for wrong in [
+            json!({"bytes": archive}),
+            json!([256]),
+            json!([-1]),
+            json!([2.5]),
+            json!(["1"]),
+            json!([1, 2]),
+        ] {
+            assert!(archive_from_ipc(&InvokeBody::Json(wrong)).is_err());
+        }
+    }
+
     #[test]
     fn actual_bundled_main_only_never_debug_or_embedded_origin() {
         for url in [
