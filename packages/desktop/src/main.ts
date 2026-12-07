@@ -39,8 +39,8 @@ import {initializeOrdinaryLeaderPlatform} from './native-ordinary-leader-platfor
 import { installDesktopLocalSwaps } from './local-swaps';
 import type { BrowserStatusController } from '../../extension/src/popup/browser-status-settings';
 import { installDesktopHttp } from './native-http';
-import { invoke } from '@tauri-apps/api/core';
-import { installEigenOrder, type EigenOrderReport } from '../../extension/src/popup/eigenswap-regtest-panel';
+import { Channel, invoke } from '@tauri-apps/api/core';
+import { installEigenOrder, type EigenOrderReport, type OrderInvoke } from '../../extension/src/popup/eigenswap-regtest-panel';
 import { installEigenQuoteReader, type EigenQuote } from '../../extension/src/popup/eigenswap-quote-panel';
 import { installEigenCheckpointReader } from '../../extension/src/popup/eigenswap-checkpoint';
 import { api } from '@smirk/core';
@@ -152,8 +152,17 @@ async function boot(): Promise<void> {
     }
     // Failed runtime metadata leaves native authoring closed; ordinary wallet startup still works.
     try{if(currentOrdinaryLeaderAdmission('desktop')||currentHistoricalLeaderSupport('desktop')||currentOrdinaryFollowerAdmission('desktop')||currentHistoricalFollowerSupport('desktop')||currentOrdinaryReverseMakerAdmission('desktop')||currentHistoricalReverseMakerSupport('desktop')||currentOrdinaryReverseRequesterAdmission('desktop')||currentHistoricalReverseRequesterSupport('desktop'))await initializeOrdinaryLeaderPlatform();}catch{/* Source/platform admission remains unavailable. */}
-    const eigenOrder = (request: Record<string, string | number>) =>
-      invoke<EigenOrderReport>('plugin:eigen-regtest|order', { request });
+    const eigenOrder: OrderInvoke = async (request, sign) => {
+      const command = 'plugin:eigen-regtest|order';
+      if (!sign) return invoke<EigenOrderReport>(command, { request });
+      const signer = new Channel<{nonce: string; request: Parameters<typeof sign>[0]}>();
+      signer.onmessage = ({nonce,request: funding}) => {
+        let wire = '';
+        try { wire = sign(funding); } catch { /* An empty response refuses this signature. */ }
+        void invoke(command, {request:{action:'funding-signature', nonce, wire}}).catch(() => {});
+      };
+      return invoke<EigenOrderReport>(command, {request,signer});
+    };
     await eigenOrder({ action: 'available' }).then(
       () => installEigenOrder(eigenOrder),
       () => { /* Private-chain test builds alone install the order panel. */ },

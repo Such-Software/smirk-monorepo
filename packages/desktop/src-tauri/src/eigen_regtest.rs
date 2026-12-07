@@ -1,6 +1,14 @@
 //! Desktop test order entry point. The harness enforces both chain identities,
 //! authenticated maker identity, and loopback endpoints before handling test coins.
-use std::{path::Path, time::Instant};
+use eigenswap_regtest::wallet::DesktopFundingSigner;
+use std::{
+    future::Future,
+    path::Path,
+    pin::Pin,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tauri::ipc::Channel;
 
 use eigenswap_maker_regtest::offer::{self, Offer};
 use eigenswap_regtest::{commands, store};
@@ -13,6 +21,10 @@ use tokio::sync::Mutex;
 #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
 enum OrderRequest {
     Available,
+    FundingSignature {
+        nonce: String,
+        wire: String,
+    },
     MakerStatus,
     ContinueOffer,
     CreateOffer {
@@ -30,6 +42,7 @@ enum OrderRequest {
         monerod: String,
         maker: String,
         peer: String,
+        funding_public: Option<String>,
     },
     Balance,
     Quote,
@@ -46,7 +59,61 @@ enum OrderRequest {
 }
 
 #[derive(Default)]
-struct Orders(Mutex<Review>, Mutex<MakerWorker>);
+struct Orders(Mutex<Review>, Mutex<MakerWorker>, Arc<Pending>);
+#[derive(Default)]
+struct Pending(std::sync::Mutex<Option<(String, tokio::sync::oneshot::Sender<String>)>>);
+struct RendererSigner {
+    channel: Channel<Value>,
+    pending: Arc<Pending>,
+}
+impl std::fmt::Debug for RendererSigner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Desktop funding signer")
+    }
+}
+struct ClearPending<'a>(&'a Pending);
+impl Drop for ClearPending<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.0 .0.lock() {
+            slot.take();
+        }
+    }
+}
+impl DesktopFundingSigner for RendererSigner {
+    fn sign(
+        &self,
+        request: Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + '_>> {
+        Box::pin(async move {
+            let nonce =
+                hex::encode(eigenswap_core::keys::SwapId::random(&mut rand_core::OsRng).as_bytes());
+            let (send, receive) = tokio::sync::oneshot::channel();
+            {
+                let mut slot = self
+                    .pending
+                    .0
+                    .lock()
+                    .map_err(|_| "Wallet signer is unavailable.")?;
+                if slot.is_some() {
+                    return Err("Another funding request is pending.".into());
+                }
+                *slot = Some((nonce.clone(), send));
+            }
+            let _clear = ClearPending(&self.pending);
+            self.channel
+                .send(json!({"nonce":nonce,"request":request}))
+                .map_err(|_| "The unlocked wallet is unavailable.")?;
+            let wire = tokio::time::timeout(Duration::from_secs(12), receive)
+                .await
+                .map_err(|_| "The wallet signature expired.")?
+                .map_err(|_| "The wallet was closed.")?;
+            if wire.is_empty() {
+                return Err("The unlocked wallet refused the funding request.".into());
+            }
+            hex::decode(wire).map_err(|_| "Invalid wallet signature.".into())
+        })
+    }
+}
 
 #[derive(Default)]
 struct MakerWorker {
@@ -148,6 +215,16 @@ async fn run(
     command: &str,
     parameters: &[String],
 ) -> Result<Value, String> {
+    run_signed(webview, dir, command, parameters, None).await
+}
+
+async fn run_signed(
+    webview: &tauri::Webview,
+    dir: &Path,
+    command: &str,
+    parameters: &[String],
+    signer: Option<Arc<dyn DesktopFundingSigner>>,
+) -> Result<Value, String> {
     let path = dir
         .to_str()
         .ok_or("The test order directory is unavailable.")?;
@@ -168,7 +245,10 @@ async fn run(
         let _ = webview;
         None
     };
-    let (_, report) = commands::execute_desktop(&arguments, proxy).await;
+    let (_, report) = match signer {
+        Some(s) => commands::execute_desktop_signed(&arguments, proxy, s).await,
+        None => commands::execute_desktop(&arguments, proxy).await,
+    };
     // All supported commands produce public reports. A failure can follow a
     // broadcast, so return it to the UI with the order's durable identity.
     Ok(report)
@@ -179,6 +259,7 @@ async fn order(
     webview: tauri::Webview,
     state: tauri::State<'_, Orders>,
     request: OrderRequest,
+    signer: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<Value, String> {
     let url = webview
         .url()
@@ -187,6 +268,23 @@ async fn order(
         || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"));
     if !local || webview.label() != "main" || webview.window().label() != "main" {
         return Err("The bundled wallet must submit test orders.".into());
+    }
+    if let OrderRequest::FundingSignature { nonce, wire } = request {
+        if wire.len() > 64000 {
+            return Err("Wallet response is too large.".into());
+        }
+        let mut slot = state
+            .2
+             .0
+            .lock()
+            .map_err(|_| "Wallet signing is unavailable.")?;
+        if !slot.as_ref().is_some_and(|(n, _)| n == &nonce) {
+            return Err("This wallet signature request expired.".into());
+        }
+        let (_, send) = slot.take().ok_or("Wallet signature request expired.")?;
+        send.send(wire)
+            .map_err(|_| "Wallet signature request expired.")?;
+        return Ok(json!({"ok":true}));
     }
     let dir = webview
         .app_handle()
@@ -219,8 +317,15 @@ async fn order(
         } else {
             Value::Null
         };
+        let funding_public = if config.is_file() {
+            store::read_json(&config).map_err(|_| "Could not read the funding wallet profile.")?
+                ["funding_public_key"]
+                .clone()
+        } else {
+            Value::Null
+        };
         return Ok(
-            json!({"initialized": config.is_file(), "savedOrder": swap.has_record(),"backupWallet":fingerprint}),
+            json!({"initialized": config.is_file(), "fundingPublic":funding_public, "savedOrder": swap.has_record(),"backupWallet":fingerprint}),
         );
     }
     let mut approved = state
@@ -233,26 +338,25 @@ async fn order(
             monerod,
             maker,
             peer,
+            funding_public,
         } => {
             if config.exists() || swap.has_record() {
                 return Err("This desktop test profile already has saved settings.".into());
             }
-            let result = run(
-                &webview,
-                &dir,
-                "init",
-                &[
-                    "--electrum".into(),
-                    bounded_text(electrum, 64)?,
-                    "--monerod".into(),
-                    bounded_text(monerod, 64)?,
-                    "--maker".into(),
-                    bounded_text(maker, 128)?,
-                    "--maker-peer-id".into(),
-                    bounded_text(peer, 128)?,
-                ],
-            )
-            .await?;
+            let mut params = vec![
+                "--electrum".into(),
+                bounded_text(electrum, 64)?,
+                "--monerod".into(),
+                bounded_text(monerod, 64)?,
+                "--maker".into(),
+                bounded_text(maker, 128)?,
+                "--maker-peer-id".into(),
+                bounded_text(peer, 128)?,
+            ];
+            if let Some(public) = funding_public {
+                params.extend(["--desktop-funding-public".into(), bounded_text(public, 66)?]);
+            }
+            let result = run(&webview, &dir, "init", &params).await?;
             Ok(result)
         }
         OrderRequest::Balance => run(&webview, &dir, "balance", &[]).await,
@@ -338,11 +442,27 @@ async fn order(
                     return Err("The selected recovery wallet changed.".into());
                 }
             }
+            let external = store::read_json(&config)
+                .map_err(|_| "Could not verify funding wallet.")?["funding_public_key"]
+                .is_string();
+            let callback: Option<Arc<dyn DesktopFundingSigner>> = if external {
+                if backup_wallet.is_none() {
+                    return Err("Unlock the wallet that owns this funding address.".into());
+                }
+                Some(Arc::new(RendererSigner {
+                    channel: signer
+                        .ok_or("Unlock the funding wallet to sign this order.")?
+                        .channel_on(webview.clone()),
+                    pending: state.2.clone(),
+                }))
+            } else {
+                None
+            };
             // Write the binding before any setup can persist or submit a lock.
             // Only an order without a durable record can enter this branch.
             store::write_json(&binding, &json!({"fingerprint":backup_wallet,"attempts":backup_wallet.as_ref().map(|_|&approved.backup_ids),"commitments":commitments}))
                 .map_err(|_| "The recovery wallet binding could not be saved.")?;
-            run(
+            run_signed(
                 &webview,
                 &dir,
                 "swap",
@@ -360,6 +480,7 @@ async fn order(
                     "--wait-secs".into(),
                     "8".into(),
                 ],
+                callback,
             )
             .await
         }

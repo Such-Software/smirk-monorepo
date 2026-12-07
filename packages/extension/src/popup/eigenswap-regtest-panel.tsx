@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import type { FundingRequest } from './eigenswap-funding';
 import type { EigenCheckpointReader } from './eigenswap-checkpoint';
 
 export interface EigenOrderReport {
@@ -14,6 +15,7 @@ export interface EigenOrderReport {
   quoteId?: number;
   backupIds?: string[];
   funding_address?: string;
+  fundingPublic?: string | null;
   address?: string;
   confirmed_sat?: number;
   price_sat_per_xmr?: string;
@@ -27,7 +29,7 @@ export interface EigenOrderReport {
   trade?: { swap_id: string; stage: string; terminal: boolean };
 }
 
-type OrderInvoke = (request: Record<string, string | number>) => Promise<EigenOrderReport>;
+export type OrderInvoke = (request: Record<string, string | number>, signer?: (request: FundingRequest) => string) => Promise<EigenOrderReport>;
 let nativeOrder: OrderInvoke | undefined;
 
 export function installEigenOrder(invoke: OrderInvoke): void {
@@ -53,6 +55,7 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
   const invoke = nativeOrder;
   const trade = report?.swap?.trade ?? report?.trade;
   const waitingFor = report?.swap?.waiting_for ?? report?.waiting_for;
+  const fundingMatches = !profile?.fundingPublic || profile.fundingPublic === recovery?.fundingPublicKey();
   const walletMatches = !profile?.backupWallet || profile.backupWallet === recovery?.walletId;
   useEffect(() => {
     if (!walletMatches || !continuing || !invoke || !profile?.savedOrder || !trade || trade.terminal || error || busy) return;
@@ -111,13 +114,14 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
     if (e.currentTarget.open && !profile) void run(readProfile);
   }}>
     <summary>EigenSwap private-chain test order</summary>
-    <p>Use loopback Bitcoin regtest and Monero fakechain endpoints. An onion maker uses the configured Desktop Tor connection. This profile has a separate test wallet.</p>
+    <p>Use loopback Bitcoin regtest and Monero fakechain endpoints. An onion maker uses the configured Desktop Tor connection. An unlocked wallet funds new profiles from its Bitcoin testnet BIP84 receive key and owns their refund address.</p>
     {profile && !profile.initialized && <form class="native-swap-stack" onSubmit={event => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
       void run(async () => {
         const result = await perform({
           action: 'initialize',
+          ...(recovery ? {funding_public: recovery.fundingPublicKey()} : {}),
           ...Object.fromEntries(endpointFields.map(([key]) => [key, String(form.get(key) ?? '').trim()])),
         });
         setBalance(result);
@@ -128,7 +132,8 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
         name={key} required maxLength={key === 'peer' || key === 'maker' ? 128 : 64} disabled={busy} /></label>)}
       <button type="submit" disabled={busy}>Create private-chain wallet</button>
     </form>}
-    {profile?.initialized && !profile.savedOrder && <>
+    {profile?.initialized && !profile.savedOrder && !fundingMatches && <p role="status">Unlock the wallet that owns this Bitcoin funding address.</p>}
+    {profile?.initialized && !profile.savedOrder && fundingMatches && <>
       <button type="button" disabled={busy} onClick={() => void run(async () => {
         setBalance(await perform({ action: 'balance' }));
       })}>Check test funding address and balance</button>
@@ -151,7 +156,7 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
             amount_sat: String(form.get('principal')),
             max_btc_fee_sat: String(form.get('fee')),
             destination: String(form.get('destination')).trim(),
-          });
+          }, recovery?.fundingSigner(quote.backupIds ?? [], String(form.get('principal')), String(form.get('fee'))));
           setReport(result);
           setContinuing(!result.error);
           const next = await perform({ action: 'available' });

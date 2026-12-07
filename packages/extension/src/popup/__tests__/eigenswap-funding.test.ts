@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
+import {secp256k1} from '@noble/curves/secp256k1';
+import {bytesToHex,hexToBytes} from '@noble/hashes/utils';
+import {sha256} from '@noble/hashes/sha256';
+import {Transaction,p2wpkh} from '@scure/btc-signer';
+import {approvedFundingSigner,privateChainPublicKey,type FundingRequest} from '../eigenswap-funding';
+
+test('private-chain funding requires the approved setup, wallet scripts and fee cap', () => {
+  const seed = randomBytes(64);
+  const owner = p2wpkh(hexToBytes(privateChainPublicKey(seed))).script;
+  const ephemeral = () => bytesToHex(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey()));
+  const makerKey = ephemeral(), takerKey = ephemeral();
+  const shared = sha256(hexToBytes('21'+makerKey+'ad21'+takerKey+'ac'));
+  const tx = new Transaction({version:2, lockTime:50, allowUnknownOutputs:true});
+  tx.addInput({txid:randomBytes(32),index:1,sequence:0xfffffffd});
+  tx.addOutput({script:Uint8Array.of(0,32,...shared),amount:100000n});
+  tx.addOutput({script:owner,amount:19500n});
+  const ids = Array.from({length:3},() => randomBytes(16).toString('hex'));
+  const signer = approvedFundingSigner(() => seed,ids,'100000','1000');
+  const req:FundingRequest = {id:ids[0]!,action:'ownership',makerKey,takerKey,unsignedTx:bytesToHex(tx.toBytes(true,false)),refundScript:bytesToHex(owner),prevouts:[{value:'120000',script:bytesToHex(owner)}]};
+  assert.throws(() => signer({...req,action:'sign-lock'}));
+  assert.throws(() => signer({...req,refundScript:'00'}));
+  assert.throws(() => signer({...req,id:'00'.repeat(16)}));
+  assert.throws(() => signer({...req,prevouts:[{...req.prevouts[0]!,value:'130000'}]}));
+  assert.throws(() => approvedFundingSigner(() => randomBytes(64),ids,'100000','1000')(req));
+  assert.ok(signer(req).startsWith('30'));
+  const wire=signer({...req,action:'sign-lock'});
+  assert.equal(Transaction.fromRaw(hexToBytes(wire)).getInput(0).finalScriptWitness?.length,2);
+  assert.throws(() => signer({...req,id:ids[1]!}));
+});
