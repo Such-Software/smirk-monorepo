@@ -323,11 +323,13 @@ async fn init(
     config["monerod"] = json!(endpoints.monerod.address().to_string());
     config["maker"] = json!(endpoints.maker.address());
     config["maker_peer_id"] = json!(endpoints.maker_peer.to_string());
-    write_json(&config_path, &config)?;
     if created {
         let wallet = Wallet::generate(&mut OsRng)?;
         write_atomic(&key_path, hex::encode(&*wallet.secret_bytes()).as_bytes())?;
     }
+    // Desktop recognizes an initialized profile by its config. A failed
+    // config write can reuse the already-created local checkpoint key.
+    write_json(&config_path, &config)?;
     let wallet = load_wallet(data_dir)?;
     log.info(format!(
         "wallet {} at {}",
