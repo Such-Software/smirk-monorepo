@@ -421,6 +421,9 @@ export function createWalletLwsMethods(client: ApiClient): WalletLwsMethods {
           ...(r.code !== undefined ? { code: r.code } : {}),
         };
       }
+      if (!Array.isArray(r.data.amount_outs) || !r.data.amount_outs.every(group => group && Array.isArray(group.outputs))) {
+        return { error: 'Invalid random output groups', code: 'LWS_INVALID_RANDOM_OUTS' };
+      }
       return {
         data: { outputs: r.data.amount_outs.flatMap((g) => g.outputs) },
         status: r.status ?? 200,

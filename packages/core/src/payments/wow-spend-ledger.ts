@@ -32,7 +32,7 @@ import { WOW_LEDGER_QUALIFICATION_BUILD } from './wow-spend-ledger-qualification
 import { WOW_SPEND_LEDGER_INSTALLATION_ENABLED } from './wow-spend-ledger-policy';
 export { WOW_SPEND_LEDGER_INSTALLATION_ENABLED } from './wow-spend-ledger-policy';
 import { WOW_ORDINARY_SEND_QUALIFICATION_BRIDGE } from './wow-ordinary-send-qualification-bridge';
-import { privacyLedgerAsset, privacyRecordAsset, privacyAssetHeader, privacySpendKind, wowLedgerFail as fail, wowLedgerDigest, wowLedgerAad, validateWowLedgerEnvelope, WowLedgerRefusal,
+import { privacyLedgerAsset, privacyRecordAsset, privacyAssetHeader, privacySpendKind, wowLedgerFail as fail, wowLedgerDigest, wowLedgerAad, validateWowLedgerEnvelope, WowLedgerRefusal, OrdinaryPrivacyQueryRefusal,
   validateWowSpendPlan, validateWowLedgerSnapshot, wowSpendPlanDigest, wowSpendContext, validateWowNativeSummary, transitionWowSpendRecord,
   WOW_SPEND_ALGORITHM32, WOW_LEDGER_MAX_OPERATIONS, WOW_LEDGER_MAX_INPUTS, WOW_LEDGER_MAX_PREPARATION, WOW_LEDGER_MAX_WIRE,
   assertWowBroadcastTransition, appendWowBroadcastIntent, settleWowBroadcastIntent, wowRetryAnchor, wowRetryDigest,
@@ -477,7 +477,7 @@ async function ordinaryQuery(session: OperationSession, kind: 'outputs' | 'decoy
   if (caught) { if (cleanup.length) throw new AggregateError([primary, ...cleanup], 'WOW ordinary query failed with cleanup refusal.'); throw primary; }
   if (cleanup.length) throw new AggregateError(cleanup, 'WOW ordinary query cleanup refused.');
   session.current();
-  if (!result || result.error || !result.data) return fail('ordinary_query_unavailable');
+  if (!result || result.error || !result.data) throw new OrdinaryPrivacyQueryRefusal(session.gate.asset, kind, result);
   return result.data;
 }
 function ordinaryFee(inputCount: number, source: LwsUnspent): bigint {

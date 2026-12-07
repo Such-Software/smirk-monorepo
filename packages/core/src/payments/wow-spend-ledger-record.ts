@@ -12,7 +12,35 @@ export const WOW_LEDGER_MAX_WIRE = 1_000_000;
 export const WOW_LEDGER_MAX_INPUTS = 64;
 export const WOW_LEDGER_RING_SIZE = 22;
 export class WowLedgerRefusal extends Error {
-  constructor(readonly cause: string) { super(`WOW spend refused: ${cause}.`); }
+  constructor(readonly cause: string, message = `WOW spend refused: ${cause}.`) { super(message); }
+}
+
+type OrdinaryQueryStage = 'outputs' | 'decoys';
+type OrdinaryQueryReason = 'timeout' | 'authentication' | 'rate-limited' | 'server' | 'response-limit' | 'invalid-response' | 'unavailable';
+
+/** A closed diagnostic for reads made before signing. Never retain the backend error text or request. */
+export class OrdinaryPrivacyQueryRefusal extends WowLedgerRefusal {
+  readonly reason: OrdinaryQueryReason;
+  constructor(readonly asset: NativePrivacyAsset, readonly stage: OrdinaryQueryStage, response?: { code?: string; status?: number }) {
+    const status = response?.code === 'BOUNDED_HTTP_ERROR' ? response.status : undefined;
+    const reason: OrdinaryQueryReason = response?.code === 'BOUNDED_TIMEOUT' ? 'timeout'
+      : response?.code === 'BOUNDED_BODY_LIMIT' ? 'response-limit'
+      : response?.code === 'LWS_INVALID_RANDOM_OUTS' ? 'invalid-response'
+      : status === 401 || status === 403 ? 'authentication'
+      : status === 429 ? 'rate-limited'
+      : status !== undefined && status >= 500 && status <= 599 ? 'server' : 'unavailable';
+    const resource = stage === 'outputs' ? 'spendable outputs' : 'decoys for the payment';
+    const symbol = asset.toUpperCase();
+    const next = reason === 'authentication' ? 'Reconnect to your wallet server in Settings.'
+      : reason === 'rate-limited' ? 'Wait a moment before reviewing the payment again.'
+      : reason === 'timeout' ? 'The wallet server took too long to respond. Check your connection and wallet server in Settings.'
+      : reason === 'response-limit' ? 'The server response exceeded the wallet’s size limit. Check your wallet server in Settings.'
+      : reason === 'invalid-response' ? 'The wallet server returned invalid decoy data. Check your wallet server in Settings.'
+      : reason === 'server' ? 'The wallet server reported a service error. Check its status before reviewing the payment again.'
+      : 'Check your connection and wallet server in Settings.';
+    super('ordinary_query_unavailable', `Could not load ${symbol} ${resource}. ${next} This attempt stopped before signing.`);
+    this.reason = reason;
+  }
 }
 export const wowLedgerFail = (cause: string): never => { throw new WowLedgerRefusal(cause); };
 const encoder = new TextEncoder();

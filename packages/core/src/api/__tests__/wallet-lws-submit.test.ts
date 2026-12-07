@@ -165,3 +165,15 @@ test('bounded LWS submission refuses a real HTTP redirect before another destina
     assert.equal(originalPosts, 1); assert.equal(redirectedPosts, 0);
   } finally { await Promise.all([close(source), close(target)]); }
 });
+
+test('namespaced decoy reads refuse malformed groups for both coins', async () => {
+  for (const asset of ['wow', 'xmr'] as const) {
+    for (const data of [{}, { amount_outs: [null] }, { amount_outs: [{ outputs: {} }] }]) {
+      const { methods, calls } = fixture('namespaced', { data, status: 200 });
+      const result = await methods.getRandomOuts(asset, asset === 'xmr' ? 15 : 21);
+      assert.equal(result.code, 'LWS_INVALID_RANDOM_OUTS');
+      assert.equal(result.data, undefined);
+      assert.equal(calls.length, 1);
+    }
+  }
+});

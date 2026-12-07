@@ -11,7 +11,7 @@ import { fetchDecoyRings } from '../../decoy-ring';
 import { ApiClient, type BoundedReadOptions } from '../../api/client';
 import { createWalletLwsMethods } from '../../api/wallet-lws';
 import { ownOrdinaryXmrDecoyRead } from '../../api/ordinary-xmr-decoy-read';
-import { WowLedgerRefusal, allWowLedgerRows, wowSpendPlanDigest, validateWowLedgerSnapshot, assertWowBroadcastTransition } from '../wow-spend-ledger-record';
+import { OrdinaryPrivacyQueryRefusal, WowLedgerRefusal, allWowLedgerRows, wowSpendPlanDigest, validateWowLedgerSnapshot, assertWowBroadcastTransition } from '../wow-spend-ledger-record';
 const point=(n:number)=>bytesToHex(ed25519.ExtendedPoint.BASE.multiply(BigInt(n)).toRawBytes());
 function fixture(){
  const source:LwsUnspent={per_byte_fee:10,fee_mask:100,outputs:[0,1].map(i=>({amount:'10000',public_key:point(i+1),tx_pub_key:point(i+10),index:i,global_index:i+1,height:100,rct:point(i+20),spend_key_images:[],subaddr_index:{major:0,minor:i}}))};
@@ -177,7 +177,7 @@ test('actual WOW I/O owner waits held terminal before admission retirement can b
 });
 test('ordinary WOW query refuses a changed wallet or backend before using returned outputs',async()=>{
  const own=await actualLedgerFunction('ownWowBoundedIo',{WowLedgerRefusal});
- const query=await actualLedgerFunction('ordinaryQuery',{ownWowBoundedIo:own,fail:(cause:string)=>{throw new WowLedgerRefusal(cause);}});
+ const query=await actualLedgerFunction('ordinaryQuery',{OrdinaryPrivacyQueryRefusal,ownWowBoundedIo:own,fail:(cause:string)=>{throw new WowLedgerRefusal(cause);}});
  for(const cause of ['wallet_changed','routing_changed']){
   let finish!:()=>void,changed=false,returned=false;
   const response=new Promise<{data:LwsUnspent}>(yes=>{finish=()=>yes({data:fixture().source});});
@@ -233,6 +233,7 @@ test('ordinary XMR decoy reads use the remaining owned clock budget on their rea
   });
   const ownWowBoundedIo = await actualLedgerFunction('ownWowBoundedIo', { WowLedgerRefusal });
   const query = await actualLedgerFunction('ordinaryQuery', {
+    OrdinaryPrivacyQueryRefusal,
     ownWowBoundedIo, ownOrdinaryXmrDecoyRead, api: client,
     Date: { now: () => 100_000 }, performance: { now: () => 500 },
     fail: (cause: string): never => { throw new WowLedgerRefusal(cause); },
@@ -372,4 +373,45 @@ test('actual native operation refuses absent original association before any cus
   assert.throws(()=>native(session,kind,{id32:'1'.repeat(64),kind:'FollowerWow',plan:{asset:'wow'},phase:kind==='validate-signed'?'Signed':'Reserved'}),error=>error instanceof WowLedgerRefusal);
   assert.equal(privateRead,false);
  }
+});
+
+test('ordinary query failures identify both coins and stages before signing without backend details', async () => {
+  const ownWowBoundedIo = await actualLedgerFunction('ownWowBoundedIo', { WowLedgerRefusal });
+  const query = await actualLedgerFunction('ordinaryQuery', {
+    OrdinaryPrivacyQueryRefusal, ownWowBoundedIo, api: { getWalletApiStyle: () => 'flat' },
+  });
+  for (const asset of ['wow', 'xmr']) {
+    for (const stage of ['outputs', 'decoys']) {
+      for (const [code, status, reason] of [
+        ['BOUNDED_TIMEOUT', undefined, 'timeout'], ['BOUNDED_HTTP_ERROR', 401, 'authentication'],
+        ['BOUNDED_HTTP_ERROR', 429, 'rate-limited'], ['BOUNDED_HTTP_ERROR', 503, 'server'],
+        ['LWS_INVALID_RANDOM_OUTS', undefined, 'invalid-response'], ['unknown', undefined, 'unavailable'],
+      ] as const) {
+        let calls = 0;
+        function refuse(...args: unknown[]) {
+          (args.at(-1) as BoundedReadOptions).trackTerminal!(Promise.resolve());
+          calls++;
+          return { error: 'private fixture detail', code, status };
+        }
+        const session = {
+          gate: { asset }, current() {}, tasks: new Set(), provider: {}, wallet: { addresses: {} },
+          deadline: Date.now() + 10000, monotonicDeadline: performance.now() + 10000,
+          listOutputs: stage === 'outputs' ? refuse : undefined, getRandomOutputs: stage === 'decoys' ? refuse : undefined,
+        };
+        await assert.rejects(query(session, stage, 'fixture', 21), (error: unknown) => {
+          assert.ok(error instanceof OrdinaryPrivacyQueryRefusal);
+          assert.equal(error.reason, reason);
+          assert.equal(error.stage, stage);
+          assert.equal(error.asset, asset);
+          assert.equal(error.cause, 'ordinary_query_unavailable');
+          assert.ok(error.message.includes(asset.toUpperCase()));
+          assert.ok(error.message.includes('before signing'));
+          assert.ok(!error.message.includes('private fixture detail'));
+          return true;
+        });
+        assert.equal(calls, 1);
+        assert.equal(session.tasks.size, 0);
+      }
+    }
+  }
 });
