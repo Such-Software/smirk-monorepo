@@ -141,6 +141,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
       signal: AbortSignal,
       negotiate: (funding: {
         txid:string; unsignedTx:string;
+        prevouts: {valueAtoms:string; scriptPubKey:string}[];
         ownershipProofs(): {publicKey:string;signature:string}[];
         commit(expectedTxid:string, finishSetup:(wire:string,txid:string)=>Promise<{archive:Uint8Array;context:Uint8Array}>):Promise<{ok:boolean;txid:string;error?:string}>;
       })=>Promise<T>,
@@ -156,6 +157,10 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
         const active=reservation;
         return await negotiate({
           txid:active.txid,unsignedTx:active.unsignedTx,ownershipProofs:active.ownershipProofs,
+          prevouts:active.plan.inputs.map(input=>({
+            valueAtoms:input.valueAtoms,
+            scriptPubKey:input.ownerScript,
+          })),
           async commit(expectedTxid,finishSetup) {
             check();lease.assertCurrent();
             if(signal.aborted || expectedTxid!==active.txid) throw Error('The Bitcoin funding review changed.');
