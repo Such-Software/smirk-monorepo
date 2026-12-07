@@ -1,5 +1,5 @@
 import type { UnlockedWallet, WalletKeystore } from '@smirk/core';
-import { approvedFundingSigner, privateChainPublicKey } from './eigenswap-funding';
+import { approvedFundingSigner, privateChainBitcoinAddress, privateChainPublicKey } from './eigenswap-funding';
 import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
@@ -85,6 +85,11 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
   return {
     walletId: fp,
     fundingPublicKey: () => { const seed = check(); return fundingPublic ??= privateChainPublicKey(seed); },
+    payoutAddresses: () => {
+      const seed = check();
+      fundingPublic ??= privateChainPublicKey(seed);
+      return {btc: privateChainBitcoinAddress(fundingPublic), xmr: wallet.addresses.xmr};
+    },
     fundingSigner: (ids: readonly string[], principal: string, cap: string) => approvedFundingSigner(check,ids,principal,cap),
     bindPrivateOrder(ids: readonly string[]) {
       if(ids.length!==3 || new Set(ids).size!==3) throw Error('Request a fresh swap quote.');

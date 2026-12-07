@@ -43,7 +43,8 @@ const endpointFields = [
   ['peer', 'Stock maker peer ID'],
 ] as const;
 
-export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader | undefined} = {}) {
+export function EigenRegtestPanel({recovery,savedId}: {recovery?: EigenCheckpointReader | undefined; savedId?: string} = {}) {
+  const [destination, setDestination] = useState('');
   const [backupNotice,setBackupNotice] = useState('');
   const [profile, setProfile] = useState<EigenOrderReport>();
   const [balance, setBalance] = useState<EigenOrderReport>();
@@ -106,15 +107,22 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
 
   async function readProfile() {
     const next = await perform({ action: 'available' });
+    if (savedId && (!next.savedOrder || next.backupWallet !== recovery?.walletId)) {
+      throw Error('This device has no matching local execution record for this checkpoint.');
+    }
+    const current = next.savedOrder ? await perform({ action: 'status' }) : undefined;
+    if (savedId && (current?.swap?.trade ?? current?.trade)?.swap_id !== savedId) {
+      throw Error('This device has no matching local execution record for this checkpoint.');
+    }
     setProfile(next);
-    if (next.savedOrder) setReport(await perform({ action: 'status' }));
+    if (current) setReport(current);
   }
 
   return <><details class="native-swap-card" onToggle={e => {
     if (e.currentTarget.open && !profile) void run(readProfile);
   }}>
-    <summary>EigenSwap private-chain test order</summary>
-    <p>Use loopback Bitcoin regtest and Monero fakechain endpoints. An onion maker uses the configured Desktop Tor connection. An unlocked wallet funds new profiles from its Bitcoin testnet BIP84 receive key and owns their refund address.</p>
+    <summary>{savedId ? 'Local order actions' : 'EigenSwap private-chain test order'}</summary>
+    {!savedId && <p>Use loopback Bitcoin regtest and Monero fakechain endpoints. An onion maker uses the configured Desktop Tor connection. An unlocked wallet funds new profiles from its Bitcoin testnet BIP84 receive key and owns their refund address.</p>}
     {profile && !profile.initialized && <form class="native-swap-stack" onSubmit={event => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
@@ -168,7 +176,8 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
         <p>{quote.refund_policy} · Deposit ratio {quote.anti_spam_deposit_ratio}</p>
         <label>Test BTC principal (sat)<input name="principal" inputMode="numeric" pattern="[0-9]+" maxLength={16} required disabled={busy} /></label>
         <label>Maximum total BTC fees (sat)<input name="fee" inputMode="numeric" pattern="[0-9]+" maxLength={16} required disabled={busy} /></label>
-        <label>Monero fakechain payout address<input name="destination" maxLength={128} required disabled={busy} /></label>
+        <label>Monero fakechain payout address<input name="destination" value={destination} onInput={e => setDestination(e.currentTarget.value)} maxLength={128} required disabled={busy} /></label>
+        {recovery && <button type="button" disabled={busy} onClick={() => setDestination(recovery.payoutAddresses().xmr)}>Use this wallet’s Monero address</button>}
         <p>The payout amount is subject to the Monero sweep fee. Starting can broadcast a test BTC lock.</p>
         {recovery && <p>An encrypted recovery copy will be saved under Saved eigenswaps in this unlocked wallet.</p>}
         <label><input type="checkbox" required disabled={busy} /> I approve these terms for the private-chain order.</label>
@@ -190,10 +199,11 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
     {waitingFor && <p role="status">{waitingFor}</p>}
     {busy && <p role="status">Checking private-chain order…</p>}
     {error && <p role="alert">{error}</p>}
-  </details><EigenMakerPanel call={call} /></>;
+  </details>{!savedId && <EigenMakerPanel call={call} recovery={recovery} />}</>;
 }
 
-function EigenMakerPanel({call}: {call: OrderInvoke}) {
+function EigenMakerPanel({call,recovery}: {call: OrderInvoke; recovery?: EigenCheckpointReader | undefined}) {
+  const [bitcoinAddress, setBitcoinAddress] = useState('');
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<EigenOrderReport>();
   const [busy, setBusy] = useState(false);
@@ -233,7 +243,8 @@ function EigenMakerPanel({call}: {call: OrderInvoke}) {
     }}>
       <label>Offer Monero (piconero)<input name="monero_piconero" required inputMode="numeric" pattern="[1-9][0-9]*" /></label>
       <label>Bitcoin lock to receive (sat, before redeem fee)<input name="bitcoin_sat" required inputMode="numeric" pattern="[1-9][0-9]*" /></label>
-      <label>Receive Bitcoin at (regtest)<input name="bitcoin_address" required maxLength={128}/></label>
+      <label>Receive Bitcoin at (regtest)<input name="bitcoin_address" value={bitcoinAddress} onInput={e => setBitcoinAddress(e.currentTarget.value)} required maxLength={128}/></label>
+      {recovery && <button type="button" disabled={busy} onClick={() => setBitcoinAddress(recovery.payoutAddresses().btc)}>Use this wallet’s Bitcoin regtest address</button>}
       <label>Maker fakechain wallet primary address<input name="wallet_address" required maxLength={128}/></label>
       <label>Fakechain wallet RPC<input name="wallet_rpc" required maxLength={64}/></label>
       <label>Monero fakechain daemon<input name="monerod" required maxLength={64}/></label>

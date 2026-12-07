@@ -5,10 +5,11 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {bytesToHex,hexToBytes} from '@noble/hashes/utils';
 import {sha256} from '@noble/hashes/sha256';
 import {Transaction,p2wpkh} from '@scure/btc-signer';
-import {approvedFundingSigner,privateChainPublicKey,type FundingRequest} from '../eigenswap-funding';
+import {approvedFundingSigner,privateChainBitcoinAddress,privateChainPublicKey,type FundingRequest} from '../eigenswap-funding';
 
 test('private-chain funding requires the approved setup, wallet scripts and fee cap', () => {
   const seed = randomBytes(64);
+  assert.match(privateChainBitcoinAddress(privateChainPublicKey(seed)), /^bcrt1q/);
   const owner = p2wpkh(hexToBytes(privateChainPublicKey(seed))).script;
   const ephemeral = () => bytesToHex(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey()));
   const makerKey = ephemeral(), takerKey = ephemeral();

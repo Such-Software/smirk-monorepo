@@ -1,3 +1,4 @@
+import { EigenRegtestPanel } from './eigenswap-regtest-panel';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { EigenCheckpointReader, EigenFolderStatus, SavedEigenTrade, VerifiedEigenFile } from './eigenswap-checkpoint';
 import { atomicToText } from './format';
@@ -58,6 +59,7 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
       <p>Saved stage · {trade.stage.replace(/-/g, ' ')}</p>
       <p>Agreed locks · {atomicToText(trade.btc_lock_sat, 'btc')} BTC for {atomicToText(trade.xmr_lock_piconero, 'xmr')} XMR before sweep fees.</p>
     </div>}
+    {trade && !trade.terminal && !verifiedFile && <EigenRegtestPanel key={trade.swap_id} recovery={reader} savedId={trade.swap_id} />}
     {verifiedFile && <div>
       <p role="status">Backup verified for this wallet.</p>
       <button type="button" disabled={busy} onClick={() => void run(async () => {
