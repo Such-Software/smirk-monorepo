@@ -191,7 +191,8 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  useEffect(()=>{
   if(!view||view.closed||view.busy||view.settlement.state!=='ready'||props.availability.state!=='ready')return;
   const enabled=sourcePolicy.settlementActions.flatMap(name=>name==='publish-recovery:refund'?['publish-refund']:name==='publish-recovery:refund-spend'?['publish-refund-spend']:[]);
-  const next=nextAutoRecoveryAction(enabled,view.settlement.value.deadlines??null,Date.now());
+  const refundSubmitted=view.settlement.value.effects.some(effect=>effect.kind==='refund'&&effect.attempts>0&&['submitted','confirmed'].includes(effect.state));
+  const next=nextAutoRecoveryAction(enabled,view.settlement.value.deadlines??null,Date.now(),refundSubmitted);
   if(!next)return;
   const key=`${view.revision}:${next}`;if(autoRefundFired.current===key)return;autoRefundFired.current=key;
   report(()=>settlementRequest({action:'publish-recovery',kind:next==='publish-refund'?'refund':'refund-spend',retry:false},true).then(()=>undefined));

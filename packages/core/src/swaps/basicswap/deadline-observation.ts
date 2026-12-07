@@ -71,8 +71,10 @@ export type NativeAutoRecoveryAction='publish-refund'|'publish-refund-spend';
  * The recovery step a driver may fire without a tap. A refund only returns the user's own funds and the native owner
  * independently refuses before maturity, so this is a scheduling decision, never an authorization.
  */
-export function nextAutoRecoveryAction(enabled:readonly string[],observation:NativeSwapDeadlineObservation|null,nowMs:number):NativeAutoRecoveryAction|null {
- if(enabled.includes('publish-refund-spend'))return 'publish-refund-spend';
+export function nextAutoRecoveryAction(enabled:readonly string[],observation:NativeSwapDeadlineObservation|null,nowMs:number,refundSubmitted=false):NativeAutoRecoveryAction|null {
+ // Both recovery transactions are prepared before funding. A prepared child needs its parent to exist.
+ const refundObserved=observation!=null&&(observation.peerRecoveryMaturesAtMtp!==null||observation.refundSpendMaturesAtHeight!==null);
+ if(enabled.includes('publish-refund-spend')&&(refundSubmitted||refundObserved))return 'publish-refund-spend';
  if(enabled.includes('publish-refund')&&nativeRefundTiming(observation,nowMs).state==='due')return 'publish-refund';
  return null;
 }

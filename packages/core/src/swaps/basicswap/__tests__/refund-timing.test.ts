@@ -16,7 +16,11 @@ test('auto recovery fires the completion step first and the refund only when due
  const o=obs(1000,1600,1000);
  assert.equal(nextAutoRecoveryAction(['publish-refund'],o,1000_000),null);
  assert.equal(nextAutoRecoveryAction(['publish-refund'],o,1700_000),'publish-refund');
- assert.equal(nextAutoRecoveryAction(['publish-refund','publish-refund-spend'],o,1000_000),'publish-refund-spend');
+ assert.equal(nextAutoRecoveryAction(['publish-refund','publish-refund-spend'],o,1000_000),null);
+ assert.equal(nextAutoRecoveryAction(['publish-refund','publish-refund-spend'],null,1000_000),null);
+ assert.equal(nextAutoRecoveryAction(['publish-refund','publish-refund-spend'],o,1700_000),'publish-refund');
+ assert.equal(nextAutoRecoveryAction(['publish-refund-spend'],o,1000_000,true),'publish-refund-spend');
+ assert.equal(nextAutoRecoveryAction(['publish-refund-spend'],{...o,refundSpendMaturesAtHeight:'115'},1000_000),'publish-refund-spend');
  assert.equal(nextAutoRecoveryAction(['publish-wow-sweep'],o,1700_000),null);
  assert.equal(nextAutoRecoveryAction(['publish-refund'],null,1700_000),null);
 });
