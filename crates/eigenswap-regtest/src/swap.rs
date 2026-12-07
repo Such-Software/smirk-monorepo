@@ -52,6 +52,8 @@ pub struct TestKeys {
 /// What `swap` was asked to do.
 #[derive(Clone)]
 pub struct SwapRequest {
+    /// Fresh IDs reserved by a wallet reviewing the three possible setup attempts.
+    pub recovery_ids: Option<[SwapId; 3]>,
     /// The BTC amount in satoshi.
     pub amount_sat: u64,
     /// Where the Monero would be swept to. Recorded only: this harness
@@ -399,7 +401,10 @@ pub async fn start(
     for attempt in 1..=3u32 {
         // SET-79: fresh identifier and keys for every attempt.
         let keys = request.test_keys.clone().unwrap_or_else(|| TestKeys {
-            swap_id: SwapId::random(&mut OsRng),
+            swap_id: request
+                .recovery_ids
+                .map(|ids| ids[(attempt - 1) as usize])
+                .unwrap_or_else(|| SwapId::random(&mut OsRng)),
             bitcoin: BitcoinSecretKey::random(&mut OsRng),
             spend_share: CrossCurveSecret::random(&mut OsRng),
             view_share: MoneroViewKey::random(&mut OsRng),

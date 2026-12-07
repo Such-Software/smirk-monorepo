@@ -35,6 +35,8 @@ enum OrderRequest {
     Quote,
     Start {
         quote_id: u32,
+        backup_wallet: Option<String>,
+        backup_proofs: Option<String>,
         amount_sat: String,
         max_btc_fee_sat: String,
         destination: String,
@@ -119,6 +121,7 @@ impl MakerWorker {
 struct Review {
     id: u32,
     terms: Option<(Instant, Value)>,
+    backup_ids: [String; 3],
 }
 
 fn bounded_text(value: String, limit: usize) -> Result<String, String> {
@@ -185,7 +188,20 @@ async fn order(
     let config = dir.join("config.json");
     let swap = store::SwapDir::in_data_dir(&dir);
     if matches!(request, OrderRequest::Available) {
-        return Ok(json!({"initialized": config.is_file(), "savedOrder": swap.has_record()}));
+        let binding = dir.join("recovery-wallet.json");
+        let fingerprint = if binding
+            .try_exists()
+            .map_err(|_| "Could not read the recovery wallet binding.")?
+        {
+            store::read_json(&binding).map_err(|_| "Could not read the recovery wallet binding.")?
+                ["fingerprint"]
+                .clone()
+        } else {
+            Value::Null
+        };
+        return Ok(
+            json!({"initialized": config.is_file(), "savedOrder": swap.has_record(),"backupWallet":fingerprint}),
+        );
     }
     let mut approved = state
         .0
@@ -235,6 +251,12 @@ async fn order(
                     .checked_add(1)
                     .ok_or("Restart to review a new quote.")?;
                 approved.terms = Some((Instant::now(), terms));
+                approved.backup_ids = std::array::from_fn(|_| {
+                    hex::encode(
+                        eigenswap_core::keys::SwapId::random(&mut rand_core::OsRng).as_bytes(),
+                    )
+                });
+                result["backupIds"] = json!(approved.backup_ids);
                 result["quoteId"] = json!(approved.id);
                 for field in ["price_sat_per_xmr", "min_quantity_sat", "max_quantity_sat"] {
                     result[field] = Value::String(result[field].to_string());
@@ -244,6 +266,8 @@ async fn order(
         }
         OrderRequest::Start {
             quote_id,
+            backup_wallet,
+            backup_proofs,
             amount_sat,
             max_btc_fee_sat,
             destination,
@@ -264,6 +288,39 @@ async fn order(
             let price = quote["price_sat_per_xmr"]
                 .as_u64()
                 .ok_or("Invalid quote price.")?;
+            let binding = dir.join("recovery-wallet.json");
+            let mut commitments = serde_json::Map::new();
+            if backup_wallet.is_some() != backup_proofs.is_some() {
+                return Err("The recovery wallet proof is incomplete.".into());
+            }
+            if let Some(fp) = backup_wallet.as_deref() {
+                let proofs: [String; 3] =
+                    serde_json::from_str(backup_proofs.as_deref().unwrap_or(""))
+                        .map_err(|_| "Invalid recovery key commitments.")?;
+                for (id, proof) in approved.backup_ids.iter().zip(proofs) {
+                    if proof.len() != 64
+                        || !proof
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    {
+                        return Err("Invalid recovery key commitment.".into());
+                    }
+                    commitments.insert(id.clone(), json!(proof));
+                }
+                let store = webview.state::<std::sync::Arc<crate::wallet_store::WalletStore>>();
+                let enrollment = store
+                    .enrollment()
+                    .map_err(|_| "Unlock the Desktop wallet to bind its recovery copy.")?;
+                if fp.len() != 64
+                    || enrollment.header.get("fingerprint").and_then(Value::as_str) != Some(fp)
+                {
+                    return Err("The selected recovery wallet changed.".into());
+                }
+            }
+            // Write the binding before any setup can persist or submit a lock.
+            // Only an order without a durable record can enter this branch.
+            store::write_json(&binding, &json!({"fingerprint":backup_wallet,"attempts":backup_wallet.as_ref().map(|_|&approved.backup_ids),"commitments":commitments}))
+                .map_err(|_| "The recovery wallet binding could not be saved.")?;
             run(
                 &dir,
                 "swap",

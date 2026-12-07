@@ -376,7 +376,32 @@ async fn drive(
                 "--cancel-refund belongs to resume".into(),
             ));
         }
+        let binding = data_dir.join("recovery-wallet.json");
+        let recovery_ids = if binding
+            .try_exists()
+            .map_err(|_| HarnessError::Refused("Cannot read wallet recovery binding.".into()))?
+        {
+            let bound = read_json(&binding)?;
+            if let Some(ids) = bound["attempts"].as_array() {
+                let parsed = ids
+                    .iter()
+                    .map(|id| {
+                        id.as_str()
+                            .and_then(hex::decode_array)
+                            .map(eigenswap_core::keys::SwapId::from_bytes)
+                    })
+                    .collect::<Option<Vec<_>>>();
+                Some(parsed.and_then(|v| v.try_into().ok()).ok_or_else(|| {
+                    HarnessError::Refused("Invalid wallet recovery identifiers.".into())
+                })?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let request = SwapRequest {
+            recovery_ids,
             amount_sat: arguments
                 .number("--amount-sat")?
                 .ok_or_else(|| HarnessError::Usage("swap needs --amount-sat".into()))?,

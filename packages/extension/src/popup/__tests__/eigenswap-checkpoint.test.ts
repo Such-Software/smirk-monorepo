@@ -19,7 +19,7 @@ test('the desktop reader opens the Rust fixture with a wallet- and swap-specific
     last = request;
     calls++;
     if (request[0] === 0) return [id];
-    assert.equal(request[0], calls === 2 ? 3 : 2);
+    assert.equal(request[0], calls === 2 ? 3 : calls === 3 ? 2 : 4);
     assert.equal(bytesToHex(request.subarray(1, 33)), wallet.fingerprint);
     assert.equal(bytesToHex(request.subarray(33, 49)), id);
     const plaintext = xchacha20poly1305(request.subarray(49, 81), archive.subarray(56, 80), archive.subarray(0, 56)).decrypt(archive.subarray(80));
@@ -43,9 +43,17 @@ test('the desktop reader opens the Rust fixture with a wallet- and swap-specific
   const wrong = Uint8Array.from(archive);
   wrong[8] = wrong[8]! ^ 1;
   await assert.rejects(reader.verify(new File([wrong], 'other.eigenswap')), /current wallet/);
+  assert.throws(()=>reader.bindPrivateOrder([id,id,id]), /fresh/);
+  const bindings=reader.bindPrivateOrder([id, '01'.repeat(16), '02'.repeat(16)]);
+  const differentWallet=eigenCheckpointReader(owner, {...wallet,fingerprint:'03'.repeat(32)})!;
+  assert.throws(()=>differentWallet.bindPrivateOrder([id, '01'.repeat(16), '02'.repeat(16)]), /Unlock/);
+  assert.equal(new Set(bindings).size,3);
+  assert.equal((await reader.capturePrivateOrder(id)).swap_id, id);
+  assert.ok(last?.every(byte => byte === 0));
   unlocked = false;
+  await assert.rejects(reader.capturePrivateOrder(id), /locked/);
   await assert.rejects(reader.read(id), /locked/);
   await assert.rejects(reader.folder!('choose'), /locked/);
   await assert.rejects(checked.restore(), /locked/);
-  assert.equal(calls, 3);
+  assert.equal(calls, 4);
 });

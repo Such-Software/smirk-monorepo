@@ -30,7 +30,7 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
     {reader.folder && <details>
       <summary>Backup folder{folder?.needsAttention ? ' · Check folder' : ''}</summary>
       <p>{folder?.enabled
-        ? 'Newly restored files are copied here until Desktop quits.'
+        ? 'Newly saved and restored checkpoints are copied here until Desktop quits.'
         : 'Choose a folder to copy this wallet’s saved checkpoints for this desktop session.'}</p>
       <p>Anyone with a file can see its wallet fingerprint and swap ID. A sync service also sees when it changes.</p>
       <button type="button" disabled={busy} onClick={() => void run(async () => {

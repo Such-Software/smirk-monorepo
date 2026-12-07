@@ -942,6 +942,7 @@ async fn a_state_is_written_and_read_back_before_its_effects() {
     let dir = SwapDir::in_data_dir(&rig.data_dir);
     let log = Log::new(None, false);
     let request = SwapRequest {
+        recovery_ids: None,
         amount_sat: 1_000_000,
         xmr_address: XMR_ADDRESS.into(),
         fee_estimate_per_kvb: None,
@@ -1704,6 +1705,7 @@ async fn cancel_path_with_crash(crash: Option<u32>) -> (String, u32, usize) {
     let dir = SwapDir::in_data_dir(&rig.data_dir);
     let log = Arc::new(Log::new(Some(&rig.data_dir), false));
     let request = SwapRequest {
+        recovery_ids: None,
         amount_sat: 1_000_000,
         xmr_address: XMR_ADDRESS.into(),
         fee_estimate_per_kvb: None,
@@ -1781,6 +1783,7 @@ async fn a_lying_electrum_server_cannot_stop_the_cancel_and_refund() {
     let dir = SwapDir::in_data_dir(&rig.data_dir);
     let log = Arc::new(Log::new(Some(&rig.data_dir), false));
     let request = SwapRequest {
+        recovery_ids: None,
         amount_sat: 1_000_000,
         xmr_address: XMR_ADDRESS.into(),
         fee_estimate_per_kvb: None,
@@ -1996,6 +1999,7 @@ async fn captured(name: &str, change: impl FnOnce(&mut Behavior)) -> Captured {
     );
     let destination = destination();
     let request = SwapRequest {
+        recovery_ids: None,
         amount_sat: 1_000_000,
         xmr_address: destination.address.clone(),
         fee_estimate_per_kvb: None,

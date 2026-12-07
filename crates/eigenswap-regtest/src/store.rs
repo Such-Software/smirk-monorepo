@@ -455,7 +455,33 @@ impl SwapDir {
             .transpose()
     }
 
-    /// Number of entries in the state log.
+    /// Check a previously saved wallet position against this execution history.
+    pub fn state_entry_matches(
+        &self,
+        count: usize,
+        state: &State,
+        progress: &Progress,
+    ) -> Result<bool, StoreError> {
+        let entries = self.log_entries()?;
+        Ok(count
+            .checked_sub(1)
+            .and_then(|index| entries.get(index))
+            .is_some_and(|entry| entry.as_slice() == encode_state(state, progress).as_slice()))
+    }
+
+    /// A two-slot authenticated execution checkpoint must already be enrolled
+    /// before another wallet may save a recovery copy.
+    pub fn authenticated_state_count(&self) -> Result<usize, StoreError> {
+        let (log, _) = self.read_log()?;
+        if !log.sealed || log.entries.is_empty() {
+            return Err(StoreError::Unexpected(
+                "No authenticated execution checkpoint is available.".into(),
+            ));
+        }
+        Ok(log.entries.len())
+    }
+
+    /// Number of durable state entries.
     pub fn state_count(&self) -> Result<usize, StoreError> {
         Ok(self.log_entries()?.len())
     }

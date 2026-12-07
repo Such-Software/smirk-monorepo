@@ -45,11 +45,16 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
   const limit = 8 + 32 + 16 + 24 + 16 + 4 + 4 * 1024 * 1024;
   const idPattern = /^[0-9a-f]{32}$/;
   const call = invoke;
-  async function inspect(id: string, operation: 1 | 2 | 3, archive?: Uint8Array): Promise<SavedEigenTrade> {
+  function recoveryKey(id: string) {
     if (!idPattern.test(id)) throw Error('Invalid swap ID.');
     const walletId = hexToBytes(fp), swap = hexToBytes(id);
     const domain = new TextEncoder().encode('Smirk/eigenswap/checkpoint/v1\0');
-    const key = hkdf(sha256, check(), walletId, concatBytes(domain, swap), 32);
+    return hkdf(sha256,check(),walletId,concatBytes(domain,swap),32);
+  }
+  async function inspect(id: string, operation: 1 | 2 | 3 | 4, archive?: Uint8Array): Promise<SavedEigenTrade> {
+    if (!idPattern.test(id)) throw Error('Invalid swap ID.');
+    const walletId = hexToBytes(fp), swap = hexToBytes(id);
+    const key = recoveryKey(id);
     const request = concatBytes(Uint8Array.of(operation), walletId, swap, key, archive ?? new Uint8Array());
     key.fill(0);
     try {
@@ -77,6 +82,14 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
   }
   return {
     walletId: fp,
+    bindPrivateOrder(ids: readonly string[]) {
+      if(ids.length!==3 || new Set(ids).size!==3) throw Error('Request a fresh swap quote.');
+      return ids.map(id=>{
+        const key=recoveryKey(id);
+        try{return bytesToHex(sha256(key));}finally{key.fill(0);}
+      });
+    },
+    capturePrivateOrder: (id: string) => inspect(id, 4),
     folder: folder && (async (action: FolderAction): Promise<EigenFolderStatus> => {
       check();
       const result = await folder(action, fp); check();

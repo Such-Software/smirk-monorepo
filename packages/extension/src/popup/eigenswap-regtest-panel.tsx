@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import type { EigenCheckpointReader } from './eigenswap-checkpoint';
 
 export interface EigenOrderReport {
   makerSaved?: boolean;
@@ -7,9 +8,11 @@ export interface EigenOrderReport {
   makerReport?: { stage: string; peer: string; listenPort: number; orderId?: string };
   initialized?: boolean;
   savedOrder?: boolean;
+  backupWallet?: string | null;
   ok?: boolean;
   error?: string;
   quoteId?: number;
+  backupIds?: string[];
   funding_address?: string;
   address?: string;
   confirmed_sat?: number;
@@ -38,7 +41,8 @@ const endpointFields = [
   ['peer', 'Stock maker peer ID'],
 ] as const;
 
-export function EigenRegtestPanel() {
+export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader | undefined} = {}) {
+  const [backupNotice,setBackupNotice] = useState('');
   const [profile, setProfile] = useState<EigenOrderReport>();
   const [balance, setBalance] = useState<EigenOrderReport>();
   const [quote, setQuote] = useState<EigenOrderReport>();
@@ -66,6 +70,18 @@ export function EigenRegtestPanel() {
     }, 3000);
     return () => { active = false; window.clearTimeout(timer); };
   }, [continuing, invoke, profile?.savedOrder, trade, report, error, busy]);
+  const capture = profile?.backupWallet && profile.backupWallet === recovery?.walletId ? recovery.capturePrivateOrder : undefined;
+  useEffect(() => {
+    if (!continuing || !capture || !trade) return;
+    let active=true;
+    const timer=setTimeout(() => {
+      void capture(trade.swap_id).then(
+        () => {if(active) setBackupNotice('Recovery checkpoint saved to this wallet.');},
+        () => {if(active) setBackupNotice('The wallet recovery copy is pending. You can retry after the current order step.');},
+      );
+    }, 250);
+    return () => {active=false;clearTimeout(timer);};
+  }, [continuing, capture, trade?.swap_id, trade?.stage]);
   if (!invoke) return null;
   const call = invoke;
 
@@ -130,6 +146,7 @@ export function EigenRegtestPanel() {
           setQuote(undefined);
           const result = await call({
             action: 'start', quote_id: quote.quoteId!,
+            ...(recovery ? {backup_wallet:recovery.walletId,backup_proofs:JSON.stringify(recovery.bindPrivateOrder(quote.backupIds ?? []))} : {}),
             amount_sat: String(form.get('principal')),
             max_btc_fee_sat: String(form.get('fee')),
             destination: String(form.get('destination')).trim(),
@@ -147,6 +164,7 @@ export function EigenRegtestPanel() {
         <label>Maximum total BTC fees (sat)<input name="fee" inputMode="numeric" pattern="[0-9]+" maxLength={16} required disabled={busy} /></label>
         <label>Monero fakechain payout address<input name="destination" maxLength={128} required disabled={busy} /></label>
         <p>The payout amount is subject to the Monero sweep fee. Starting can broadcast a test BTC lock.</p>
+        {recovery && <p>An encrypted recovery copy will be saved under Saved eigenswaps in this unlocked wallet.</p>}
         <label><input type="checkbox" required disabled={busy} /> I approve these terms for the private-chain order.</label>
         <button type="submit" disabled={busy}>Start test order</button>
       </form>}
@@ -156,6 +174,11 @@ export function EigenRegtestPanel() {
       : continuing ? <p>Desktop is continuing your approved order.</p>
       : <><p>Your saved order is open for inspection. Continuing may submit transactions under the terms you already approved.</p>
         <button type="button" disabled={busy} onClick={() => setContinuing(true)}>Continue approved order</button></>)}
+    {capture && trade && <button type="button" disabled={busy} onClick={()=>void run(async()=>{
+      await capture(trade.swap_id);
+      setBackupNotice('Recovery checkpoint saved to this wallet.');
+    })}>Save latest recovery checkpoint</button>}
+    {capture && backupNotice && <p>{backupNotice}</p>}
     {trade && <p role="status">Order {trade.swap_id} · {trade.stage.replace(/-/g, ' ')}</p>}
     {waitingFor && <p role="status">{waitingFor}</p>}
     {busy && <p role="status">Checking private-chain order…</p>}
