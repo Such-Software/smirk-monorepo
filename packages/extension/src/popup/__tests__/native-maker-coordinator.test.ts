@@ -110,7 +110,10 @@ test('network input only authenticates and stages candidates; explicit verificat
   f.coordinator.verifyBid(f.parent); await f.coordinator.prepareLeader(f.parent); assert.equal(f.calls.leader, 1); await f.coordinator.close();
 });
 test('maker transitions preserve the captured owner and fixed relays through recovery preparation', async () => {
-  const f = fixture(); await recoveryReady(f); await f.coordinator.enrollSettlementStore();
+  const f = fixture(); await recoveryReady(f);
+  assert.equal(f.coordinator.view().listening, false);
+  assert.equal(f.calls.listenerClose, 3);
+  await f.coordinator.enrollSettlementStore();
   const handle = await f.coordinator.prepareSettlement('100'); assert.equal(handle, f.settlement);
   for (const operation of ['offer', 'ack', 'leader', 'catalog', 'accept', 'recovery', 'store', 'settlement']) assert.equal(f.calls[operation], 1);
   assert.equal(f.coordinator.view().phase, 'settlement-ready');

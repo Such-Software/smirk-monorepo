@@ -370,7 +370,13 @@ export class NativeMakerCoordinator {
       const checked = this.#owner.inspectLeaderRecovery!(selected.wire); this.#check();
       if (checked.digest32 !== candidate) return refuse('candidate');
       producerStarted();
-      await this.#owner.prepareLeaderRecovery!(selected.wire); this.#check(); this.#phase = 'recovery-prepared'; return this.view();
+      await this.#owner.prepareLeaderRecovery!(selected.wire);
+      this.#check();
+      // MSG3 is the final inbox message. The fee quote drains the session's tracked relay sockets.
+      if (this.#listener) await this.#retireListener(this.#listener);
+      this.#check();
+      this.#phase = 'recovery-prepared';
+      return this.view();
     });
   }
   openExistingSettlementStore(): Promise<NativeMakerView> {
