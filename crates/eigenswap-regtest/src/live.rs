@@ -275,6 +275,53 @@ impl Standing {
 }
 
 impl Live {
+    /// Restore a wallet-owned execution checkpoint against an existing native journal.
+    /// Refuse a stale checkpoint before a peer dial or transaction submission.
+    pub fn from_wallet_recovery(
+        env: Environment,
+        dir: SwapDir,
+        log: Arc<Log>,
+        wallet: &[u8; 32],
+        id: &eigenswap_core::keys::SwapId,
+        key: &[u8; 32],
+        recovery: &eigenswap_core::checkpoint::FundingRecovery,
+        offline: bool,
+    ) -> Result<(Self, crate::driver::Position), String> {
+        use eigenswap_core::{
+            checkpoint,
+            persist::{encode_record, encode_state},
+        };
+        let (record, state, progress) =
+            checkpoint::open(wallet, id, key, &recovery.archive).map_err(|e| e.to_string())?;
+        if record.profile().network != eigenswap_core::params::SwapNetwork::Regtest {
+            return Err("This driver requires a private regtest checkpoint.".into());
+        }
+        let current_record = dir.read_record().map_err(|e| e.to_string())?;
+        let (current_state, current_progress) = dir
+            .last_state(&current_record)
+            .map_err(|e| e.to_string())?
+            .ok_or("The native journal has no state.")?;
+        if encode_record(&current_record) != encode_record(&record)
+            || encode_state(&current_state, &current_progress) != encode_state(&state, &progress)
+        {
+            return Err("The native journal differs from the wallet recovery checkpoint.".into());
+        }
+        crate::store::CheckpointJournal::open(&dir, &record, &state, &progress, false)
+            .map_err(|e| e.to_string())?;
+        let ctx = checkpoint::open_context(
+            key,
+            &recovery.archive,
+            record.profile().monero,
+            &recovery.context,
+        )
+        .map_err(|e| e.to_string())?;
+        let identity = NetworkIdentity::from_stored_secret(ctx.transport_secret.as_slice())
+            .map_err(|e| e.to_string())?;
+        let mut live = Self::new(env, record, dir, log, identity, offline);
+        live.destination = Ok(ctx.payout);
+        Ok((live, crate::driver::Position { state, progress }))
+    }
+
     /// A live backend for the swap stored in `dir`. `offline` means the
     /// maker is never dialed: only the chains are watched.
     #[must_use]

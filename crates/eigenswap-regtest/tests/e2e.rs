@@ -2634,6 +2634,63 @@ async fn the_happy_path_ends_with_the_sweep_confirmed() {
     let mut captured = captured("happy", |_| {}).await;
     let (mut live, mut position, record) = captured.start().await;
 
+    // The desktop recovery producer consumes the real result of the local
+    // Noise/setup handshake, before the first chain effect is driven.
+    use eigenswap_core::checkpoint;
+    let dir = SwapDir::in_data_dir(&captured.rig.data_dir);
+    let (_, identity, _) = eigenswap_regtest::commands::load(&dir).unwrap();
+    let (fingerprint, key) = checkpoint::wallet_key(&[0x38; 64], record.swap_id());
+    let route = checkpoint::ExecutionContext {
+        payout: captured.destination.address.clone(),
+        transport_secret: identity.to_secret_bytes(),
+    };
+    let recovery =
+        checkpoint::seal_funding(&fingerprint, &key, &record, &route, &mut rand_core::OsRng)
+            .unwrap();
+    let (prepared, saved_state, _) =
+        checkpoint::open(&fingerprint, record.swap_id(), &key, &recovery.archive).unwrap();
+    assert!(matches!(
+        saved_state,
+        State::LockSigned {
+            broadcast_started: false
+        }
+    ));
+    assert_eq!(
+        prepared.signed_lock().serialize(),
+        record.signed_lock().serialize()
+    );
+    let restored_route = checkpoint::open_context(
+        &key,
+        &recovery.archive,
+        prepared.profile().monero,
+        &recovery.context,
+    )
+    .unwrap();
+    let session = eigenswap_net::identity::NetworkIdentity::from_stored_secret(
+        restored_route.transport_secret.as_slice(),
+    )
+    .unwrap();
+    assert_eq!(session.peer_id(), identity.peer_id());
+    assert_eq!(restored_route.payout, captured.destination.address);
+
+    drop(live);
+    let env = Environment::open(captured.rig.endpoints).await.unwrap();
+    let log = Arc::new(Log::new(Some(&captured.rig.data_dir), false));
+    let (restored, initial) = Live::from_wallet_recovery(
+        env,
+        dir,
+        log,
+        &fingerprint,
+        record.swap_id(),
+        &key,
+        &recovery,
+        false,
+    )
+    .unwrap();
+    live = restored.with_request_timeout(Some(Duration::from_secs(2)));
+    assert_eq!(state_name(&initial.state), state_name(&position.state));
+    position = initial;
+
     // (a) Lock broadcast, then one confirmation.
     assert_eq!(
         run_for(&mut live, &mut position, 300).await,

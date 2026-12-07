@@ -287,3 +287,32 @@ pub fn open_context(
         ),
     })
 }
+
+/// The two authenticated blobs required before the ordinary wallet relays its signed lock.
+pub struct FundingRecovery {
+    /// Record and pre-broadcast state, compatible with Saved eigenswaps.
+    pub archive: Vec<u8>,
+    /// Reviewed payout and original taker communication identity.
+    pub context: Vec<u8>,
+}
+
+/// Seal a completed authenticated setup before its Bitcoin lock is broadcast.
+pub fn seal_funding(
+    wallet: &[u8; 32],
+    key: &[u8; 32],
+    record: &SwapRecord,
+    context: &ExecutionContext,
+    rng: &mut impl CryptoRngCore,
+) -> Result<FundingRecovery, CheckpointError> {
+    let initial = crate::machine::start();
+    let archive = seal(
+        wallet,
+        key,
+        record,
+        initial.next_state(),
+        &initial.next_progress(),
+        rng,
+    )?;
+    let context = seal_context(key, &archive, record.profile().monero, context, rng)?;
+    Ok(FundingRecovery { archive, context })
+}
