@@ -1,7 +1,7 @@
 //! The regtest guard. Nothing in this crate talks to a chain or to a maker
 //! without an [`Environment`], and an environment exists only when
 //!
-//! - every endpoint is an IP literal on the loopback interface, and
+//! - both chain endpoints and every direct maker or proxy socket are on loopback, and
 //! - the Electrum server's block 0 is Bitcoin regtest's genesis block, and
 //! - the Monero daemon says it is a private test chain.
 //!
@@ -13,8 +13,8 @@
 //! checked. A daemon that answers and is on a public network is refused as
 //! always.
 //!
-//! There is no flag, environment variable or build option that relaxes any
-//! of the three. The swap parameters are the regtest profile, fixed in code.
+//! Desktop can address a maker through its configured Tor listener. The CLI
+//! accepts a local maker only. Neither path can change either chain identity. The swap parameters are the regtest profile, fixed in code.
 
 use std::net::SocketAddr;
 
@@ -94,7 +94,36 @@ impl Loopback {
     }
 }
 
-/// Where the four services are. All loopback by construction.
+/// Maker selected by the user. The CLI accepts only the loopback variant.
+#[derive(Clone, Copy, Debug)]
+pub enum MakerRoute {
+    /// A private maker on this machine.
+    Local(Loopback),
+    /// A v3 onion service reached through the current Desktop Tor listener.
+    Onion {
+        /// Binary onion service identifier.
+        service: [u8; 35],
+        /// Remote onion service port.
+        port: u16,
+        /// Currently configured local Tor listener, absent when Tor is off.
+        proxy: Option<Loopback>,
+    },
+}
+
+impl MakerRoute {
+    /// The durable maker address excludes the session's local Tor port.
+    pub fn address(self) -> String {
+        match self {
+            Self::Local(local) => local.address().to_string(),
+            Self::Onion { service, port, .. } => {
+                multiaddr::Multiaddr::from(multiaddr::Protocol::Onion3((service, port).into()))
+                    .to_string()
+            }
+        }
+    }
+}
+
+/// Both chain sources always use the guarded loopback interface.
 #[derive(Clone, Copy, Debug)]
 pub struct Endpoints {
     /// The Electrum server.
@@ -102,7 +131,7 @@ pub struct Endpoints {
     /// The Monero daemon's RPC.
     pub monerod: Loopback,
     /// The maker's libp2p port.
-    pub maker: Loopback,
+    pub maker: MakerRoute,
     /// The maker's peer ID.
     pub maker_peer: PeerId,
 }

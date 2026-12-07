@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use crate::{
     driver::{kebab, run, state_name, waiting_for, Live, Outcome, Position, RunOptions},
-    guard::{Endpoints, Environment, Loopback},
+    guard::{Endpoints, Environment, Loopback, MakerRoute},
     hex,
     log::Log,
     registry::FileRegistry,
@@ -64,6 +64,15 @@ STATE is a state name in lower case with hyphens, for example btc-locked.
 Each command prints one JSON object on stdout; diagnostics go to stderr and
 to harness.log in the data directory.";
 
+#[derive(Clone, Copy, Debug, Default)]
+enum Caller {
+    #[default]
+    Cli,
+    Desktop {
+        tor: Option<Loopback>,
+    },
+}
+
 /// A parsed command line.
 #[derive(Clone, Debug, Default)]
 pub struct Arguments {
@@ -71,6 +80,7 @@ pub struct Arguments {
     pub command: String,
     values: BTreeMap<String, String>,
     flags: Vec<String>,
+    caller: Caller,
 }
 
 const VALUE_OPTIONS: [&str; 10] = [
@@ -164,10 +174,30 @@ fn endpoints(arguments: &Arguments, data_dir: &Path) -> Result<Endpoints, Harnes
             })
     };
     let peer = pick("--maker-peer-id", "maker_peer_id")?;
+    let address = pick("--maker", "maker")?;
+    let maker = if let (true, Caller::Desktop { tor }) =
+        (address.starts_with("/onion3/"), arguments.caller)
+    {
+        let invalid = || HarnessError::Usage("Enter a v3 onion maker address and port.".into());
+        let parsed: multiaddr::Multiaddr = address.parse().map_err(|_| invalid())?;
+        let mut parts = parsed.iter();
+        match (parts.next(), parts.next()) {
+            (Some(multiaddr::Protocol::Onion3(onion)), None) if onion.port() != 0 => {
+                MakerRoute::Onion {
+                    service: *onion.hash(),
+                    port: onion.port(),
+                    proxy: tor,
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    } else {
+        MakerRoute::Local(Loopback::parse("maker", &address)?)
+    };
     Ok(Endpoints {
         electrum: Loopback::parse("Electrum", &pick("--electrum", "electrum")?)?,
         monerod: Loopback::parse("Monero daemon", &pick("--monerod", "monerod")?)?,
-        maker: Loopback::parse("maker", &pick("--maker", "maker")?)?,
+        maker,
         maker_peer: peer
             .parse()
             .map_err(|_| HarnessError::Usage(format!("{peer:?} is not a peer ID")))?,
@@ -266,7 +296,7 @@ async fn init(
         &json!({
             "electrum": endpoints.electrum.address().to_string(),
             "monerod": endpoints.monerod.address().to_string(),
-            "maker": endpoints.maker.address().to_string(),
+            "maker": endpoints.maker.address(),
             "maker_peer_id": endpoints.maker_peer.to_string(),
         }),
     )?;
@@ -614,7 +644,17 @@ async fn status(
 
 /// Runs one command. Returns the exit code and the JSON object to print.
 pub async fn execute(arguments: &[String]) -> (u8, Value) {
-    let parsed = match Arguments::parse(arguments) {
+    execute_with_route(arguments, Caller::Cli).await
+}
+
+/// Run from Desktop with its active Tor listener. An unavailable listener keeps
+/// onion orders offline while allowing their independent chain recovery actions.
+pub async fn execute_desktop(arguments: &[String], proxy: Option<Loopback>) -> (u8, Value) {
+    execute_with_route(arguments, Caller::Desktop { tor: proxy }).await
+}
+
+async fn execute_with_route(arguments: &[String], caller: Caller) -> (u8, Value) {
+    let mut parsed = match Arguments::parse(arguments) {
         Ok(parsed) => parsed,
         Err(error) => {
             return (
@@ -623,6 +663,7 @@ pub async fn execute(arguments: &[String]) -> (u8, Value) {
             )
         }
     };
+    parsed.caller = caller;
     let data_dir = parsed.data_dir().ok();
     let log = Arc::new(Log::new(
         data_dir.as_deref().filter(|dir| dir.is_dir()),

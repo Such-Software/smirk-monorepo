@@ -19,7 +19,7 @@ use eigenswap_core::{
 use eigenswap_net::{
     client::MakerClient,
     identity::NetworkIdentity,
-    provider::{DirectAllowance, DirectTcp},
+    provider::{DirectAllowance, DirectTcp, Requirement, StreamProvider},
     setup::{HookRefusal, LockFunding, SetupFailure, SetupHooks},
     target::AddressSource,
     transport::DialPlan,
@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 
 use crate::{
     driver::Position,
-    guard::Environment,
+    guard::{Environment, MakerRoute},
     hex,
     log::{now_secs, Log},
     registry::FileRegistry,
@@ -76,8 +76,7 @@ pub struct SwapRequest {
     pub test_keys: Option<TestKeys>,
 }
 
-/// Dials the maker with the explicit direct allowance: the harness and the
-/// maker share one loopback interface.
+/// Dials the reviewed local or Tor maker using the selected route.
 pub async fn dial(
     env: &Environment,
     identity: &NetworkIdentity,
@@ -90,19 +89,52 @@ pub(crate) async fn dial_saved(
     identity: &NetworkIdentity,
     saved: Option<&machine::MakerEndpoint>,
 ) -> Result<MakerClient, HarnessError> {
-    let maker = env.endpoints.maker.address();
-    let address = match maker.ip() {
-        std::net::IpAddr::V4(ip) => format!("/ip4/{ip}/tcp/{}", maker.port()),
-        std::net::IpAddr::V6(ip) => format!("/ip6/{ip}/tcp/{}", maker.port()),
+    let (provider, requirements, address, source): (Arc<dyn StreamProvider>, _, _, _) = match env
+        .endpoints
+        .maker
+    {
+        MakerRoute::Local(local) => {
+            let maker = local.address();
+            let addr = match maker.ip() {
+                std::net::IpAddr::V4(ip) => format!("/ip4/{ip}/tcp/{}", maker.port()),
+                std::net::IpAddr::V6(ip) => format!("/ip6/{ip}/tcp/{}", maker.port()),
+            };
+            (
+                Arc::new(DirectTcp::allowed(DirectAllowance::PeerLearnsUserAddress)),
+                Vec::new(),
+                addr,
+                AddressSource::User,
+            )
+        }
+        MakerRoute::Onion { proxy, .. } => {
+            let socket = proxy.ok_or_else(|| {
+                HarnessError::Refused("Enable Desktop Tor to contact the saved onion maker.".into())
+            })?;
+            let provider = eigenswap_net::socks5::Socks5Provider::local_tor(socket.address())
+                .map_err(|_| {
+                    HarnessError::Refused(
+                        "The configured Desktop Tor listener is unavailable.".into(),
+                    )
+                })?;
+            (
+                Arc::new(provider),
+                vec![
+                    Requirement::HideAddressFromPeer,
+                    Requirement::HidePeerFromOperator,
+                ],
+                env.endpoints.maker.address(),
+                AddressSource::Untrusted,
+            )
+        }
     };
     let plan = DialPlan {
-        provider: Arc::new(DirectTcp::allowed(DirectAllowance::PeerLearnsUserAddress)),
-        requirements: Vec::new(),
+        provider,
+        requirements,
         address: address
             .parse()
             .map_err(|_| HarnessError::Refused("the maker address is not dialable".into()))?,
         expected_peer: env.endpoints.maker_peer,
-        source: AddressSource::User,
+        source,
         upgrade_timeout: None,
     };
     Ok(match saved {

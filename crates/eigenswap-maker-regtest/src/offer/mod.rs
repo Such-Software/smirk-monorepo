@@ -296,7 +296,10 @@ pub async fn serve(dir: &Path, request: Option<Offer>) -> Result<(), Failure> {
     let endpoints = Endpoints {
         electrum: Loopback::parse("Electrum", &offer.electrum)?,
         monerod: Loopback::parse("Monero daemon", &offer.monerod)?,
-        maker: Loopback::parse("Maker", &format!("127.0.0.1:{}", offer.listen_port))?,
+        maker: eigenswap_regtest::guard::MakerRoute::Local(Loopback::parse(
+            "Maker",
+            &format!("127.0.0.1:{}", offer.listen_port),
+        )?),
         maker_peer: peer_id,
     };
     let env = Environment::open(endpoints).await?;

@@ -37,7 +37,7 @@ export function installEigenOrder(invoke: OrderInvoke): void {
 const endpointFields = [
   ['electrum', 'Bitcoin regtest Electrum endpoint'],
   ['monerod', 'Monero fakechain daemon endpoint'],
-  ['maker', 'Stock maker endpoint'],
+  ['maker', 'Stock maker endpoint (loopback or /onion3/ address)'],
   ['peer', 'Stock maker peer ID'],
 ] as const;
 
@@ -111,7 +111,7 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
     if (e.currentTarget.open && !profile) void run(readProfile);
   }}>
     <summary>EigenSwap private-chain test order</summary>
-    <p>Use an isolated Bitcoin regtest and Monero fakechain with loopback endpoints. This profile has a separate test wallet.</p>
+    <p>Use loopback Bitcoin regtest and Monero fakechain endpoints. An onion maker uses the configured Desktop Tor connection. This profile has a separate test wallet.</p>
     {profile && !profile.initialized && <form class="native-swap-stack" onSubmit={event => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
@@ -125,7 +125,7 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
       });
     }}>
       {endpointFields.map(([key, label]) => <label key={key}>{label}<input
-        name={key} required maxLength={key === 'peer' ? 128 : 64} disabled={busy} /></label>)}
+        name={key} required maxLength={key === 'peer' || key === 'maker' ? 128 : 64} disabled={busy} /></label>)}
       <button type="submit" disabled={busy}>Create private-chain wallet</button>
     </form>}
     {profile?.initialized && !profile.savedOrder && <>

@@ -142,13 +142,33 @@ fn positive(value: &str) -> Result<u64, String> {
     Err("Enter a positive whole number in satoshis.".into())
 }
 
-async fn run(dir: &Path, command: &str, parameters: &[String]) -> Result<Value, String> {
+async fn run(
+    webview: &tauri::Webview,
+    dir: &Path,
+    command: &str,
+    parameters: &[String],
+) -> Result<Value, String> {
     let path = dir
         .to_str()
         .ok_or("The test order directory is unavailable.")?;
     let mut arguments = vec![command.into(), "--data-dir".into(), path.into()];
     arguments.extend_from_slice(parameters);
-    let (_, report) = commands::execute(&arguments).await;
+    #[cfg(feature = "private-transport")]
+    let proxy = match webview.try_state::<crate::private_transport::Owner>() {
+        Some(owner) => crate::private_transport::socks_address(&owner)
+            .await
+            .ok()
+            .and_then(|addr| {
+                eigenswap_regtest::guard::Loopback::parse("Desktop Tor", &addr.to_string()).ok()
+            }),
+        None => None,
+    };
+    #[cfg(not(feature = "private-transport"))]
+    let proxy = {
+        let _ = webview;
+        None
+    };
+    let (_, report) = commands::execute_desktop(&arguments, proxy).await;
     // All supported commands produce public reports. A failure can follow a
     // broadcast, so return it to the UI with the order's durable identity.
     Ok(report)
@@ -218,6 +238,7 @@ async fn order(
                 return Err("This desktop test profile already has saved settings.".into());
             }
             let result = run(
+                &webview,
                 &dir,
                 "init",
                 &[
@@ -226,7 +247,7 @@ async fn order(
                     "--monerod".into(),
                     bounded_text(monerod, 64)?,
                     "--maker".into(),
-                    bounded_text(maker, 64)?,
+                    bounded_text(maker, 128)?,
                     "--maker-peer-id".into(),
                     bounded_text(peer, 128)?,
                 ],
@@ -234,10 +255,10 @@ async fn order(
             .await?;
             Ok(result)
         }
-        OrderRequest::Balance => run(&dir, "balance", &[]).await,
+        OrderRequest::Balance => run(&webview, &dir, "balance", &[]).await,
         OrderRequest::Quote if !swap.has_record() => {
             approved.terms = None;
-            let mut result = run(&dir, "quote", &[]).await?;
+            let mut result = run(&webview, &dir, "quote", &[]).await?;
             if result.get("usable") == Some(&Value::Bool(true)) {
                 let mut terms = result.clone();
                 for key in ["command", "ok", "exit_code"] {
@@ -322,6 +343,7 @@ async fn order(
             store::write_json(&binding, &json!({"fingerprint":backup_wallet,"attempts":backup_wallet.as_ref().map(|_|&approved.backup_ids),"commitments":commitments}))
                 .map_err(|_| "The recovery wallet binding could not be saved.")?;
             run(
+                &webview,
                 &dir,
                 "swap",
                 &[
@@ -341,8 +363,16 @@ async fn order(
             )
             .await
         }
-        OrderRequest::Status => run(&dir, "status", &[]).await,
-        OrderRequest::Resume => run(&dir, "resume", &["--wait-secs".into(), "8".into()]).await,
+        OrderRequest::Status => run(&webview, &dir, "status", &[]).await,
+        OrderRequest::Resume => {
+            run(
+                &webview,
+                &dir,
+                "resume",
+                &["--wait-secs".into(), "8".into()],
+            )
+            .await
+        }
         _ => Err("Resume the existing test order in this desktop profile.".into()),
     }
 }

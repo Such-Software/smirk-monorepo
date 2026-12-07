@@ -102,7 +102,9 @@ impl Rig {
             endpoints: Endpoints {
                 electrum: Loopback::parse("Electrum", &electrum.to_string()).expect("loopback"),
                 monerod: Loopback::parse("Monero daemon", &monerod.to_string()).expect("loopback"),
-                maker: Loopback::parse("maker", &maker.to_string()).expect("loopback"),
+                maker: eigenswap_regtest::guard::MakerRoute::Local(
+                    Loopback::parse("maker", &maker.to_string()).expect("loopback"),
+                ),
                 maker_peer: stub.peer_id,
             },
             data_dir,
@@ -2122,7 +2124,7 @@ async fn exit_before_lock_broadcast() {
     let endpoints = Endpoints {
         electrum: local("electrum"),
         monerod: local("monerod"),
-        maker: local("maker"),
+        maker: eigenswap_regtest::guard::MakerRoute::Local(local("maker")),
         maker_peer: config["maker_peer_id"].as_str().unwrap().parse().unwrap(),
     };
     let env = Environment::open(endpoints).await.unwrap();
@@ -3246,4 +3248,105 @@ async fn the_sweep_fee_rate_and_destination_rules() {
             "{bad}"
         );
     }
+}
+
+#[tokio::test]
+async fn desktop_onion_order_uses_its_selected_proxy_and_keeps_offline_recovery() {
+    use eigenswap_regtest::commands::execute_desktop;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const ONION: &str = "3xl2zfur4tpebogsrgn3l7l2illzkhwi3755jplmycmn4q77nxsrl6qd";
+    let rig = Rig::new("desktop-onion", Behavior::default(), REGTEST_GENESIS_HEADER).await;
+    rig.init_and_fund(5_000_000).await;
+    let maker_address = rig.endpoints.maker.address();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = Loopback::parse("test Tor", &listener.local_addr().unwrap().to_string()).unwrap();
+    let (seen, mut connects) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let maker_address = maker_address.clone();
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                let mut greeting = [0; 3];
+                stream.read_exact(&mut greeting).await.unwrap();
+                assert_eq!(greeting, [5, 1, 2]);
+                stream.write_all(&[5, 2]).await.unwrap();
+                assert_eq!(stream.read_u8().await.unwrap(), 1);
+                for _ in 0..2 {
+                    let len = stream.read_u8().await.unwrap();
+                    let mut ignored = vec![0; usize::from(len)];
+                    stream.read_exact(&mut ignored).await.unwrap();
+                }
+                stream.write_all(&[1, 0]).await.unwrap();
+                let mut request = [0; 4];
+                if stream.read_exact(&mut request).await.is_err() {
+                    return;
+                } // readiness probe
+                assert_eq!(request, [5, 1, 0, 3]);
+                let mut host = vec![0; usize::from(stream.read_u8().await.unwrap())];
+                stream.read_exact(&mut host).await.unwrap();
+                assert_eq!(host, format!("{ONION}.onion").as_bytes());
+                assert_eq!(stream.read_u16().await.unwrap(), 9939);
+                let mut maker = tokio::net::TcpStream::connect(maker_address).await.unwrap();
+                stream
+                    .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+                    .await
+                    .unwrap();
+                seen.send(()).unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut stream, &mut maker).await;
+            });
+        }
+    });
+
+    let args = |command: &str, extra: &[&str]| {
+        let mut args = vec![
+            command.into(),
+            "--data-dir".into(),
+            rig.data_dir.display().to_string(),
+        ];
+        args.extend(extra.iter().map(|s| (*s).to_string()));
+        args
+    };
+    let onion = format!("/onion3/{ONION}:9939");
+    let init = args("init", &["--maker", &onion]);
+    assert_ne!(execute(&init).await.0, 0);
+    let (code, out) = execute_desktop(&init, Some(proxy)).await;
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = execute_desktop(&args("quote", &[]), None).await;
+    assert_ne!(code, 0);
+    assert!(out["error"]
+        .as_str()
+        .unwrap()
+        .contains("Enable Desktop Tor"));
+    let (code, out) = execute_desktop(
+        &args(
+            "swap",
+            &[
+                "--amount-sat",
+                "1000000",
+                "--xmr-address",
+                XMR_ADDRESS,
+                "--stop-after",
+                "btc-locked",
+                "--wait-secs",
+                "20",
+                "--poll-secs",
+                "1",
+            ],
+        ),
+        Some(proxy),
+    )
+    .await;
+    assert_eq!(out["state"], "BtcLocked", "{code}: {out}");
+    assert!(connects.try_recv().is_ok());
+    let dir = SwapDir::in_data_dir(&rig.data_dir);
+    let record = dir.read_record().unwrap();
+    assert_eq!(record.maker().address(), onion);
+    assert_eq!(rig.chain.lock().unwrap().broadcasts.len(), 1);
+    let (code, out) = execute_desktop(
+        &args("resume", &["--cancel-refund", "--wait-secs", "0"]),
+        None,
+    )
+    .await;
+    assert_eq!(code, 5, "{out}");
+    assert!(out["waiting_for"].is_string());
 }
