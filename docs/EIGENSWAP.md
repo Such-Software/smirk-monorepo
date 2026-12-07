@@ -1,13 +1,14 @@
 # Eigenwallet XMR/BTC swap interoperability
 
-> Status: regtest taker, loopback maker discovery and desktop checkpoint inspection · Updated 2026-11-27 · Applies to: Smirk desktop and extension clients
+> Status: private-chain Desktop maker and taker settlement · Updated 2026-12-06 · Applies to: Smirk desktop and extension clients
 
 This document covers taking XMR/BTC offers from eigenwallet makers and making
 Smirk discoverable to eigenwallet takers on the same network. The behavioral specification
 lives in [`eigenswap/spec/`](eigenswap/spec/README.md).
 [Outbound streams](TRANSPORTS.md) owns how the wallet reaches a maker.
 [Peer-to-peer swaps](P2P_SWAPS.md) owns the shared interaction and recovery
-contract. The taker runs in the regtest harness. Production funding and desktop deadline monitoring remain under development.
+contract. The private-chain Desktop build runs both roles against the reference
+5.0.4 peer. Public wallet execution and offline deadline monitoring remain open.
 
 ## Decisions
 
@@ -16,10 +17,9 @@ contract. The taker runs in the regtest harness. Production funding and desktop 
   specification from it, implement from the specification alone, then compare
   the two for mismatches and for weaknesses on either side.
 - **Taker and maker roles.** The Smirk taker pays BTC and receives XMR. The
-  maker direction pays XMR and receives BTC. Its first implementation
-  registers an identity and serves zero-capacity quotes on loopback. A
-  funded maker still needs inventory reservation, setup, settlement and
-  deadline recovery.
+  maker pays XMR and receives BTC. A private Desktop maker opens a single
+  fixed-amount offer, reserves its local wallet inventory during setup, and
+  resumes from the encrypted order record after operator confirmation.
 - **Desktop first.** Swaps, the Tor client and the timelock watcher live in
   the desktop app. The extension reaches them in connected mode. An
   extension-only mode through a backend stream gateway is a later, additive
@@ -132,6 +132,57 @@ different archive for the same slot is refused to preserve the saved copy.
 Freshness requires independent chain observations before an execution owner
 could resume the swap.
 
+## Private-chain desktop taker orders
+
+The dedicated Linux and macOS regtest build can start and advance a BTC-to-XMR
+taker order. Open **EigenSwap private-chain test order** on the welcome screen
+or under the BTC-to-XMR Browse view. The test wallet uses loopback maker,
+Electrum, and Monero daemon endpoints. It checks Bitcoin regtest and Monero
+fakechain before trading.
+
+Review the authenticated maker quote, then approve the BTC principal, maximum
+BTC fees, and Monero destination. Desktop rechecks the quote and fee cap inside
+setup. It saves the order before transmitting the BTC lock and can reopen the
+same order after restart. While the panel is mounted, Desktop advances the approved order automatically.
+After restart, opening the panel reads status. Select **Continue approved order**
+to resume transaction submission under the same approved terms. The test payout is subject to the Monero sweep fee.
+
+This flow is available only with `eigen-regtest` and
+`packages/desktop/src-tauri/tauri.eigen-regtest.conf.json`. The regtest app
+uses a separate local profile. Release builds provide quote and checkpoint
+inspection.
+
+## Private-chain Desktop maker offers
+
+Open **Offer test XMR for BTC** on the welcome screen. Enter the XMR amount
+in piconero, the BTC lock amount in satoshis, the Bitcoin redeem address, the
+exclusive fakechain wallet address and the private service endpoints. Select
+**Create offer** after reviewing both amounts. The maker checks wallet identity,
+chain synchronization and unlocked inventory. Give the stock taker the displayed
+loopback address. The peer must share the private network namespace.
+
+One accepted setup consumes the offer. The maker persists the authenticated
+setup before confirming it to the stock taker. Desktop checks the Bitcoin lock
+before preparing the Monero payment. It saves exact signed chain effects before
+broadcast. After a restart the saved order opens for inspection. **Continue
+approved offer** resumes monitoring and the approved settlement or timeout
+recovery. A complete maker order has three Bitcoin redeem confirmations.
+
+On December 6 the Linux Desktop maker completed a 1 XMR for 1,000,000 sat order
+with the reference 5.0.4 taker after reopening its saved order. The independent
+Bitcoin wallet received 999,625 sat. The reference taker reported 992,917,100,000
+piconero after its sweep. The Linux Desktop taker also completed the reverse
+role against the reference maker and a separate recipient wallet confirmed
+the payout. Both private profiles used the actual bundled Desktop UI.
+
+At implementation commit 3f288408 one Linux executable completed both trade
+directions and both timeout recoveries. With the private maker offline, Desktop
+taker canceled its lock and recovered 999,700 sat. When a stock taker went
+offline after the Monero lock, Desktop maker reopened the expired order, sent
+the Bitcoin cancel and waited for the stock taker's full refund. The maker
+then recovered 992,917,100,000 piconero to its original wallet. Independent
+chain and receiving-wallet checks verified the returned outputs.
+
 ## Regtest execution checkpoints
 
 The loopback harness seals the full swap record, state and progress in one of
@@ -179,7 +230,7 @@ For a private registrar with a known peer ID, the same binary accepts
 `serve /ip4/127.0.0.1/tcp/PORT/p2p/RENDEZVOUS_PEER`. The maker stays up
 for 60 seconds, then requests deregistration. A killed process can leave a
 stale record until the registrar expires it. Both modes bind only loopback.
-The maker advertises no inventory and a stock UI may hide zero-capacity
+The discovery probe advertises no inventory and a stock UI may hide zero-capacity
 makers.
 
 The official 5.0.4 Linux registrar also accepted the signed Smirk maker

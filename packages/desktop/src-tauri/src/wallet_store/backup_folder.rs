@@ -525,23 +525,26 @@ mod mac {
                 let Some(value) = state.values.get(&name) else {
                     continue;
                 };
-                value
-                    .as_str()
-                    .filter(|v| v.len() <= MAX_ARCHIVE.div_ceil(3) * 4)
-                    .and_then(|v| STANDARD.decode(v).ok())
-                    .filter(|bytes| {
-                        let Some(id) = name
-                            .strip_prefix(&format!("{}{fp}.", eigenswap::PREFIX))
-                            .and_then(|v| v.split_once('.'))
-                            .map(|v| v.0)
-                        else {
-                            return false;
-                        };
-                        bytes.len() <= MAX_ARCHIVE
-                            && bytes.starts_with(b"SMIRKEI1")
-                            && bytes.get(8..40).is_some_and(|v| hex::encode(v) == fp)
-                            && bytes.get(40..56).is_some_and(|v| hex::encode(v) == id)
-                    })
+                (if name.ends_with(".live") {
+                    value.get("archive").and_then(Value::as_str)
+                } else {
+                    value.as_str()
+                })
+                .filter(|v| v.len() <= MAX_ARCHIVE.div_ceil(3) * 4)
+                .and_then(|v| STANDARD.decode(v).ok())
+                .filter(|bytes| {
+                    let Some(id) = name
+                        .strip_prefix(&format!("{}{fp}.", eigenswap::PREFIX))
+                        .and_then(|v| v.split_once('.'))
+                        .map(|v| v.0)
+                    else {
+                        return false;
+                    };
+                    bytes.len() <= MAX_ARCHIVE
+                        && bytes.starts_with(b"SMIRKEI1")
+                        && bytes.get(8..40).is_some_and(|v| hex::encode(v) == fp)
+                        && bytes.get(40..56).is_some_and(|v| hex::encode(v) == id)
+                })
             };
             match bytes {
                 Some(bytes) => folder.copy_one(&bytes),

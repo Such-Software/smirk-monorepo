@@ -10,6 +10,8 @@ pub mod egress;
 pub mod browser_status;
 pub mod desktop_signer;
 pub mod local_swap;
+#[cfg(all(unix, feature = "eigen-regtest"))]
+pub mod eigen_regtest;
 
 #[cfg(feature = "native-first-leader")]
 pub mod native_first_leader;

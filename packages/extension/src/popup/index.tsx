@@ -137,6 +137,7 @@ import { HeaderIdentitySwitcher } from './identity-switcher';
 import { nip05Resolver, instanceHomeDomain } from './nip05';
 import { setSwapFocusPolicy } from './swap-focus-policy';
 import { eigenCheckpointReader } from './eigenswap-checkpoint';
+import { EigenRegtestPanel } from './eigenswap-regtest-panel';
 import { storage, store, router, walletKeystore, sessionStorage, uiDrafts, IS_DESKTOP } from './singletons';
 import { getDesktopTransportStartup, getPrivateTransportController } from './private-transport-controller';
 import { OnboardingConnection } from './routes/onboarding-connection';
@@ -2454,7 +2455,7 @@ function App() {
             if ((await storage.readPresence?.(key))?.present !== false) throw new DesktopLinkSetupError('Finish wallet recovery before pairing Desktop.');
           }
         }} />}
-        welcomeFooter={<PortableFollowerRecoveryLink />}
+        welcomeFooter={<><EigenRegtestPanel /><PortableFollowerRecoveryLink /></>}
         // Creating a wallet shows a phrase the user must save, which usually
         // means leaving this window; the action popup is destroyed on blur and
         // the phrase goes with it, and pressing create again mints a different

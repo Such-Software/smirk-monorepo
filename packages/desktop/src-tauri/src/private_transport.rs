@@ -309,7 +309,7 @@ fn is_onion_host(host: &str) -> bool {
 
 /// The SOCKS port requests go through now, or why there is none. Never a
 /// direct route.
-async fn socks_address(owner: &Owner) -> Result<SocketAddr> {
+pub(crate) async fn socks_address(owner: &Owner) -> Result<SocketAddr> {
     let inner = owner.0.lock().await;
     match &inner.mode {
         Mode::Off => Err(fail("tor-off")),

@@ -23,6 +23,7 @@ import { sameNativeDraftScope, type NativeSwapDraftScope, type NativeSwapDraftPa
 import { atomicToText, parseAmount } from '../format';
 import { makerSettlementContext, makerSweepFeeCap } from '../native-maker-settlement-policy';
 
+import { EigenRegtestPanel } from '../eigenswap-regtest-panel';
 import { EigenQuotePanel } from '../eigenswap-quote-panel';
 import { EigenRecoveryPanel } from '../eigenswap-recovery-panel';
 import type { EigenCheckpointReader } from '../eigenswap-checkpoint';
@@ -433,7 +434,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   {section!=='saved'&&!pairQualified&&<p role="status">{utxoSymbol}/{privacySymbol} swaps are not open yet. Pick LTC/WOW or BTC/XMR, or use Trocador or THORChain.</p>}
   {section!=='saved'&&pairQualified&&<p role="note" data-testid="native-pair-beta" class="native-swap-card"><strong>Beta.</strong> Start small and keep your recovery file.</p>}
   {section!=='saved'&&tradeFixed&&<p data-testid="native-trade-summary" class="native-swap-card">You pay <strong>{fixedPay}</strong> · You receive <strong>{fixedReceive}</strong></p>}
-  {section==='browse'&&pair.id==='btc-xmr'&&pays==='utxo'&&!tradeFixed&&!unlocking&&<EigenQuotePanel />}
+  {section==='browse'&&pair.id==='btc-xmr'&&pays==='utxo'&&!tradeFixed&&!unlocking&&<><EigenQuotePanel /><EigenRegtestPanel key={props.eigenRecovery?.walletId ?? 'unbound'} recovery={props.eigenRecovery} /></>}
   {message && <p role="alert">{message}</p>}
   {view?.privateDepositObservation&&<textarea data-testid="native-p8-deposit-observation" readOnly value={JSON.stringify(view.privateDepositObservation)} rows={5}/>}
   {unlocking ? <div data-testid="native-full-unlock"><p>{extendMode?`Enter your password to keep the wallet unlocked while this swap runs (about ${Math.ceil((nativePairCompletionBudgetSeconds(pair)+1800)/3600)} hours). It locks again after that.`:'A normal wallet unlock is required here. This replaces scoped custody; it does not start or resume a swap.'}</p>

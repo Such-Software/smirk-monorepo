@@ -16,6 +16,8 @@ default-run = "smirk-desktop"
 
 [features]
 default = []
+# Isolated BTC regtest / Monero fakechain only. Excluded from release builds.
+eigen-regtest = ["dep:eigenswap-regtest", "dep:eigenswap-maker-regtest"]
 # Purpose-only native encrypted backup save/readback; no default installation.
 native-ready-backup-file = ["dep:tauri-plugin-dialog", "dep:zeroize", "dep:futures"]
 # Fixed first desktop case boundary. The compiled admission is currently empty.
@@ -81,6 +83,8 @@ zeroize = { version = "1.8", optional = true }
 rand_core = { version = "0.6", features = ["getrandom"] }
 
 [target.'cfg(unix)'.dependencies]
+eigenswap-maker-regtest = { path = "../../../crates/eigenswap-maker-regtest", optional = true }
+eigenswap-regtest = { path = "../../../crates/eigenswap-regtest", optional = true }
 libc = "0.2"
 tauri-plugin-dialog = { version = "=2.7.3", default-features = false, features = ["gtk3"], optional = true }
 

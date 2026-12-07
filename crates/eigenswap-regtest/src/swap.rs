@@ -19,7 +19,7 @@ use eigenswap_core::{
 use eigenswap_net::{
     client::MakerClient,
     identity::NetworkIdentity,
-    provider::{DirectAllowance, DirectTcp},
+    provider::{DirectAllowance, DirectTcp, Requirement, StreamProvider},
     setup::{HookRefusal, LockFunding, SetupFailure, SetupHooks},
     target::AddressSource,
     transport::DialPlan,
@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 
 use crate::{
     driver::Position,
-    guard::Environment,
+    guard::{Environment, MakerRoute},
     hex,
     log::{now_secs, Log},
     registry::FileRegistry,
@@ -52,6 +52,8 @@ pub struct TestKeys {
 /// What `swap` was asked to do.
 #[derive(Clone)]
 pub struct SwapRequest {
+    /// Fresh IDs reserved by a wallet reviewing the three possible setup attempts.
+    pub recovery_ids: Option<[SwapId; 3]>,
     /// The BTC amount in satoshi.
     pub amount_sat: u64,
     /// Where the Monero would be swept to. Recorded only: this harness
@@ -65,6 +67,8 @@ pub struct SwapRequest {
     /// the maker's setup offer but is no opinion about the price itself: a
     /// wallet must take this limit from its user.
     pub price_limit: Option<PriceLimit>,
+    /// A desktop order must match the reviewed quote and fit its BTC fee budget.
+    pub reviewed: Option<(Value, u64)>,
     /// A shorter deadline for requests to the maker than the 60 s of the
     /// specification, when the operator asks for one.
     pub request_timeout: Option<Duration>,
@@ -72,8 +76,7 @@ pub struct SwapRequest {
     pub test_keys: Option<TestKeys>,
 }
 
-/// Dials the maker with the explicit direct allowance: the harness and the
-/// maker share one loopback interface.
+/// Dials the reviewed local or Tor maker using the selected route.
 pub async fn dial(
     env: &Environment,
     identity: &NetworkIdentity,
@@ -86,19 +89,52 @@ pub(crate) async fn dial_saved(
     identity: &NetworkIdentity,
     saved: Option<&machine::MakerEndpoint>,
 ) -> Result<MakerClient, HarnessError> {
-    let maker = env.endpoints.maker.address();
-    let address = match maker.ip() {
-        std::net::IpAddr::V4(ip) => format!("/ip4/{ip}/tcp/{}", maker.port()),
-        std::net::IpAddr::V6(ip) => format!("/ip6/{ip}/tcp/{}", maker.port()),
+    let (provider, requirements, address, source): (Arc<dyn StreamProvider>, _, _, _) = match env
+        .endpoints
+        .maker
+    {
+        MakerRoute::Local(local) => {
+            let maker = local.address();
+            let addr = match maker.ip() {
+                std::net::IpAddr::V4(ip) => format!("/ip4/{ip}/tcp/{}", maker.port()),
+                std::net::IpAddr::V6(ip) => format!("/ip6/{ip}/tcp/{}", maker.port()),
+            };
+            (
+                Arc::new(DirectTcp::allowed(DirectAllowance::PeerLearnsUserAddress)),
+                Vec::new(),
+                addr,
+                AddressSource::User,
+            )
+        }
+        MakerRoute::Onion { proxy, .. } => {
+            let socket = proxy.ok_or_else(|| {
+                HarnessError::Refused("Enable Desktop Tor to contact the saved onion maker.".into())
+            })?;
+            let provider = eigenswap_net::socks5::Socks5Provider::local_tor(socket.address())
+                .map_err(|_| {
+                    HarnessError::Refused(
+                        "The configured Desktop Tor listener is unavailable.".into(),
+                    )
+                })?;
+            (
+                Arc::new(provider),
+                vec![
+                    Requirement::HideAddressFromPeer,
+                    Requirement::HidePeerFromOperator,
+                ],
+                env.endpoints.maker.address(),
+                AddressSource::Untrusted,
+            )
+        }
     };
     let plan = DialPlan {
-        provider: Arc::new(DirectTcp::allowed(DirectAllowance::PeerLearnsUserAddress)),
-        requirements: Vec::new(),
+        provider,
+        requirements,
         address: address
             .parse()
             .map_err(|_| HarnessError::Refused("the maker address is not dialable".into()))?,
         expected_peer: env.endpoints.maker_peer,
-        source: AddressSource::User,
+        source,
         upgrade_timeout: None,
     };
     Ok(match saved {
@@ -150,8 +186,10 @@ pub async fn fee_estimate(
 struct WalletHooks<'a> {
     env: &'a mut Environment,
     wallet: &'a Wallet,
+    swap_id: SwapId,
     log: &'a Log,
     rate_per_kvb: u64,
+    maximum_btc_fee: Option<u64>,
     draft: Option<LockDraft>,
     signed: Option<(Transaction, u64, u64)>,
 }
@@ -193,6 +231,11 @@ impl SetupHooks for WalletHooks<'_> {
                 tip,
             )
             .map_err(|refusal| HookRefusal(refusal.to_string()))?;
+        if self.maximum_btc_fee.is_some_and(|cap| draft.fee > cap) {
+            return Err(HookRefusal(
+                "the lock fee exceeds the reviewed BTC fee cap".into(),
+            ));
+        }
         let output_script_lens: Vec<usize> = draft
             .unsigned
             .outputs
@@ -239,6 +282,18 @@ impl SetupHooks for WalletHooks<'_> {
             .draft
             .as_ref()
             .map_or(0, |draft| draft.unsigned.inputs.len());
+        if self.wallet.uses_desktop_funding() {
+            let draft = self
+                .draft
+                .as_ref()
+                .ok_or_else(|| HookRefusal("No approved funding draft.".into()))?;
+            let proof = self
+                .wallet
+                .request_signature("ownership", &self.swap_id, plan, draft)
+                .await
+                .map_err(HookRefusal)?;
+            return Ok(self.wallet.proofs_from_signature(&proof, inputs));
+        }
         self.wallet
             .ownership_proofs(plan.ownership_challenge(), inputs)
             .map_err(|refusal| HookRefusal(refusal.to_string()))
@@ -258,11 +313,41 @@ impl SetupHooks for WalletHooks<'_> {
         if final_terms.cooperative_redeem_at_risk {
             self.log.warn("the fees of this swap exceed a quarter of the amount: after a punish the maker would refuse the cooperative redeem (FSM-78)");
         }
+        if self.maximum_btc_fee.is_some_and(|cap| {
+            final_terms.cooperative_redeem_at_risk
+                || [
+                    final_terms.refund_path_fee,
+                    final_terms.punish_path_fee,
+                    final_terms.early_refund_path_fee,
+                    final_terms.redeem_path_fee,
+                ]
+                .into_iter()
+                .any(|fee| final_terms.lock_fee.saturating_add(fee) > cap)
+        }) {
+            self.log.warn(
+                "the setup exceeds the reviewed BTC fee cap or cannot be cooperatively recovered",
+            );
+            return Decision::Abort;
+        }
         // SET-64: everything that can still fail locally, before committing.
         let Some(draft) = self.draft.as_ref() else {
             return Decision::Abort;
         };
-        let signed = match self.wallet.sign(draft) {
+        let signature = if self.wallet.uses_desktop_funding() {
+            match self
+                .wallet
+                .request_signature("sign-lock", &self.swap_id, plan, draft)
+                .await
+            {
+                Ok(bytes) => {
+                    Transaction::deserialize(&bytes).map_err(|_| "Invalid signed lock.".to_owned())
+                }
+                Err(reason) => Err(reason),
+            }
+        } else {
+            self.wallet.sign(draft).map_err(|e| e.to_string())
+        };
+        let signed = match signature {
             Ok(signed) => signed,
             Err(refusal) => {
                 self.log
@@ -341,6 +426,16 @@ pub async fn start(
             return Err(silent_maker("quote", error));
         }
     };
+    if request
+        .reviewed
+        .as_ref()
+        .is_some_and(|(approved, _)| *approved != quote_json(&received))
+    {
+        client.close().await;
+        return Err(HarnessError::Refused(
+            "the maker quote changed; review a fresh quote".into(),
+        ));
+    }
     let quote = received.accept().map_err(|refusal| {
         HarnessError::Refused(format!("the maker's quote cannot be used: {refusal}"))
     })?;
@@ -365,7 +460,10 @@ pub async fn start(
     for attempt in 1..=3u32 {
         // SET-79: fresh identifier and keys for every attempt.
         let keys = request.test_keys.clone().unwrap_or_else(|| TestKeys {
-            swap_id: SwapId::random(&mut OsRng),
+            swap_id: request
+                .recovery_ids
+                .map(|ids| ids[(attempt - 1) as usize])
+                .unwrap_or_else(|| SwapId::random(&mut OsRng)),
             bitcoin: BitcoinSecretKey::random(&mut OsRng),
             spend_share: CrossCurveSecret::random(&mut OsRng),
             view_share: MoneroViewKey::random(&mut OsRng),
@@ -404,8 +502,10 @@ pub async fn start(
         let mut hooks = WalletHooks {
             env: &mut *env,
             wallet,
+            swap_id: keys.swap_id,
             log,
             rate_per_kvb: rate,
+            maximum_btc_fee: request.reviewed.as_ref().map(|(_, cap)| *cap),
             draft: None,
             signed: None,
         };
@@ -525,6 +625,10 @@ pub fn quote_json(received: &eigenswap_net::client::ReceivedQuote) -> Value {
         "min_quantity_sat": quote.min_quantity,
         "max_quantity_sat": quote.max_quantity,
         "anti_spam_deposit_ratio": quote.refund_policy.anti_spam_deposit_ratio.to_string(),
+        "refund_policy": match quote.refund_policy.kind {
+            eigenswap_core::wire::quote::RefundPolicyKind::FullRefund => "Full refund",
+            eigenswap_core::wire::quote::RefundPolicyKind::PartialRefund => "Partial refund",
+        },
         "reserve_proof_present": quote.reserve_proof.is_some(),
         "usable": received.accept().is_ok(),
         "refusal": received.accept().err().map(|refusal| refusal.to_string()),

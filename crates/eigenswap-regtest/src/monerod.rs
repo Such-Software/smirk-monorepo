@@ -151,6 +151,37 @@ fn parse_http(path: &'static str, response: &[u8]) -> Result<Vec<u8>, MonerodErr
     }
 }
 
+/// Bounded transport for loopback-only Monero daemon and wallet test RPCs.
+pub(crate) async fn post_loopback(
+    address: Loopback,
+    path: &'static str,
+    body: &Value,
+) -> Result<Value, MonerodError> {
+    let exchange = async {
+        let body = body.to_string();
+        let mut stream = TcpStream::connect(address.address()).await?;
+        let request = format!(
+                "POST {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                address.address(),
+                body.len()
+            );
+        stream.write_all(request.as_bytes()).await?;
+        let mut response = Vec::new();
+        stream
+            .take(u64::try_from(MAX_RESPONSE).unwrap_or(u64::MAX))
+            .read_to_end(&mut response)
+            .await?;
+        let body = parse_http(path, &response)?;
+        serde_json::from_slice::<Value>(&body).map_err(|error| MonerodError::Malformed {
+            path,
+            reason: error.to_string(),
+        })
+    };
+    tokio::time::timeout(CALL_TIMEOUT, exchange)
+        .await
+        .unwrap_or(Err(MonerodError::Timeout(path)))
+}
+
 impl Monerod {
     /// A client that has not been checked by the guard: it may ask for the
     /// network type and nothing else.
@@ -181,29 +212,7 @@ impl Monerod {
         path: &'static str,
         body: &Value,
     ) -> Result<Value, MonerodError> {
-        let exchange = async {
-            let body = body.to_string();
-            let mut stream = TcpStream::connect(self.address.address()).await?;
-            let request = format!(
-                "POST {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                self.address.address(),
-                body.len()
-            );
-            stream.write_all(request.as_bytes()).await?;
-            let mut response = Vec::new();
-            stream
-                .take(u64::try_from(MAX_RESPONSE).unwrap_or(u64::MAX))
-                .read_to_end(&mut response)
-                .await?;
-            let body = parse_http(path, &response)?;
-            serde_json::from_slice::<Value>(&body).map_err(|error| MonerodError::Malformed {
-                path,
-                reason: error.to_string(),
-            })
-        };
-        tokio::time::timeout(CALL_TIMEOUT, exchange)
-            .await
-            .unwrap_or(Err(MonerodError::Timeout(path)))
+        post_loopback(self.address, path, body).await
     }
 
     async fn json_rpc(&self, method: &'static str, params: Value) -> Result<Value, MonerodError> {

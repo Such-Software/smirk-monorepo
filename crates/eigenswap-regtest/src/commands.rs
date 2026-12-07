@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use crate::{
     driver::{kebab, run, state_name, waiting_for, Live, Outcome, Position, RunOptions},
-    guard::{Endpoints, Environment, Loopback},
+    guard::{Endpoints, Environment, Loopback, MakerRoute},
     hex,
     log::Log,
     registry::FileRegistry,
@@ -64,6 +64,15 @@ STATE is a state name in lower case with hyphens, for example btc-locked.
 Each command prints one JSON object on stdout; diagnostics go to stderr and
 to harness.log in the data directory.";
 
+#[derive(Clone, Copy, Debug, Default)]
+enum Caller {
+    #[default]
+    Cli,
+    Desktop {
+        tor: Option<Loopback>,
+    },
+}
+
 /// A parsed command line.
 #[derive(Clone, Debug, Default)]
 pub struct Arguments {
@@ -71,6 +80,8 @@ pub struct Arguments {
     pub command: String,
     values: BTreeMap<String, String>,
     flags: Vec<String>,
+    caller: Caller,
+    signer: Option<Arc<dyn crate::wallet::DesktopFundingSigner>>,
 }
 
 const VALUE_OPTIONS: [&str; 10] = [
@@ -85,13 +96,16 @@ const VALUE_OPTIONS: [&str; 10] = [
     "--fee-estimate-sat-per-kvb",
     "--wait-secs",
 ];
-const MORE_VALUE_OPTIONS: [&str; 6] = [
+const MORE_VALUE_OPTIONS: [&str; 9] = [
     "--poll-secs",
     "--expect-height",
     "--tip-wait-secs",
     "--request-timeout-secs",
     "--max-price-sat-per-xmr",
     "--min-xmr-piconero",
+    "--reviewed-quote",
+    "--max-btc-fee-sat",
+    "--desktop-funding-public",
 ];
 const FLAG_OPTIONS: [&str; 3] = ["--debug-secrets", "--cancel-refund", "--unfinished"];
 
@@ -162,10 +176,30 @@ fn endpoints(arguments: &Arguments, data_dir: &Path) -> Result<Endpoints, Harnes
             })
     };
     let peer = pick("--maker-peer-id", "maker_peer_id")?;
+    let address = pick("--maker", "maker")?;
+    let maker = if let (true, Caller::Desktop { tor }) =
+        (address.starts_with("/onion3/"), arguments.caller)
+    {
+        let invalid = || HarnessError::Usage("Enter a v3 onion maker address and port.".into());
+        let parsed: multiaddr::Multiaddr = address.parse().map_err(|_| invalid())?;
+        let mut parts = parsed.iter();
+        match (parts.next(), parts.next()) {
+            (Some(multiaddr::Protocol::Onion3(onion)), None) if onion.port() != 0 => {
+                MakerRoute::Onion {
+                    service: *onion.hash(),
+                    port: onion.port(),
+                    proxy: tor,
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    } else {
+        MakerRoute::Local(Loopback::parse("maker", &address)?)
+    };
     Ok(Endpoints {
         electrum: Loopback::parse("Electrum", &pick("--electrum", "electrum")?)?,
         monerod: Loopback::parse("Monero daemon", &pick("--monerod", "monerod")?)?,
-        maker: Loopback::parse("maker", &pick("--maker", "maker")?)?,
+        maker,
         maker_peer: peer
             .parse()
             .map_err(|_| HarnessError::Usage(format!("{peer:?} is not a peer ID")))?,
@@ -183,7 +217,21 @@ pub fn load_wallet(data_dir: &Path) -> Result<Wallet, HarnessError> {
     })?);
     let bytes =
         hex::decode_array::<32>(text.trim()).ok_or(crate::wallet::WalletRefusal::InvalidKey)?;
-    Ok(Wallet::from_secret_bytes(bytes)?)
+    let config = read_json(&data_dir.join("config.json"))?;
+    let public = config
+        .get("funding_public_key")
+        .map(|v| {
+            v.as_str()
+                .and_then(hex::decode_array::<33>)
+                .and_then(|bytes| eigenswap_core::keys::SecpPublicKey::from_bytes(bytes).ok())
+                .ok_or(crate::wallet::WalletRefusal::InvalidKey)
+        })
+        .transpose()?;
+    Ok(Wallet::with_public_key(
+        eigenswap_core::keys::BitcoinSecretKey::from_be_bytes(bytes)
+            .map_err(|_| crate::wallet::WalletRefusal::InvalidKey)?,
+        public,
+    )?)
 }
 
 async fn wallet_json(env: &mut Environment, wallet: &Wallet) -> Result<Value, HarnessError> {
@@ -251,23 +299,36 @@ async fn init(
     let _lock = DataDirLock::acquire(data_dir)?;
     let key_path = data_dir.join("wallet.key");
     let created = !key_path.exists();
+    let config_path = data_dir.join("config.json");
+    let mut config = if config_path
+        .try_exists()
+        .map_err(|_| HarnessError::Refused("Cannot inspect the funding wallet profile.".into()))?
+    {
+        read_json(&config_path)?
+    } else {
+        json!({})
+    };
+    if let Some(public) = arguments.value("--desktop-funding-public") {
+        if !matches!(arguments.caller, Caller::Desktop { .. })
+            || (config_path.exists() && config["funding_public_key"].as_str() != Some(public))
+            || hex::decode_array::<33>(public)
+                .and_then(|bytes| eigenswap_core::keys::SecpPublicKey::from_bytes(bytes).ok())
+                .is_none()
+        {
+            return Err(HarnessError::Refused("The Desktop funding key requires a fresh profile and a valid compressed public key.".into()));
+        }
+        config["funding_public_key"] = json!(public);
+    }
+    config["electrum"] = json!(endpoints.electrum.address().to_string());
+    config["monerod"] = json!(endpoints.monerod.address().to_string());
+    config["maker"] = json!(endpoints.maker.address());
+    config["maker_peer_id"] = json!(endpoints.maker_peer.to_string());
+    write_json(&config_path, &config)?;
     if created {
         let wallet = Wallet::generate(&mut OsRng)?;
         write_atomic(&key_path, hex::encode(&*wallet.secret_bytes()).as_bytes())?;
     }
     let wallet = load_wallet(data_dir)?;
-    log.secret("wallet key (big-endian hex)", || {
-        hex::encode(&*wallet.secret_bytes())
-    });
-    write_json(
-        &data_dir.join("config.json"),
-        &json!({
-            "electrum": endpoints.electrum.address().to_string(),
-            "monerod": endpoints.monerod.address().to_string(),
-            "maker": endpoints.maker.address().to_string(),
-            "maker_peer_id": endpoints.maker_peer.to_string(),
-        }),
-    )?;
     log.info(format!(
         "wallet {} at {}",
         if created {
@@ -355,7 +416,8 @@ async fn drive(
             "the Monero daemon did not answer the regtest guard, so it is not used in this run: {reason}"
         ));
     }
-    let wallet = load_wallet(data_dir)?;
+    let mut wallet = load_wallet(data_dir)?;
+    wallet.install_signer(arguments.signer.clone());
     await_tip(&mut env, arguments, &log).await?;
     let request_timeout = arguments
         .number("--request-timeout-secs")?
@@ -374,7 +436,32 @@ async fn drive(
                 "--cancel-refund belongs to resume".into(),
             ));
         }
+        let binding = data_dir.join("recovery-wallet.json");
+        let recovery_ids = if binding
+            .try_exists()
+            .map_err(|_| HarnessError::Refused("Cannot read wallet recovery binding.".into()))?
+        {
+            let bound = read_json(&binding)?;
+            if let Some(ids) = bound["attempts"].as_array() {
+                let parsed = ids
+                    .iter()
+                    .map(|id| {
+                        id.as_str()
+                            .and_then(hex::decode_array)
+                            .map(eigenswap_core::keys::SwapId::from_bytes)
+                    })
+                    .collect::<Option<Vec<_>>>();
+                Some(parsed.and_then(|v| v.try_into().ok()).ok_or_else(|| {
+                    HarnessError::Refused("Invalid wallet recovery identifiers.".into())
+                })?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let request = SwapRequest {
+            recovery_ids,
             amount_sat: arguments
                 .number("--amount-sat")?
                 .ok_or_else(|| HarnessError::Usage("swap needs --amount-sat".into()))?,
@@ -395,6 +482,22 @@ async fn drive(
                 (Some(price), None) => Some(PriceLimit::MaxPriceSatPerXmr(price)),
                 (None, Some(amount)) => Some(PriceLimit::MinXmrPiconero(amount)),
                 (None, None) => None,
+            },
+            reviewed: match (
+                arguments.value("--reviewed-quote"),
+                arguments.number("--max-btc-fee-sat")?,
+            ) {
+                (Some(quote), Some(cap)) if cap > 0 => Some((
+                    serde_json::from_str(quote)
+                        .map_err(|_| HarnessError::Usage("invalid reviewed quote".into()))?,
+                    cap,
+                )),
+                (None, None) => None,
+                _ => {
+                    return Err(HarnessError::Usage(
+                        "a reviewed quote and a positive BTC fee cap are required together".into(),
+                    ))
+                }
             },
             request_timeout,
             test_keys: None,
@@ -571,7 +674,30 @@ async fn status(
 
 /// Runs one command. Returns the exit code and the JSON object to print.
 pub async fn execute(arguments: &[String]) -> (u8, Value) {
-    let parsed = match Arguments::parse(arguments) {
+    execute_with_route(arguments, Caller::Cli, None).await
+}
+
+/// Run from Desktop with its active Tor listener. An unavailable listener keeps
+/// onion orders offline while allowing their independent chain recovery actions.
+pub async fn execute_desktop(arguments: &[String], proxy: Option<Loopback>) -> (u8, Value) {
+    execute_with_route(arguments, Caller::Desktop { tor: proxy }, None).await
+}
+
+/// Run an approved order with the unlocked wallet's purpose-bound signer.
+pub async fn execute_desktop_signed(
+    arguments: &[String],
+    proxy: Option<Loopback>,
+    signer: Arc<dyn crate::wallet::DesktopFundingSigner>,
+) -> (u8, Value) {
+    execute_with_route(arguments, Caller::Desktop { tor: proxy }, Some(signer)).await
+}
+
+async fn execute_with_route(
+    arguments: &[String],
+    caller: Caller,
+    signer: Option<Arc<dyn crate::wallet::DesktopFundingSigner>>,
+) -> (u8, Value) {
+    let mut parsed = match Arguments::parse(arguments) {
         Ok(parsed) => parsed,
         Err(error) => {
             return (
@@ -580,6 +706,8 @@ pub async fn execute(arguments: &[String]) -> (u8, Value) {
             )
         }
     };
+    parsed.caller = caller;
+    parsed.signer = signer;
     let data_dir = parsed.data_dir().ok();
     let log = Arc::new(Log::new(
         data_dir.as_deref().filter(|dir| dir.is_dir()),

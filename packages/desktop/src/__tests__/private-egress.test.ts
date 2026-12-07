@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { createDesktopEgress } from '../private-egress';
+
+test('the bundled WebKit policy admits the binary checkpoint IPC origin', () => {
+  const path = new URL('../../src-tauri/tauri.conf.json', import.meta.url);
+  const config = JSON.parse(readFileSync(path, 'utf8'));
+  const directives = config.app.security.csp.split(';').map((part: string) => part.trim().split(/\s+/));
+  const connect = directives.find(([name]: string[]) => name === 'connect-src');
+  assert.ok(connect?.includes('ipc://localhost'));
+});
 
 function fixture() {
   const policies: HTMLMetaElement[] = [];
