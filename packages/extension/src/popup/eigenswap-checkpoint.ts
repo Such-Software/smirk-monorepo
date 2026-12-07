@@ -1,4 +1,4 @@
-import { readEigenBitcoinCoins, type UnlockedWallet, type WalletKeystore } from '@smirk/core';
+import { readEigenBitcoinCoins, reserveEigenBitcoinLock, type UnlockedWallet, type WalletKeystore } from '@smirk/core';
 import { approvedFundingSigner, privateChainBitcoinAddress, privateChainPublicKey } from './eigenswap-funding';
 import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
@@ -81,6 +81,22 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
     const trade = await inspect(id, 3, bytes);
     return { trade, restore: () => inspect(id, 2, bytes) };
   }
+  async function persistFundingRecovery(id:string, wire:string, expectedTxid:string, refundScript:string, archive:Uint8Array) {
+      if (!idPattern.test(id) || !/^[0-9a-f]{64}$/.test(expectedTxid) ||
+          !/^0014[0-9a-f]{40}$/.test(refundScript) || wire.length>128000 || !/^(?:[0-9a-f]{2})+$/.test(wire) ||
+          archive.length>limit || archive.length<100) throw Error('Invalid funding recovery record.');
+      const key=recoveryKey(id);
+      const length=new Uint8Array(4);
+      new DataView(length.buffer).setUint32(0,wire.length/2);
+      // The ordinary wallet is bound to the Bitcoin/Monero mainnet profile.
+      const request=concatBytes(Uint8Array.of(5),hexToBytes(fp),hexToBytes(id),key,Uint8Array.of(0),hexToBytes(refundScript),length,hexToBytes(wire),archive);
+      key.fill(0);
+      try {
+        const result=await call(request) as {swap_id?:string;txid?:string}|null;
+        check();
+        if(result?.swap_id!==id || result.txid!==expectedTxid) throw Error('The saved recovery record differs from the approved funding transaction.');
+      } finally {request.fill(0);}
+    }
   let fundingPublic: string | undefined;
   return {
     walletId: fp,
@@ -108,6 +124,45 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
         const key=recoveryKey(id);
         try{return bytesToHex(sha256(key));}finally{key.fill(0);}
       });
+    },
+    async withReservedBitcoinFunding<T>(
+      terms: Parameters<typeof reserveEigenBitcoinLock>[3],
+      signal: AbortSignal,
+      negotiate: (funding: {
+        txid:string; unsignedTx:string;
+        ownershipProofs(): {publicKey:string;signature:string}[];
+        commit(expectedTxid:string, finishSetup:(wire:string,txid:string)=>Promise<Uint8Array>):Promise<{ok:boolean;txid:string;error?:string}>;
+      })=>Promise<T>,
+    ) {
+      check();
+      const lease=await owner.beginUtxoSpend(wallet,'btc',signal);
+      let reservation:Awaited<ReturnType<typeof reserveEigenBitcoinLock>>|undefined;
+      let signingStarted=false;
+      try {
+        const {readUtxoScan}=await import('./receive-utxo');
+        const scan=await readUtxoScan(wallet,'btc',lease);
+        reservation=await reserveEigenBitcoinLock(wallet,lease,scan?.refs,terms);
+        const active=reservation;
+        return await negotiate({
+          txid:active.txid,unsignedTx:active.unsignedTx,ownershipProofs:active.ownershipProofs,
+          async commit(expectedTxid,finishSetup) {
+            check();lease.assertCurrent();
+            if(signal.aborted || expectedTxid!==active.txid) throw Error('The Bitcoin funding review changed.');
+            signingStarted=true;
+            return active.submitReviewedLock(expectedTxid,async(wire,txid)=>{
+              check();lease.assertCurrent();
+              const archive=await finishSetup(wire,txid);
+              try {
+                check();lease.assertCurrent();
+                await persistFundingRecovery(terms.swapId,wire,txid,active.plan.eigenLock!.returnScript,archive);
+              } finally {archive.fill(0);}
+            });
+          }
+        });
+      } finally {
+        try {if(reservation && !signingStarted) await reservation.releaseBeforeIntent();}
+        finally {await lease.close();}
+      }
     },
     capturePrivateOrder: (id: string) => inspect(id, 4),
     folder: folder && (async (action: FolderAction): Promise<EigenFolderStatus> => {
