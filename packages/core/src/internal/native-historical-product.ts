@@ -1,3 +1,4 @@
+import v033Funded from './v033-chrome-funded-followers.json' with {type:'json'};
 import receiptSuccessors from './v033-chrome-receipt-successors.json' with {type:'json'};
 import successorProducts from './v032-chrome-follower-successors.json' with {type:'json'};
 import { LEGACY_NATIVE_CHAIN_PAIR, nativePairFromAssets, nativePairAlgorithm, type NativeChainPair } from '../swaps/basicswap/chain-pair';
@@ -49,11 +50,19 @@ const v032ChromeFollower = Object.freeze({
 const v033ChromeFollowers = successorProducts.map(product => Object.freeze({...product}));
 export function matchesV032FundedFollowerProducts(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
  expected:unknown,loaded:unknown,pair:NativeChainPair):boolean {
+ return matchesFundedChromeFollower(role,surface,expected,loaded,pair,v032ChromeFollower,v033ChromeFollowers);
+}
+export function matchesV033FundedFollowerProducts(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
+ expected:unknown,loaded:unknown,pair:NativeChainPair):boolean {
+ return matchesFundedChromeFollower(role,surface,expected,loaded,pair,v033Funded.donor,v033Funded.successors);
+}
+function matchesFundedChromeFollower(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
+ expected:unknown,loaded:unknown,pair:NativeChainPair,donor:NativeHistoricalTuple & {sourceCommit40:string},successors:readonly NativeHistoricalTuple[]):boolean {
  if(role!=='follower'||surface!=='browser'||(pair!==LEGACY_NATIVE_CHAIN_PAIR && pair!==nativePairFromAssets('btc','xmr'))
-  ||!sameNativeHistoricalTuple(expected,v032ChromeFollower)||!v033ChromeFollowers.some(product => sameNativeHistoricalTuple(loaded,product)))return false;
+  ||!sameNativeHistoricalTuple(expected,donor)||!successors.some(product=>sameNativeHistoricalTuple(loaded,product)))return false;
  const algorithm=nativePairAlgorithm(pair,'follower-recovery');
  const archived=Object.getOwnPropertyDescriptors(expected as Record<string,unknown>),current=Object.getOwnPropertyDescriptors(loaded as Record<string,unknown>);
- return archived.sourceCommit40?.value===v032ChromeFollower.sourceCommit40
+ return archived.sourceCommit40?.value===donor.sourceCommit40
   &&archived.algorithmId?.value===algorithm&&current.algorithmId?.value===algorithm;
 }
 // Run 21009's private release provenance. Its signed BTC/XMR archive is eligible only
@@ -83,7 +92,8 @@ export function assertNativeSavedFollowerProduct(role:NativeHistoricalRole,surfa
  expected:unknown,loaded:unknown,pair:NativeChainPair,fundedSameProfile:boolean):'receipt-only'|void {
  if(fundedSameProfile&&matchesV033ClaimReceiptProducts(role,surface,expected,loaded,pair)
   &&currentChromeWalletPage()&&currentNativeHistoricalProduct(role,surface,loaded,pair))return 'receipt-only';
- if(fundedSameProfile&&matchesV032FundedFollowerProducts(role,surface,expected,loaded,pair)
+ if(fundedSameProfile&&(matchesV032FundedFollowerProducts(role,surface,expected,loaded,pair)
+  ||matchesV033FundedFollowerProducts(role,surface,expected,loaded,pair))
   &&currentChromeWalletPage()&&currentNativeHistoricalProduct(role,surface,loaded,pair))return;
  assertNativeHistoricalProduct(role,surface,expected,loaded,pair);
 }

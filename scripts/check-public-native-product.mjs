@@ -17,7 +17,10 @@ const chromeRecoveryFields = {
 };
 function checkChromeRecoveryTuple(value,filename,cause) {
  const rows=JSON.parse(readFileSync(new URL('../packages/core/src/internal/'+filename,import.meta.url),'utf8'));
- need(rows.some(row=>Object.entries(chromeRecoveryFields).every(([policy,provenance])=>hex(row[policy])&&row[policy]===value[provenance])),cause);
+ need(rows.some(row=>matchesChromeRecoveryTuple(row,value)),cause);
+}
+function matchesChromeRecoveryTuple(row,value) {
+ return Object.entries(chromeRecoveryFields).every(([policy,provenance])=>hex(row[policy])&&row[policy]===value[provenance]);
 }
 export function checkChromeFollowerSuccessor(value) {
  checkChromeRecoveryTuple(value,'v032-chrome-follower-successors.json','Chrome binaries have no qualified v0.3.2 funded follower recovery tuple');
@@ -25,6 +28,8 @@ export function checkChromeFollowerSuccessor(value) {
 export function checkChromeReleaseRecovery(value) {
  checkChromeFollowerSuccessor(value);
  checkChromeRecoveryTuple(value,'v033-chrome-receipt-successors.json','Chrome binaries have no qualified run-21009 receipt-only recovery tuple');
+ const funded=JSON.parse(readFileSync(new URL('../packages/core/src/internal/v033-chrome-funded-followers.json',import.meta.url),'utf8'));
+ need([funded.donor,...funded.successors].some(row=>matchesChromeRecoveryTuple(row,value)),'Chrome binaries have no qualified run-21020 funded follower recovery tuple');
 }
 export function provenanceNativeTuple(value) {return Object.fromEntries(tupleKeys.map(key=>[key,value[key]]));}
 export function publicNativeTuple(original,walletWasmSha256,walletJavascriptSha256) {

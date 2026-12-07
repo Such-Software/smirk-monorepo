@@ -28,14 +28,19 @@ test('Chrome packaging requires all four recovery digests from the same qualifie
  }
 });
 
-test('v0.3.4 Chrome retains both the funded follower and receipt-only transitions',()=>{
+test('v0.3.4 Chrome retains the funded follower and receipt-only transitions for every qualified successor',()=>{
  const load=(file)=>JSON.parse(readFileSync(new URL('../../packages/core/src/internal/'+file,import.meta.url),'utf8'));
  const funds=load('v032-chrome-follower-successors.json');
  const receipts=load('v033-chrome-receipt-successors.json');
  const provenance=row=>({sourceManifestSha256:row.nativeInputsDigest32,wasmSha256:row.productWasmDigest32,
   moduleSha256:row.productGlueDigest32,walletWasmSha256:row.walletWasmDigest32});
  const selected=provenance(receipts[0]);
- assert.doesNotThrow(()=>checkChromeReleaseRecovery(selected));
+ const fundedV033=load('v033-chrome-funded-followers.json');
+ for(const row of [fundedV033.donor,...fundedV033.successors]){
+  assert.doesNotThrow(()=>checkChromeReleaseRecovery(provenance(row)));
+  for(const field of Object.keys(selected))
+   assert.throws(()=>checkChromeReleaseRecovery({...provenance(row),[field]:'0'.repeat(64)}),/no qualified/);
+ }
  const old=funds.map(provenance).find(row=>Object.keys(selected).some(key=>row[key]!==selected[key]));
  assert.ok(old);
  assert.doesNotThrow(()=>checkChromeFollowerSuccessor(old));
