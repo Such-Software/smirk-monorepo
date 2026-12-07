@@ -186,6 +186,7 @@ pub async fn fee_estimate(
 struct WalletHooks<'a> {
     env: &'a mut Environment,
     wallet: &'a Wallet,
+    swap_id: SwapId,
     log: &'a Log,
     rate_per_kvb: u64,
     maximum_btc_fee: Option<u64>,
@@ -281,6 +282,18 @@ impl SetupHooks for WalletHooks<'_> {
             .draft
             .as_ref()
             .map_or(0, |draft| draft.unsigned.inputs.len());
+        if self.wallet.uses_desktop_funding() {
+            let draft = self
+                .draft
+                .as_ref()
+                .ok_or_else(|| HookRefusal("No approved funding draft.".into()))?;
+            let proof = self
+                .wallet
+                .request_signature("ownership", &self.swap_id, plan, draft)
+                .await
+                .map_err(HookRefusal)?;
+            return Ok(self.wallet.proofs_from_signature(&proof, inputs));
+        }
         self.wallet
             .ownership_proofs(plan.ownership_challenge(), inputs)
             .map_err(|refusal| HookRefusal(refusal.to_string()))
@@ -320,7 +333,21 @@ impl SetupHooks for WalletHooks<'_> {
         let Some(draft) = self.draft.as_ref() else {
             return Decision::Abort;
         };
-        let signed = match self.wallet.sign(draft) {
+        let signature = if self.wallet.uses_desktop_funding() {
+            match self
+                .wallet
+                .request_signature("sign-lock", &self.swap_id, plan, draft)
+                .await
+            {
+                Ok(bytes) => {
+                    Transaction::deserialize(&bytes).map_err(|_| "Invalid signed lock.".to_owned())
+                }
+                Err(reason) => Err(reason),
+            }
+        } else {
+            self.wallet.sign(draft).map_err(|e| e.to_string())
+        };
+        let signed = match signature {
             Ok(signed) => signed,
             Err(refusal) => {
                 self.log
@@ -475,6 +502,7 @@ pub async fn start(
         let mut hooks = WalletHooks {
             env: &mut *env,
             wallet,
+            swap_id: keys.swap_id,
             log,
             rate_per_kvb: rate,
             maximum_btc_fee: request.reviewed.as_ref().map(|(_, cap)| *cap),

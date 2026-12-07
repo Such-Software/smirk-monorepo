@@ -81,6 +81,7 @@ pub struct Arguments {
     values: BTreeMap<String, String>,
     flags: Vec<String>,
     caller: Caller,
+    signer: Option<Arc<dyn crate::wallet::DesktopFundingSigner>>,
 }
 
 const VALUE_OPTIONS: [&str; 10] = [
@@ -95,7 +96,7 @@ const VALUE_OPTIONS: [&str; 10] = [
     "--fee-estimate-sat-per-kvb",
     "--wait-secs",
 ];
-const MORE_VALUE_OPTIONS: [&str; 8] = [
+const MORE_VALUE_OPTIONS: [&str; 9] = [
     "--poll-secs",
     "--expect-height",
     "--tip-wait-secs",
@@ -104,6 +105,7 @@ const MORE_VALUE_OPTIONS: [&str; 8] = [
     "--min-xmr-piconero",
     "--reviewed-quote",
     "--max-btc-fee-sat",
+    "--desktop-funding-public",
 ];
 const FLAG_OPTIONS: [&str; 3] = ["--debug-secrets", "--cancel-refund", "--unfinished"];
 
@@ -215,7 +217,21 @@ pub fn load_wallet(data_dir: &Path) -> Result<Wallet, HarnessError> {
     })?);
     let bytes =
         hex::decode_array::<32>(text.trim()).ok_or(crate::wallet::WalletRefusal::InvalidKey)?;
-    Ok(Wallet::from_secret_bytes(bytes)?)
+    let config = read_json(&data_dir.join("config.json"))?;
+    let public = config
+        .get("funding_public_key")
+        .map(|v| {
+            v.as_str()
+                .and_then(hex::decode_array::<33>)
+                .and_then(|bytes| eigenswap_core::keys::SecpPublicKey::from_bytes(bytes).ok())
+                .ok_or(crate::wallet::WalletRefusal::InvalidKey)
+        })
+        .transpose()?;
+    Ok(Wallet::with_public_key(
+        eigenswap_core::keys::BitcoinSecretKey::from_be_bytes(bytes)
+            .map_err(|_| crate::wallet::WalletRefusal::InvalidKey)?,
+        public,
+    )?)
 }
 
 async fn wallet_json(env: &mut Environment, wallet: &Wallet) -> Result<Value, HarnessError> {
@@ -283,23 +299,36 @@ async fn init(
     let _lock = DataDirLock::acquire(data_dir)?;
     let key_path = data_dir.join("wallet.key");
     let created = !key_path.exists();
+    let config_path = data_dir.join("config.json");
+    let mut config = if config_path
+        .try_exists()
+        .map_err(|_| HarnessError::Refused("Cannot inspect the funding wallet profile.".into()))?
+    {
+        read_json(&config_path)?
+    } else {
+        json!({})
+    };
+    if let Some(public) = arguments.value("--desktop-funding-public") {
+        if !matches!(arguments.caller, Caller::Desktop { .. })
+            || (config_path.exists() && config["funding_public_key"].as_str() != Some(public))
+            || hex::decode_array::<33>(public)
+                .and_then(|bytes| eigenswap_core::keys::SecpPublicKey::from_bytes(bytes).ok())
+                .is_none()
+        {
+            return Err(HarnessError::Refused("The Desktop funding key requires a fresh profile and a valid compressed public key.".into()));
+        }
+        config["funding_public_key"] = json!(public);
+    }
+    config["electrum"] = json!(endpoints.electrum.address().to_string());
+    config["monerod"] = json!(endpoints.monerod.address().to_string());
+    config["maker"] = json!(endpoints.maker.address());
+    config["maker_peer_id"] = json!(endpoints.maker_peer.to_string());
+    write_json(&config_path, &config)?;
     if created {
         let wallet = Wallet::generate(&mut OsRng)?;
         write_atomic(&key_path, hex::encode(&*wallet.secret_bytes()).as_bytes())?;
     }
     let wallet = load_wallet(data_dir)?;
-    log.secret("wallet key (big-endian hex)", || {
-        hex::encode(&*wallet.secret_bytes())
-    });
-    write_json(
-        &data_dir.join("config.json"),
-        &json!({
-            "electrum": endpoints.electrum.address().to_string(),
-            "monerod": endpoints.monerod.address().to_string(),
-            "maker": endpoints.maker.address(),
-            "maker_peer_id": endpoints.maker_peer.to_string(),
-        }),
-    )?;
     log.info(format!(
         "wallet {} at {}",
         if created {
@@ -387,7 +416,8 @@ async fn drive(
             "the Monero daemon did not answer the regtest guard, so it is not used in this run: {reason}"
         ));
     }
-    let wallet = load_wallet(data_dir)?;
+    let mut wallet = load_wallet(data_dir)?;
+    wallet.install_signer(arguments.signer.clone());
     await_tip(&mut env, arguments, &log).await?;
     let request_timeout = arguments
         .number("--request-timeout-secs")?
@@ -644,16 +674,29 @@ async fn status(
 
 /// Runs one command. Returns the exit code and the JSON object to print.
 pub async fn execute(arguments: &[String]) -> (u8, Value) {
-    execute_with_route(arguments, Caller::Cli).await
+    execute_with_route(arguments, Caller::Cli, None).await
 }
 
 /// Run from Desktop with its active Tor listener. An unavailable listener keeps
 /// onion orders offline while allowing their independent chain recovery actions.
 pub async fn execute_desktop(arguments: &[String], proxy: Option<Loopback>) -> (u8, Value) {
-    execute_with_route(arguments, Caller::Desktop { tor: proxy }).await
+    execute_with_route(arguments, Caller::Desktop { tor: proxy }, None).await
 }
 
-async fn execute_with_route(arguments: &[String], caller: Caller) -> (u8, Value) {
+/// Run an approved order with the unlocked wallet's purpose-bound signer.
+pub async fn execute_desktop_signed(
+    arguments: &[String],
+    proxy: Option<Loopback>,
+    signer: Arc<dyn crate::wallet::DesktopFundingSigner>,
+) -> (u8, Value) {
+    execute_with_route(arguments, Caller::Desktop { tor: proxy }, Some(signer)).await
+}
+
+async fn execute_with_route(
+    arguments: &[String],
+    caller: Caller,
+    signer: Option<Arc<dyn crate::wallet::DesktopFundingSigner>>,
+) -> (u8, Value) {
     let mut parsed = match Arguments::parse(arguments) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -664,6 +707,7 @@ async fn execute_with_route(arguments: &[String], caller: Caller) -> (u8, Value)
         }
     };
     parsed.caller = caller;
+    parsed.signer = signer;
     let data_dir = parsed.data_dir().ok();
     let log = Arc::new(Log::new(
         data_dir.as_deref().filter(|dir| dir.is_dir()),

@@ -5,6 +5,8 @@
 //! The wallet key is not the swap key `b`. It signs the wallet's own inputs
 //! and the ownership challenge, nothing else.
 
+use std::{future::Future, pin::Pin, sync::Arc};
+
 use bech32::{segwit, Hrp};
 use ecdsa_fun::{nonce::Deterministic, ECDSA};
 use eigenswap_core::{
@@ -16,6 +18,7 @@ use eigenswap_core::{
     crypto::ecdsa::Signature,
     keys::{BitcoinSecretKey, SecpPublicKey},
     params::{LOCK_FEE_ESTIMATE_MAX, LOCK_FEE_ESTIMATE_MIN, LOCK_INPUT_WEIGHT, MAX_LOCK_INPUTS},
+    setup::LockPlan,
 };
 use rand_core::{CryptoRng, RngCore};
 use ripemd::Ripemd160;
@@ -101,12 +104,23 @@ pub fn lock_fee(rate_per_kvb: u64, inputs: u64, with_change: bool, btc: u64) -> 
     }
 }
 
+/// An unlocked Desktop wallet signs only a negotiated ownership proof or approved lock.
+pub trait DesktopFundingSigner: std::fmt::Debug + Send + Sync {
+    /// Return a DER ownership proof or the signed transaction, depending on the request.
+    fn sign(
+        &self,
+        request: serde_json::Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send + '_>>;
+}
+
 /// The harness wallet: one key, one address.
 pub struct Wallet {
     key: BitcoinSecretKey,
     public: SecpPublicKey,
     script: Vec<u8>,
     address: String,
+    external: bool,
+    signer: Option<Arc<dyn DesktopFundingSigner>>,
 }
 
 impl core::fmt::Debug for Wallet {
@@ -120,7 +134,14 @@ impl core::fmt::Debug for Wallet {
 
 impl Wallet {
     fn from_key(key: BitcoinSecretKey) -> Result<Self, WalletRefusal> {
-        let public = key.public_key();
+        Self::with_public_key(key, None)
+    }
+
+    pub(crate) fn with_public_key(
+        key: BitcoinSecretKey,
+        funding: Option<SecpPublicKey>,
+    ) -> Result<Self, WalletRefusal> {
+        let public = funding.unwrap_or_else(|| key.public_key());
         let program = hash160(&public.to_bytes());
         let mut script = vec![0x00, 0x14];
         script.extend_from_slice(&program);
@@ -132,6 +153,8 @@ impl Wallet {
             public,
             script,
             address,
+            external: funding.is_some(),
+            signer: None,
         })
     }
 
@@ -145,6 +168,47 @@ impl Wallet {
         Self::from_key(
             BitcoinSecretKey::from_be_bytes(bytes).map_err(|_| WalletRefusal::InvalidKey)?,
         )
+    }
+
+    pub(crate) fn install_signer(&mut self, signer: Option<Arc<dyn DesktopFundingSigner>>) {
+        self.signer = signer;
+    }
+
+    pub(crate) fn uses_desktop_funding(&self) -> bool {
+        self.external
+    }
+
+    pub(crate) async fn request_signature(
+        &self,
+        action: &str,
+        id: &eigenswap_core::keys::SwapId,
+        plan: &LockPlan,
+        draft: &LockDraft,
+    ) -> Result<Vec<u8>, String> {
+        let signer = self
+            .signer
+            .as_ref()
+            .ok_or("Unlock the funding wallet and review this order again.")?;
+        let shared = plan.graph().shared();
+        signer
+            .sign(serde_json::json!({
+                "action": action,
+                "id": crate::hex::encode(id.as_bytes()),
+                "makerKey": crate::hex::encode(&shared.maker_key().to_bytes()),
+                "takerKey": crate::hex::encode(&shared.taker_key().to_bytes()),
+                "unsignedTx": crate::hex::encode(&draft.unsigned.serialize_without_witness()),
+                "prevouts": draft.prevouts.iter().map(|p| serde_json::json!({
+                    "value": p.value.to_string(), "script": crate::hex::encode(&p.script_pubkey)
+                })).collect::<Vec<_>>(),
+                "refundScript": crate::hex::encode(self.script()),
+            }))
+            .await
+    }
+
+    pub(crate) fn proofs_from_signature(&self, der: &[u8], count: usize) -> Vec<OwnershipProof> {
+        (0..count)
+            .map(|_| OwnershipProof::from_wallet(self.public, der.to_vec()))
+            .collect()
     }
 
     /// The key, for the data directory.
@@ -260,6 +324,9 @@ impl Wallet {
     }
 
     fn sign_digest(&self, digest: &[u8; 32]) -> Option<Signature> {
+        if self.external {
+            return None;
+        }
         let secret = secret_scalar(&self.key)?;
         let signature = ECDSA::<Deterministic<Sha256>>::default().sign(&secret, digest);
         // Low `s`, as SET-46 and standardness require.
