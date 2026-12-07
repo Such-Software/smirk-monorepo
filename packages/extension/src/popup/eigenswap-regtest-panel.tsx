@@ -91,7 +91,7 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
     setBusy(true);
     setError('');
     try { await action(); }
-    catch (cause) { setError(typeof cause === 'string' ? cause : 'The test order could not be checked.'); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : 'The test order could not be checked.'); }
     finally { setBusy(false); }
   }
 
