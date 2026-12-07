@@ -53,8 +53,9 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
   const invoke = nativeOrder;
   const trade = report?.swap?.trade ?? report?.trade;
   const waitingFor = report?.swap?.waiting_for ?? report?.waiting_for;
+  const walletMatches = !profile?.backupWallet || profile.backupWallet === recovery?.walletId;
   useEffect(() => {
-    if (!continuing || !invoke || !profile?.savedOrder || !trade || trade.terminal || error || busy) return;
+    if (!walletMatches || !continuing || !invoke || !profile?.savedOrder || !trade || trade.terminal || error || busy) return;
     let active = true;
     // Each call drives one bounded interval from the sealed order. Schedule
     // the next interval only after the previous one returned a fresh report.
@@ -69,7 +70,7 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
       }
     }, 3000);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [continuing, invoke, profile?.savedOrder, trade, report, error, busy]);
+  }, [walletMatches, continuing, invoke, profile?.savedOrder, trade, report, error, busy]);
   const capture = profile?.backupWallet && profile.backupWallet === recovery?.walletId ? recovery.capturePrivateOrder : undefined;
   useEffect(() => {
     if (!continuing || !capture || !trade) return;
@@ -169,7 +170,8 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
         <button type="submit" disabled={busy}>Start test order</button>
       </form>}
     </>}
-    {profile?.savedOrder && !trade?.terminal && (error || !trade ?
+    {profile?.savedOrder && !walletMatches && <p role="status">Unlock the wallet that approved this order to continue.</p>}
+    {profile?.savedOrder && walletMatches && !trade?.terminal && (error || !trade ?
       <button type="button" disabled={busy} onClick={() => void run(readProfile)}>Recheck saved order</button>
       : continuing ? <p>Desktop is continuing your approved order.</p>
       : <><p>Your saved order is open for inspection. Continuing may submit transactions under the terms you already approved.</p>
