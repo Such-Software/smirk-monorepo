@@ -20,7 +20,7 @@ class Client extends SmirkApi {
   override async request<T>(path: string, options: RequestInit & { boundedRead?: BoundedReadOptions } = {}): Promise<ApiResponse<T>> {
     const read = options.boundedRead!;
     read.assertCurrent?.(); assert.equal(options.method, 'POST'); assert.equal(options.redirect, 'error');
-    assert.ok(read.timeoutMs <= 10_000); assert.ok(read.maxResponseBytes <= 8 * 1024 * 1024);
+    assert.equal(read.timeoutMs, ['/wallet/lws/wow_watch', '/wallet/lws/xmr_watch'].includes(path) ? 20_000 : 10_000); assert.ok(read.maxResponseBytes <= 8 * 1024 * 1024);
     this.calls.push({ path, body: JSON.parse(String(options.body)), read });
     if (this.track) (read as BoundedReadOptions & { trackTerminal(terminal: Promise<void>): void }).trackTerminal(this.terminal.promise);
     this.afterRequest();

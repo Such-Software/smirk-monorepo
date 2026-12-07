@@ -62,6 +62,8 @@ export interface BoundedReadOptions {
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const BOUNDED_READ_TIMEOUT_MS = 10_000;
+// The light wallet server polls for newly registered accounts every ten seconds.
+export const SETTLEMENT_WATCH_REGISTRATION_TIMEOUT_MS = 20_000;
 const XMR_DECOY_PREFETCH_TIMEOUT_MS = 60_000;
 
 const ORDINARY_XMR_DECOY_TIMEOUT_MS = 30_000;
@@ -69,6 +71,12 @@ const ORDINARY_XMR_DECOY_TIMEOUT_MS = 30_000;
 const MAX_ORDINARY_XMR_DECOY_BUCKETS = 65;
 
 function boundedReadTimeoutLimit(endpoint: string, options: RequestInit, style: WalletApiStyle, read: BoundedReadOptions): number {
+  if (style === 'namespaced' && (endpoint === '/wallet/lws/wow_watch' || endpoint === '/wallet/lws/xmr_watch') &&
+      options.method === 'POST' && options.redirect === 'error' && options.cache === 'no-store' &&
+      typeof options.body === 'string' && options.body.length <= 512 && read.maxResponseBytes <= 4096 &&
+      typeof read.assertCurrent === 'function' && typeof read.trackTerminal === 'function') {
+    return SETTLEMENT_WATCH_REGISTRATION_TIMEOUT_MS;
+  }
   if (!(read.timeoutMs > BOUNDED_READ_TIMEOUT_MS) || style !== 'namespaced' ||
       endpoint !== '/wallet/lws/random_outs' || options.method !== 'POST' || options.redirect !== 'error' ||
       typeof options.body !== 'string' || options.body.length > 320) return BOUNDED_READ_TIMEOUT_MS;

@@ -202,3 +202,35 @@ test('bounded selected-chain heights refuse redirects and caching while legacy G
   assert.notEqual(calls[0]!.signal,controller.signal);assert.equal('boundedRead' in calls[0]!,false);
   assert.equal(calls[1]!.method,'GET');assert.equal(calls[1]!.redirect,undefined);assert.equal(calls[1]!.cache,undefined);
 });
+
+test('registered settlement watch can cross a light-wallet poll and still abort on owner cancellation', async () => {
+  const client = new ApiClient('https://watch-test.invalid');
+  client.setWalletApiStyle('namespaced');
+  const owner = new AbortController();
+  const terminals: Promise<void>[] = [];
+  const init = {
+    method: 'POST', redirect: 'error' as const, cache: 'no-store' as const,
+    body: JSON.stringify({ address: '4'.repeat(95), joint_view_key: '1'.repeat(64),
+      preparation_digest: '2'.repeat(64), restore_origin: 7 }),
+    boundedRead: options(owner, { timeoutMs: 20_000, maxResponseBytes: 4096,
+      assertCurrent() {}, trackTerminal(t) { terminals.push(t); } }),
+  };
+  let dispatched = 0;
+  await fakeFetch(async () => {
+    const refused = await client.request('/wallet/lws/wow_evidence', init);
+    assert.equal(refused.code, 'BOUNDED_INVALID_OPTIONS');
+    assert.equal((await client.request('/wallet/lws/wow_watch', init)).status, 200);
+    const pending = client.request('/wallet/lws/xmr_watch', init);
+    owner.abort();
+    assert.equal((await pending).code, 'BOUNDED_ABORTED');
+    await Promise.all(terminals);
+    assert.equal(dispatched, 2);
+  }, async (_url, request) => {
+    if (++dispatched === 1) {
+      await new Promise(resolve => setTimeout(resolve, 10_100));
+      return response([bytes('{}')]);
+    }
+    return new Promise<Response>((_resolve, reject) =>
+      request!.signal!.addEventListener('abort', () => reject(new Error('cancelled')), {once:true}));
+  });
+});

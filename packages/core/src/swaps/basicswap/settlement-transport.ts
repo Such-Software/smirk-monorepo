@@ -4,7 +4,7 @@ import { wowEvidenceResponseDiagnostic, type WowEvidenceDiagnostic } from './set
 /** Fixed I/O only. The private host owns custody, consent, native phases and proof checks. */
 import { refreshSettlementTransportNative } from './protocol-bridge-host';
 import type { SmirkApi } from '../../api/index';
-import type { ApiResponse, BoundedReadOptions } from '../../api/client';
+import { SETTLEMENT_WATCH_REGISTRATION_TIMEOUT_MS, type ApiResponse, type BoundedReadOptions } from '../../api/client';
 
 export interface SettlementTransportScope {
   readonly pair?: NativeChainPair;
@@ -78,12 +78,12 @@ function check(scope: SettlementTransportScope): void {
   scope.assertCurrent();
   if (scope.signal.aborted || scope.client.getWalletApiStyle() !== 'namespaced') throw new Error('Settlement scope unavailable');
 }
-function limits(scope: SettlementTransportScope, maxResponseBytes: number): TrackedRead {
+function limits(scope: SettlementTransportScope, maxResponseBytes: number, timeoutMs = 10_000): TrackedRead {
   let tracked = false, release!: () => void, refuse!: (error:Error) => void;
   // A missing terminal callback is a finite unknown retirement, never a successful close.
   const terminal=new Promise<void>((resolve,reject) => { release = resolve; refuse=reject; });
   void terminal.catch(()=>{});scope.trackTerminal(terminal);
-  return { signal: scope.signal, timeoutMs: 10_000, maxResponseBytes,
+  return { signal: scope.signal, timeoutMs, maxResponseBytes,
     assertCurrent: () => check(scope), wasTracked: () => tracked, finish:()=>{if(!tracked)refuse(new Error('Settlement I/O retirement unavailable'));},
     trackTerminal: terminal => { tracked = true; scope.trackTerminal(terminal); void terminal.then(release, release); } };
 }
@@ -155,7 +155,7 @@ export async function registerSettlementWowWatch(scope: SettlementTransportScope
     const api = scope.client as unknown as WowApi;
     if (asset==='wow'?typeof api.registerWowSwapWatch !== 'function':typeof api.registerPrivacySwapWatch!=='function') return failure();
     await refreshSettlementTransportNative(scope);check(scope);
-    read = limits(scope, 4096);
+    read = limits(scope, 4096, SETTLEMENT_WATCH_REGISTRATION_TIMEOUT_MS);
     const response = asset==='wow'?await api.registerWowSwapWatch(r, read):await api.registerPrivacySwapWatch!('xmr',r,read);
     check(scope);
     const a = response.data;
