@@ -34,6 +34,18 @@ fn io_fail(stage: &'static str, error: std::io::Error) -> Failure {
     }
 }
 type Result<T> = std::result::Result<T, Failure>;
+
+fn encrypted_archive_supported(bytes: &[u8]) -> bool {
+    bytes.len() <= MAX_ARCHIVE
+        && [
+            ARCHIVE_MAGIC,
+            FOLLOWER_ARCHIVE_MAGIC,
+            PORTABLE_FOLLOWER_ARCHIVE_MAGIC,
+        ]
+        .iter()
+        .any(|prefix| bytes.len() > prefix.len() && bytes.starts_with(prefix))
+}
+
 fn origin(label: &str, window_label: &str, url: &url::Url) -> Result<()> {
     if label != "main"
         || window_label != "main"
@@ -146,10 +158,7 @@ async fn save_readback(
             tauri::ipc::InvokeBody::Raw(bytes) => bytes,
             _ => return Err(fail("raw-archive-required")),
         };
-        if input.len() <= ARCHIVE_MAGIC.len()
-            || input.len() > MAX_ARCHIVE
-            || !input.starts_with(ARCHIVE_MAGIC)
-        {
+        if !encrypted_archive_supported(input) {
             return Err(fail("archive-bounds"));
         }
         let bytes = Zeroizing::new(input.clone());
@@ -578,6 +587,23 @@ mod tests {
         second.current().unwrap();
         second.finish().unwrap();
     }
+    #[test]
+    fn save_accepts_only_the_supported_leader_and_follower_archive_prefixes() {
+        for prefix in [
+            ARCHIVE_MAGIC,
+            FOLLOWER_ARCHIVE_MAGIC,
+            PORTABLE_FOLLOWER_ARCHIVE_MAGIC,
+        ] {
+            assert!(!encrypted_archive_supported(prefix));
+            let mut bytes = prefix.to_vec();
+            bytes.push(0);
+            assert!(encrypted_archive_supported(&bytes));
+            bytes[7] = 3;
+            assert!(!encrypted_archive_supported(&bytes));
+        }
+        assert!(!encrypted_archive_supported(b"unrelated data"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn synthetic_ciphertext_save_is_new_private_and_fresh_readback_matches() {

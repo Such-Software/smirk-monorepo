@@ -102,7 +102,8 @@ fn backup_format() {
     use std::{env, fs, path::PathBuf};
     let cap = "../../core/src/swaps/basicswap/settlement-backup-format.ts";
     let codec = "../../core/src/swaps/basicswap/settlement-backup.ts";
-    for source in [cap, codec] {
+    let follower_codec = "../../core/src/swaps/basicswap/follower-backup.ts";
+    for source in [cap, codec, follower_codec] {
         println!("cargo:rerun-if-changed={source}");
     }
     let text = fs::read_to_string(cap).expect("backup size owner is unavailable");
@@ -118,30 +119,37 @@ fn backup_format() {
         })
         .filter(|value| *value > 0 && *value <= 64 * 1024 * 1024)
         .expect("backup size owner is out of bounds");
-    let text = fs::read_to_string(codec).expect("backup encoding owner is unavailable");
-    let bytes = text
-        .lines()
-        .find_map(|line| line.strip_prefix("const MAGIC = new Uint8Array(["))
-        .and_then(|value| value.strip_suffix("]);"))
-        .expect("backup encoding owner is not the admitted constant form");
-    let magic: Vec<u8> = bytes
-        .split(',')
-        .map(|value| {
-            value
-                .trim()
-                .parse()
-                .expect("backup encoding byte is invalid")
-        })
-        .collect();
-    assert!(
-        !magic.is_empty() && magic.len() <= 32,
-        "backup encoding prefix is out of bounds"
-    );
+    fn archive_magic(path: &str) -> Vec<u8> {
+        let text = fs::read_to_string(path).expect("backup encoding owner is unavailable");
+        let bytes = text
+            .lines()
+            .find_map(|line| line.strip_prefix("const MAGIC = new Uint8Array(["))
+            .and_then(|value| value.strip_suffix("]);"))
+            .expect("backup encoding owner is not the admitted constant form");
+        let magic: Vec<u8> = bytes
+            .split(',')
+            .map(|value| {
+                value
+                    .trim()
+                    .parse()
+                    .expect("backup encoding byte is invalid")
+            })
+            .collect();
+        assert!(
+            magic.len() == 8 && magic[7] == 1,
+            "backup encoding prefix is out of bounds"
+        );
+        magic
+    }
+    let magic = archive_magic(codec);
+    let follower_magic = archive_magic(follower_codec);
+    let mut portable_follower_magic = follower_magic.clone();
+    portable_follower_magic[7] = 2;
     fs::write(
         PathBuf::from(env::var_os("OUT_DIR").expect("build output is unavailable"))
             .join("native_backup_format.rs"),
         format!(
-            "const MAX_ARCHIVE: usize = {maximum};\nconst ARCHIVE_MAGIC: &[u8] = &{magic:?};\n"
+            "const MAX_ARCHIVE: usize = {maximum};\nconst ARCHIVE_MAGIC: &[u8] = &{magic:?};\nconst FOLLOWER_ARCHIVE_MAGIC: &[u8] = &{follower_magic:?};\nconst PORTABLE_FOLLOWER_ARCHIVE_MAGIC: &[u8] = &{portable_follower_magic:?};\n"
         ),
     )
     .expect("backup format generation failed");
