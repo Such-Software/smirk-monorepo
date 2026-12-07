@@ -9,7 +9,7 @@ const sourceCodes = Object.freeze({
 export type WowEvidenceDiagnostic = `wow-evidence-${typeof sourceCodes[keyof typeof sourceCodes]}` |
   `wow-evidence-proof-${typeof proofCauses[keyof typeof proofCauses]}` | `wow-evidence-http-${number}` |
   'wow-evidence-http-unknown' | 'wow-evidence-unknown' | 'wow-evidence-api-unavailable' |
-  'wow-evidence-untracked-io' | 'wow-evidence-scope-or-transport';
+  'wow-evidence-untracked-io' | 'wow-evidence-scope-or-transport' | 'wow-evidence-ring-real-index';
 export function wowEvidenceResponseDiagnostic(response: ApiResponse<unknown>): WowEvidenceDiagnostic {
   if (response.code === 'BOUNDED_HTTP_ERROR') return typeof response.status === 'number' && Number.isInteger(response.status) && response.status >= 100 && response.status <= 599
     ? `wow-evidence-http-${response.status}` : 'wow-evidence-http-unknown';

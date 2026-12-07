@@ -231,20 +231,58 @@ test('socket-open delay crossing the retained signed expiration refuses physical
   }finally{globalThis.WebSocket=saved;}
 });
 
-function sampledSweep(){
+function sampledSweep(drawIndices:(indices:number[])=>number[]=indices=>indices){
  const f=fixture(),transaction=hash('actual-deposit'),indices=[7,...Array.from({length:21},(_,i)=>100+i)];let reads=0;
  const evidence=()=>{
   const ring=indices.map((global_index,i)=>({global_index,key:hash('key'+i),commitment:hash('mask'+i),transaction:i===0?transaction:hash('tx'+i),height:i===0?50:97,unlocked_report:true}));
   return{schema_version:1 as const,transaction,transaction_blob:'00',inclusion_height:50,output_indices:[7],tip_height:100,tip_hash:hash('tip'),blocks:[],outputs:[{...ring[0]!}],ring};
  };
  let change=(value:ReturnType<typeof evidence>,_read:number)=>value;
- f.client.afterRequest=()=>{const path=f.client.calls.at(-1)!.path;f.client.reply=path==='/wallet/lws/random_outs'?{asset:'wow',amount_outs:[{amount:'0',outputs:indices.slice(1).map(global_index=>({global_index}))}]}:change(evidence(),++reads);};
+ f.client.afterRequest=()=>{const path=f.client.calls.at(-1)!.path;f.client.reply=path==='/wallet/lws/random_outs'?{asset:'wow',amount_outs:[{amount:'0',outputs:drawIndices(indices.slice(1)).map(global_index=>({global_index}))}]}:change(evidence(),++reads);};
  return{...f,transaction,evidence,setChange(fn:typeof change){change=fn;},read:()=>readSettlementWowSweepEvidence(f.scope,{transaction},7)};
 }
 test('sweep screening accepts Wownero four-block decoys and keeps the complete weighted draw',async()=>{
  const f=sampledSweep();const r=await f.read();assert.ok(r.data);assert.equal(r.data.ring[1]?.height,97);
  assert.ok(f.client.calls.every(c=>['/wallet/lws/random_outs','/wallet/lws/wow_evidence'].includes(c.path)));
  assert.deepEqual(f.client.calls[0]?.body,{asset:'wow',count:21,amounts:['0']});f.client.terminal.resolve();
+});
+test('a complete weighted draw containing the real index is discarded whole within the three-draw budget',async()=>{
+ let draws=0;
+ const f=sampledSweep(indices=>++draws===1?[7,...indices.slice(1)]:indices);
+ const result=await f.read();
+ assert.ok(result.data);
+ assert.equal(draws,2);
+ assert.deepEqual(f.client.calls.map(row=>row.path),['/wallet/lws/random_outs','/wallet/lws/random_outs','/wallet/lws/wow_evidence']);
+ f.client.terminal.resolve();
+
+ const repeated=sampledSweep(indices=>[7,...indices.slice(1)]);
+ assert.equal(settlementWowEvidenceFailure(await repeated.read()),'wow-evidence-ring-real-index');
+ assert.equal(repeated.client.calls.length,3);
+ assert.ok(repeated.client.calls.every(row=>row.path==='/wallet/lws/random_outs'));
+ repeated.client.terminal.resolve();
+
+ for(const malformed of [(indices:number[])=>[7,7,...indices.slice(2)],(indices:number[])=>[7,NaN,...indices.slice(2)],(indices:number[])=>[7,...indices.slice(2)]]){
+  const bad=sampledSweep(malformed);
+  assert.equal(settlementWowEvidenceFailure(await bad.read()),'wow-evidence-schema');
+  assert.equal(bad.client.calls.length,1);
+  bad.client.terminal.resolve();
+ }
+});
+test('XMR redraws its exact 15-member sample and stops immediately if the original scope ends',async()=>{
+ for(const revoke of [false,true]){
+  const f=fixture(),scope={...f.scope,pair:nativePairFromAssets('btc','xmr')};
+  f.client.afterRequest=()=>{
+   const call=f.client.calls.at(-1)!;
+   assert.equal(call.path,'/wallet/lws/random_outs');
+   assert.deepEqual(call.body,{asset:'xmr',count:15,amounts:['0']});
+   f.client.reply={asset:'xmr',amount_outs:[{amount:'0',outputs:Array.from({length:15},(_,global_index)=>({global_index}))}]};
+   if(revoke)f.revoke();
+  };
+  const result=await readSettlementWowSweepEvidence(scope,{transaction:hash('xmr-funded-output')},7);
+  assert.equal(settlementWowEvidenceFailure(result),revoke?'wow-evidence-scope-or-transport':'wow-evidence-ring-real-index');
+  assert.equal(f.client.calls.length,revoke?1:3);
+  f.client.terminal.resolve();
+ }
 });
 test('ineligible decoy draws are replaced whole before preparation, and exhaustion remains explicit',async()=>{
  for(const modify of [(v:ReturnType<ReturnType<typeof sampledSweep>['evidence']>)=>{v.ring[1]!.height=98;},

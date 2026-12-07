@@ -226,6 +226,7 @@ export async function readSettlementWowEvidence(scope: SettlementTransportScope,
     return result;
   } catch { return wowFailure(scope.signal.aborted ? 'wow-evidence-aborted' : 'wow-evidence-scope-or-transport'); } finally {read?.finish();}
 }
+const realIndexCollision = 'SETTLEMENT_RING_CONTAINS_REAL_INDEX';
 /** Existing weighted LWS sampling, only before native durable sweep preparation. */
 export async function sampleSettlementWowRingIndices(scope: SettlementTransportScope, realGlobalIndex: number): Promise<ApiResponse<{ ring_indices: number[] }>> {
   if (!integer(realGlobalIndex)) return failure();
@@ -238,9 +239,12 @@ export async function sampleSettlementWowRingIndices(scope: SettlementTransportS
     if (!data || data.asset !== asset || !Array.isArray(data.amount_outs) || data.amount_outs.length !== 1) return failure();
     const group = data.amount_outs[0];
     if (!group || group.amount !== '0' || !Array.isArray(group.outputs) || group.outputs.length !== count ||
-        !group.outputs.every(row => row !== null && typeof row === 'object' && integer(row.global_index) && row.global_index !== realGlobalIndex)) return failure();
+        !group.outputs.every(row => row !== null && typeof row === 'object' && integer(row.global_index))) return failure();
     const indices = group.outputs.map(row => row.global_index);
     if (new Set(indices).size !== indices.length) return failure();
+    if (indices.includes(realGlobalIndex)) {
+      return { error: 'The weighted decoy draw contains the real output.', code: realIndexCollision };
+    }
     indices.push(realGlobalIndex); indices.sort((a, b) => a - b);
     return { data: { ring_indices: indices } };
   } catch { return failure(); }
@@ -255,6 +259,10 @@ export async function readSettlementWowSweepEvidence(scope: SettlementTransportS
     let rejected: WowEvidenceDiagnostic = 'wow-evidence-proof-ring-locked';
     for (let attempt = 0; attempt < 3; attempt++) {
       const sampled = await sampleSettlementWowRingIndices(scope, realGlobalIndex); check(scope);
+      if (sampled.code === realIndexCollision) {
+        rejected = 'wow-evidence-ring-real-index';
+        continue;
+      }
       if (sampled.error || !sampled.data) return wowFailure('wow-evidence-schema');
       const indices = sampled.data.ring_indices;
       const result = await readSettlementWowEvidence(scope, {...request, ring_indices: indices}); check(scope);
