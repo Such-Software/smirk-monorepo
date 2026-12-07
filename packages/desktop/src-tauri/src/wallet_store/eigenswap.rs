@@ -40,9 +40,32 @@ fn arm_lock(
         return Err(refused());
     }
     let wire = payload.get(HEADER..HEADER + len).ok_or_else(refused)?;
-    let archive = payload.get(HEADER + len..).ok_or_else(refused)?;
+    let rest = payload.get(HEADER + len..).ok_or_else(refused)?;
+    let payout_len = usize::from(*rest.first().ok_or_else(refused)?);
+    if payout_len == 0 || payout_len > 128 {
+        return Err(refused());
+    }
+    let payout = std::str::from_utf8(rest.get(1..1 + payout_len).ok_or_else(refused)?)
+        .map_err(|_| refused())?;
+    let rest = rest.get(1 + payout_len..).ok_or_else(refused)?;
+    let context_len = u16::from_be_bytes(
+        rest.get(..2)
+            .ok_or_else(refused)?
+            .try_into()
+            .map_err(|_| refused())?,
+    ) as usize;
+    if context_len > checkpoint::MAX_CONTEXT {
+        return Err(refused());
+    }
+    let sealed_context = rest.get(2..2 + context_len).ok_or_else(refused)?;
+    let archive = rest.get(2 + context_len..).ok_or_else(refused)?;
     let (record, position, _) =
         checkpoint::open(wallet, id, key, archive).map_err(|_| refused())?;
+    let context = checkpoint::open_context(key, archive, record.profile().monero, sealed_context)
+        .map_err(|_| refused())?;
+    if context.payout != payout {
+        return Err(fail("eigenswap-funding-record-mismatch"));
+    }
     let refund = record.signed_refund().map_err(|_| refused())?.1;
     if record.profile().network != network
         || !matches!(
@@ -78,20 +101,29 @@ fn arm_lock(
         return Err(fail("eigenswap-checkpoint-already-present"));
     }
     let encoded = STANDARD.encode(archive);
+    let context_name = format!("{name}.context");
+    let encoded_context = STANDARD.encode(sealed_context);
     if let Some(previous) = state.values.get(&name) {
-        if previous.as_str() != Some(encoded.as_str()) {
+        if previous.as_str() != Some(encoded.as_str())
+            || state.values.get(&context_name).and_then(Value::as_str) != Some(&encoded_context)
+        {
             return Err(fail("eigenswap-checkpoint-already-present"));
         }
     } else {
         WalletStore::apply(
             &mut state,
             Mutation::Set {
-                items: Map::from_iter([(name.clone(), Value::String(encoded.clone()))]),
+                items: Map::from_iter([
+                    (name.clone(), Value::String(encoded.clone())),
+                    (context_name.clone(), Value::String(encoded_context.clone())),
+                ]),
             },
         )?;
     }
     state.current()?;
-    if state.values.get(&name).and_then(Value::as_str) != Some(encoded.as_str()) {
+    if state.values.get(&name).and_then(Value::as_str) != Some(encoded.as_str())
+        || state.values.get(&context_name).and_then(Value::as_str) != Some(encoded_context.as_str())
+    {
         return Err(fail("eigenswap-checkpoint-missing"));
     }
     Ok(
@@ -121,7 +153,10 @@ fn checkpoint_with_source(
         .try_into()
         .map_err(|_| refused())?;
     if *op == ARM_LOCK {
-        if bytes.len() < 80 || bytes.len() > 80 + 27 + 64000 + checkpoint::MAX_ARCHIVE {
+        if bytes.len() < 80
+            || bytes.len()
+                > 80 + 27 + 64000 + 131 + checkpoint::MAX_CONTEXT + checkpoint::MAX_ARCHIVE
+        {
             return Err(refused());
         }
         let id = SwapId::from_bytes(bytes[32..48].try_into().map_err(|_| refused())?);
@@ -232,8 +267,20 @@ fn checkpoint_with_source(
     };
     let (record, position, _) =
         checkpoint::open(wallet, &id, key, archive).map_err(|_| refused())?;
-    let public =
+    let mut public =
         serde_json::to_value(TradeView::from_record(&record, &position)).map_err(|_| refused())?;
+    if *op == READ && !state.values.contains_key(&live_name) {
+        if let Some(stored) = state.values.get(&format!("{name}.context")) {
+            let encoded = stored
+                .as_str()
+                .filter(|v| v.len() <= checkpoint::MAX_CONTEXT.div_ceil(3) * 4)
+                .ok_or_else(refused)?;
+            let sealed = STANDARD.decode(encoded).map_err(|_| refused())?;
+            let context = checkpoint::open_context(key, archive, record.profile().monero, &sealed)
+                .map_err(|_| refused())?;
+            public["funding_recovery"] = serde_json::json!({"payout":context.payout,"txid":record.signed_lock().txid().to_string(),"network":record.profile().bitcoin_wire_name});
+        }
+    }
     if *op == RESTORE {
         if let Some(live) = state.values.get(&live_name) {
             if live["archive"].as_str() != Some(STANDARD.encode(archive).as_str()) {
@@ -418,6 +465,23 @@ mod tests {
         payload.extend_from_slice(&refund.outputs[0].script_pubkey);
         payload.extend_from_slice(&(wire.len() as u32).to_be_bytes());
         payload.extend_from_slice(&wire);
+        let payout = record.joint_keys().lock_address(record.profile().monero);
+        let context = checkpoint::ExecutionContext {
+            payout: payout.clone(),
+            transport_secret: [0x42; 32].into(),
+        };
+        let sealed_context = checkpoint::seal_context(
+            &key,
+            &archive,
+            record.profile().monero,
+            &context,
+            &mut rand_core::OsRng,
+        )
+        .unwrap();
+        payload.push(payout.len() as u8);
+        payload.extend_from_slice(payout.as_bytes());
+        payload.extend_from_slice(&(sealed_context.len() as u16).to_be_bytes());
+        payload.extend_from_slice(&sealed_context);
         payload.extend_from_slice(&archive);
         let store = WalletStore::open(&path, false).unwrap();
         store
@@ -428,7 +492,13 @@ mod tests {
                 )]),
             })
             .unwrap();
-        for offset in [0, 3, 27 + wire.len() - 5] {
+        for offset in [
+            0,
+            3,
+            27 + wire.len() - 5,
+            28 + wire.len(),
+            30 + wire.len() + payout.len() + 40,
+        ] {
             let mut altered = payload.clone();
             altered[offset] ^= 1;
             assert!(checkpoint_command(&store, &request(ARM_LOCK, &altered)).is_err());
@@ -437,6 +507,29 @@ mod tests {
         assert_eq!(receipt["txid"], record.signed_lock().txid().to_string());
         drop(store);
         let reopened = WalletStore::open(&path, false).unwrap();
+        let recovered = checkpoint_command(&reopened, &request(READ, &[])).unwrap();
+        assert_eq!(recovered["funding_recovery"]["payout"], payout);
+        let guard = reopened.locked().unwrap();
+        let stored = guard
+            .values
+            .iter()
+            .find(|(name, _)| name.ends_with(".context"))
+            .unwrap()
+            .1
+            .as_str()
+            .unwrap();
+        let encrypted = STANDARD.decode(stored).unwrap();
+        let restored =
+            checkpoint::open_context(&key, &archive, record.profile().monero, &encrypted).unwrap();
+        assert_eq!(
+            restored.transport_secret.as_slice(),
+            context.transport_secret.as_slice()
+        );
+        assert!(
+            checkpoint::open_context(&key, SYNTHETIC, record.profile().monero, &encrypted).is_err()
+        );
+        drop(guard);
+        assert_eq!(recovered["funding_recovery"]["txid"], receipt["txid"]);
         assert_eq!(
             checkpoint_command(&reopened, &request(ARM_LOCK, &payload)).unwrap(),
             receipt

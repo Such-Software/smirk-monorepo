@@ -57,6 +57,10 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
     }}/></label>
     {trade && <div role="status">
       <p>Saved stage · {trade.stage.replace(/-/g, ' ')}</p>
+      {trade.funding_recovery && <>
+        <p>Bitcoin lock ({trade.funding_recovery.network}) · <code>{trade.funding_recovery.txid}</code></p>
+        <p>Monero payout · <code>{trade.funding_recovery.payout}</code></p>
+      </>}
       <p>Agreed locks · {atomicToText(trade.btc_lock_sat, 'btc')} BTC for {atomicToText(trade.xmr_lock_piconero, 'xmr')} XMR before sweep fees.</p>
     </div>}
     {trade && !trade.terminal && !verifiedFile && <EigenRegtestPanel key={trade.swap_id} recovery={reader} savedId={trade.swap_id} />}

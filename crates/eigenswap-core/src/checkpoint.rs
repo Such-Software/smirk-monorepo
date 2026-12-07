@@ -190,3 +190,100 @@ mod tests {
         assert!(open(&wallet, original.swap_id(), &key, &corrupt).is_err());
     }
 }
+
+/// Data needed to resume peer communication and pay the reviewed Monero recipient.
+pub struct ExecutionContext {
+    /// Standard address or subaddress for the selected Monero network.
+    pub payout: String,
+    /// Ed25519 transport identity used for the original authenticated setup.
+    pub transport_secret: Zeroizing<[u8; 32]>,
+}
+const CONTEXT_MAGIC: &[u8; 8] = b"SMIRKEC1";
+/// Maximum size of the encrypted payout address and transport identity.
+pub const MAX_CONTEXT: usize = 8 + 24 + 16 + 32 + 128;
+
+fn context_key(key: &[u8; 32], archive: &[u8]) -> Zeroizing<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut output = Zeroizing::new([0; 32]);
+    hkdf::Hkdf::<Sha256>::new(Some(&Sha256::digest(archive)), key)
+        .expand(b"Smirk/eigenswap/execution-context/v1", output.as_mut())
+        .expect("fixed HKDF size");
+    output
+}
+
+fn check_payout(
+    network: crate::params::MoneroNetwork,
+    payout: &str,
+) -> Result<(), CheckpointError> {
+    use crate::params::MoneroNetwork;
+    use monero_wallet::address::{MoneroAddress, Network};
+    let net = match network {
+        MoneroNetwork::Mainnet => Network::Mainnet,
+        MoneroNetwork::Stagenet => Network::Stagenet,
+        MoneroNetwork::Testnet => Network::Testnet,
+    };
+    if payout.is_empty() || payout.len() > 128 {
+        return Err(CheckpointError::Format);
+    }
+    let address = MoneroAddress::from_str(net, payout).map_err(|_| CheckpointError::Format)?;
+    if address.payment_id().is_some() || address.is_guaranteed() {
+        return Err(CheckpointError::Format);
+    }
+    Ok(())
+}
+
+/// Encrypt the auxiliary execution state under a key tied to this exact sealed checkpoint.
+pub fn seal_context(
+    key: &[u8; 32],
+    archive: &[u8],
+    network: crate::params::MoneroNetwork,
+    context: &ExecutionContext,
+    rng: &mut impl CryptoRngCore,
+) -> Result<Vec<u8>, CheckpointError> {
+    check_payout(network, &context.payout)?;
+    let mut nonce = [0; 24];
+    rng.try_fill_bytes(&mut nonce)
+        .map_err(|_| CheckpointError::Entropy)?;
+    let mut encoded = Vec::from(*CONTEXT_MAGIC);
+    encoded.extend_from_slice(&nonce);
+    let secret = context_key(key, archive);
+    let mut body = Zeroizing::new(Vec::from(context.transport_secret.as_slice()));
+    body.extend_from_slice(context.payout.as_bytes());
+    XChaCha20Poly1305::new((&*secret).into())
+        .encrypt_in_place(&XNonce::from(nonce), &encoded, &mut *body)
+        .map_err(|_| CheckpointError::Authentication)?;
+    encoded.extend_from_slice(&body);
+    Ok(encoded)
+}
+
+/// Recover the original destination and identity only with the matching wallet and checkpoint.
+pub fn open_context(
+    key: &[u8; 32],
+    archive: &[u8],
+    network: crate::params::MoneroNetwork,
+    encoded: &[u8],
+) -> Result<ExecutionContext, CheckpointError> {
+    if !(8 + 24 + 16 + 32 + 1..=MAX_CONTEXT).contains(&encoded.len())
+        || &encoded[..8] != CONTEXT_MAGIC
+    {
+        return Err(CheckpointError::Format);
+    }
+    let nonce: [u8; 24] = encoded[8..32]
+        .try_into()
+        .map_err(|_| CheckpointError::Format)?;
+    let secret = context_key(key, archive);
+    let mut body = Zeroizing::new(encoded[32..].to_vec());
+    XChaCha20Poly1305::new((&*secret).into())
+        .decrypt_in_place(&XNonce::from(nonce), &encoded[..32], &mut *body)
+        .map_err(|_| CheckpointError::Authentication)?;
+    let payout = std::str::from_utf8(&body[32..])
+        .map_err(|_| CheckpointError::Format)?
+        .to_owned();
+    check_payout(network, &payout)?;
+    Ok(ExecutionContext {
+        payout,
+        transport_secret: Zeroizing::new(
+            body[..32].try_into().map_err(|_| CheckpointError::Format)?,
+        ),
+    })
+}

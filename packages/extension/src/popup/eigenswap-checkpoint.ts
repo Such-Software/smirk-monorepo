@@ -11,6 +11,7 @@ export interface SavedEigenTrade {
   xmr_lock_piconero: string;
   stage: string;
   terminal: boolean;
+  funding_recovery?: { payout:string; txid:string; network:string };
 }
 
 export interface VerifiedEigenFile {
@@ -67,6 +68,13 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
           typeof trade.xmr_lock_piconero !== 'string' || !/^\d{1,20}$/.test(trade.xmr_lock_piconero)) {
         throw Error('The saved swap could not be verified.');
       }
+      if (trade.funding_recovery !== undefined) {
+        const ctx=trade.funding_recovery;
+        if (!ctx || typeof ctx.payout!=='string' || !/^[1-9A-HJ-NP-Za-km-z]{95}$/.test(ctx.payout) ||
+          typeof ctx.txid!=='string' || !/^[0-9a-f]{64}$/.test(ctx.txid) || !['Mainnet','Testnet','Regtest'].includes(ctx.network)) {
+          throw Error('The saved execution context could not be verified.');
+        }
+      }
       return trade as SavedEigenTrade;
     } finally { request.fill(0); }
   }
@@ -81,15 +89,17 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
     const trade = await inspect(id, 3, bytes);
     return { trade, restore: () => inspect(id, 2, bytes) };
   }
-  async function persistFundingRecovery(id:string, wire:string, expectedTxid:string, refundScript:string, archive:Uint8Array) {
+  async function persistFundingRecovery(id:string, wire:string, expectedTxid:string, refundScript:string, payout:string, context:Uint8Array, archive:Uint8Array) {
       if (!idPattern.test(id) || !/^[0-9a-f]{64}$/.test(expectedTxid) ||
           !/^0014[0-9a-f]{40}$/.test(refundScript) || wire.length>128000 || !/^(?:[0-9a-f]{2})+$/.test(wire) ||
-          archive.length>limit || archive.length<100) throw Error('Invalid funding recovery record.');
+          !/^[1-9A-HJ-NP-Za-km-z]{95}$/.test(payout) || context.length>208 || context.length<81 || archive.length>limit || archive.length<100) throw Error('Invalid funding recovery record.');
       const key=recoveryKey(id);
       const length=new Uint8Array(4);
       new DataView(length.buffer).setUint32(0,wire.length/2);
+      const auxLength=new Uint8Array(2);
+      new DataView(auxLength.buffer).setUint16(0,context.length);
       // The ordinary wallet is bound to the Bitcoin/Monero mainnet profile.
-      const request=concatBytes(Uint8Array.of(5),hexToBytes(fp),hexToBytes(id),key,Uint8Array.of(0),hexToBytes(refundScript),length,hexToBytes(wire),archive);
+      const request=concatBytes(Uint8Array.of(5),hexToBytes(fp),hexToBytes(id),key,Uint8Array.of(0),hexToBytes(refundScript),length,hexToBytes(wire),Uint8Array.of(payout.length),new TextEncoder().encode(payout),auxLength,context,archive);
       key.fill(0);
       try {
         const result=await call(request) as {swap_id?:string;txid?:string}|null;
@@ -127,11 +137,12 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
     },
     async withReservedBitcoinFunding<T>(
       terms: Parameters<typeof reserveEigenBitcoinLock>[3],
+      reviewedPayout:string,
       signal: AbortSignal,
       negotiate: (funding: {
         txid:string; unsignedTx:string;
         ownershipProofs(): {publicKey:string;signature:string}[];
-        commit(expectedTxid:string, finishSetup:(wire:string,txid:string)=>Promise<Uint8Array>):Promise<{ok:boolean;txid:string;error?:string}>;
+        commit(expectedTxid:string, finishSetup:(wire:string,txid:string)=>Promise<{archive:Uint8Array;context:Uint8Array}>):Promise<{ok:boolean;txid:string;error?:string}>;
       })=>Promise<T>,
     ) {
       check();
@@ -151,11 +162,11 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
             signingStarted=true;
             return active.submitReviewedLock(expectedTxid,async(wire,txid)=>{
               check();lease.assertCurrent();
-              const archive=await finishSetup(wire,txid);
+              const {archive,context}=await finishSetup(wire,txid);
               try {
                 check();lease.assertCurrent();
-                await persistFundingRecovery(terms.swapId,wire,txid,active.plan.eigenLock!.returnScript,archive);
-              } finally {archive.fill(0);}
+                await persistFundingRecovery(terms.swapId,wire,txid,active.plan.eigenLock!.returnScript,reviewedPayout,context,archive);
+              } finally {archive.fill(0);context.fill(0);}
             });
           }
         });
