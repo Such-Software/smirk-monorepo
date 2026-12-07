@@ -953,6 +953,7 @@ async function createGrinTip(
   // `crates/grin-ext/src/voucher.rs::serialize_voucher_tx_json`.
   await deps.overlay.addPending(slateId, { broadcast: true });
   controller.assertCurrent();
+  const origin = controller.savedRoute();
   const broadcast = await controller.broadcastVoucher(voucherResult.tx_json as object);
   controller.assertCurrent();
   if (!grinBroadcastAccepted(broadcast)) {
@@ -984,8 +985,9 @@ async function createGrinTip(
     counterparty: fields.isPublic ? 'public link' : `@${fields.username}`,
     status: 'finalized',
     kernelExcess: voucherResult.kernel_excess_hex,
+    origin,
     createdAt: Date.now(),
-  }).catch(() => undefined);
+  }, wallet.fingerprint).catch(() => undefined);
 
   // 10. Phase 2: attach the slate_id (acts as the funding identifier
   //     for Grin since the kernel commit IS the on-chain identity).

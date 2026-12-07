@@ -95,6 +95,7 @@ export type AssetDetailTxRow =
       amountAtomic: bigint;
       feeAtomic: bigint;
       kernelExcess: string | null;
+      chainStatus?: string;
       slateId: string;
       status:
         | 'pending'
@@ -869,7 +870,7 @@ function TxRow({
       // Grin has no txid. The kernel excess is what an explorer indexes on, so
       // it is the identifier a user needs to hand to anyone else; before it is
       // on chain, the slate id is what identifies the exchange.
-      meta = row.status + (row.kernelExcess ? '' : ' · slate');
+      meta = row.chainStatus ?? (row.status + (row.kernelExcess ? '' : ' · slate'));
       copyableId = row.kernelExcess ?? row.slateId;
       copyableLabel = row.kernelExcess ? 'kernel ID' : 'slate ID';
       break;

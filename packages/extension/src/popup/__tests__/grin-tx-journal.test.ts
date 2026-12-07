@@ -49,6 +49,7 @@ installChromeMock();
 const {
   recordGrinTx,
   updateGrinTxStatus,
+  rememberGrinInclusion,
   readGrinJournal,
   setGrinJournalScope,
   clearGrinJournal,
@@ -187,4 +188,20 @@ test('load tolerates a garbage / legacy value in the slot', async () => {
   const rows = await readGrinJournal();
   assert.equal(rows.length, 1);
   assert.equal(rows[0]?.slateId, 'y');
+});
+
+
+test('inclusion height survives reopening and a stale lookup cannot cross wallet scopes', async () => {
+  installChromeMock();
+  setGrinJournalScope(TEST_FINGERPRINT);
+  const entry = { slateId: 'kernel-record', direction: 'send' as const, status: 'finalized' as const,
+    amountNanogrin: 100, createdAt: 10, kernelExcess: '08' + 'ab'.repeat(32),
+    origin: { backendUrl: 'https://wallet.example', apiStyle: 'flat' as const } };
+  await recordGrinTx(entry);
+  await rememberGrinInclusion(entry, TEST_FINGERPRINT, 9);
+  setGrinJournalScope('another-wallet');
+  await rememberGrinInclusion(entry, TEST_FINGERPRINT, 12);
+  assert.deepEqual(await readGrinJournal(), []);
+  setGrinJournalScope(TEST_FINGERPRINT);
+  assert.equal((await readGrinJournal())[0]?.lastMinedHeight, 9);
 });

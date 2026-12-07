@@ -64,6 +64,8 @@ export interface GrinTxJournalEntry {
   status: GrinTxStatus;
   /** On-chain kernel excess (the block-explorer identity) once finalized. */
   kernelExcess?: string;
+  origin?: { backendUrl: string; apiStyle: 'flat' | 'namespaced' };
+  lastMinedHeight?: number;
   /** Unix ms of first record (stable across status updates). */
   createdAt: number;
 }
@@ -80,7 +82,12 @@ let tail: Promise<unknown> = Promise.resolve();
 function enqueue<T>(op: () => Promise<T>): Promise<T> {
   // Run `op` after whatever is queued, whether the predecessor settled or
   // rejected, so one failed write never wedges the chain.
-  const result = tail.then(op, op);
+  // The popup and full wallet page can refresh the same journal concurrently.
+  async function run(): Promise<T> {
+    if (globalThis.navigator?.locks) return await navigator.locks.request(GRIN_TX_JOURNAL_KEY, op);
+    return await op();
+  }
+  const result = tail.then(run, run);
   tail = result.then(
     () => undefined,
     () => undefined,
@@ -148,7 +155,7 @@ async function saveJournal(j: GrinTxJournal): Promise<void> {
 /** Drop a wallet's journal. Called when the user forgets that wallet. */
 export async function clearGrinJournal(fingerprint: string): Promise<void> {
   try {
-    await chrome.storage.local.remove(scopedKey(fingerprint));
+    await enqueue(() => chrome.storage.local.remove(scopedKey(fingerprint)));
   } catch {
     // Best-effort: a stale display journal must never block forgetting a wallet.
   }
@@ -171,16 +178,19 @@ export async function clearGrinJournal(fingerprint: string): Promise<void> {
  * build records `pending` + amount, the finalize upgrades it to `finalized` +
  * kernelExcess. Best-effort: swallows all errors.
  */
-export async function recordGrinTx(entry: GrinTxJournalEntry): Promise<void> {
+export async function recordGrinTx(entry: GrinTxJournalEntry, fingerprint = scopeFingerprint): Promise<void> {
   try {
     await enqueue(async () => {
+      if (!fingerprint || fingerprint !== scopeFingerprint) return;
       const j = await loadJournal();
+      if (fingerprint !== scopeFingerprint) return;
       const existing = j.entries[entry.slateId];
       j.entries[entry.slateId] = existing
         ? {
             ...existing,
             // createdAt + direction are anchored by the FIRST write.
             status: entry.status,
+            ...(entry.origin ? { origin: entry.origin } : {}),
             amountNanogrin: entry.amountNanogrin || existing.amountNanogrin,
             ...(entry.fee !== undefined ? { fee: entry.fee } : {}),
             ...(entry.counterparty !== undefined
@@ -228,9 +238,29 @@ export async function updateGrinTxStatus(
  */
 export async function readGrinJournal(): Promise<GrinTxJournalEntry[]> {
   try {
-    const j = await loadJournal();
-    return Object.values(j.entries);
+    const fingerprint = scopeFingerprint;
+    return await enqueue(async () => {
+      if (!fingerprint || scopeFingerprint !== fingerprint) return [];
+      const journal = await loadJournal();
+      return scopeFingerprint === fingerprint ? Object.values(journal.entries) : [];
+    });
   } catch {
     return [];
   }
+}
+
+
+/** Retain a past inclusion only to distinguish a later disappearance from an unmined kernel. */
+export async function rememberGrinInclusion(entry: GrinTxJournalEntry, fingerprint: string, height: number): Promise<void> {
+  if (entry.lastMinedHeight === height) return;
+  await enqueue(async () => {
+    if (scopeFingerprint !== fingerprint) return;
+    const journal = await loadJournal();
+    const saved = journal.entries[entry.slateId];
+    if (scopeFingerprint !== fingerprint || !saved || saved.lastMinedHeight === height
+        || saved.kernelExcess !== entry.kernelExcess || saved.origin?.backendUrl !== entry.origin?.backendUrl
+        || saved.origin?.apiStyle !== entry.origin?.apiStyle) return;
+    saved.lastMinedHeight = height;
+    await saveJournal(journal);
+  }).catch(() => undefined);
 }

@@ -1,4 +1,4 @@
-import { updateGrinTxStatus } from './grin-tx-journal';
+import { recordGrinTx, updateGrinTxStatus } from './grin-tx-journal';
 import { parseRelayRef } from './relay-ref';
 import {
   api, ApiClient, WalletKeystore, chainProviders, BackendRelayChannel, selectSendChannel,
@@ -225,7 +225,7 @@ export class GrinSessionController {
     return Object.freeze({ signal: this.cancellation.signal, timeoutMs: 10_000, maxResponseBytes: 64 * 1024,
       assertCurrent: () => this.assertCurrent() });
   }
-  private savedRoute() { return { backendUrl: this.backendUrl, apiStyle: this.apiStyle }; }
+  savedRoute() { return { backendUrl: this.backendUrl, apiStyle: this.apiStyle }; }
   private assertRecordRoute(record: GrinSessionRecord): void {
     this.assertCurrent();
     const peer = record.original.counterparty;
@@ -277,6 +277,17 @@ export class GrinSessionController {
     }
     if (binding?.kind !== 'backend' || binding.client !== this.client) throw new GrinSessionRefusal('unsupported');
     return { channel, counterparty: { channel: 'backend', ...metadata, localUserId: binding.userId } };
+  }
+  private async journalKernel(record: GrinSessionRecord): Promise<void> {
+    const kernelExcess = record.signed?.kernelExcessHex ?? record.reply?.kernelExcessHex;
+    const origin = record.submission ?? record.original.counterparty;
+    if (!kernelExcess || !origin?.backendUrl || !origin.apiStyle) return;
+    const summary = grinSessionSummary(record);
+    const outgoing = (record.role === 'initiator') === (record.flow === 'send');
+    await recordGrinTx({ slateId: record.slateId, direction: outgoing ? 'send' : 'receive',
+      amountNanogrin: summary.amount, fee: summary.fee, createdAt: Date.now(),
+      kernelExcess, origin: { backendUrl: origin.backendUrl, apiStyle: origin.apiStyle },
+      status: record.phase === 'submitted' ? 'finalized' : 'pending' }, this.codec.fingerprint);
   }
   private async settleSubmitted(record: GrinSessionRecord): Promise<void> {
     const peer = record.original.counterparty;
@@ -558,6 +569,7 @@ export class GrinSessionController {
       const data = { slateJson: result.slate_json, armored: armorSlate(result.slate_json, p.address, p.peerAddress ?? undefined),
         contextJson, ownOutputJson: JSON.stringify(ownOutput), kernelExcessHex };
       record = await this.store.commitReply(ref, record.revision, { ...data, digest: grinSessionReplyDigest(data) }); this.assertCurrent();
+      await this.journalKernel(record); this.assertCurrent();
       if ('output' in result) { await grinOverlay.addPending(ref.slateId, { incoming: { commit: result.output.commitment_hex, value: result.output.amount } }); this.assertCurrent(); }
       return await this.expose(ref);
     });
@@ -613,6 +625,7 @@ export class GrinSessionController {
     await grinOverlay.addPending(ref.slateId, { broadcast: true,
       ...(record.flow === 'invoice' && own?.commitment_hex && own.amount !== undefined
         ? { incoming: { commit: own.commitment_hex, value: own.amount } } : {}) }); this.assertCurrent();
+    await this.journalKernel(record); this.assertCurrent();
     let result: 'submitted' | 'submission_unknown' = 'submission_unknown';
     try {
       this.assertRecordRoute(record);
@@ -628,6 +641,7 @@ export class GrinSessionController {
     } catch { /* The durable intent remains uncertain if dispatch or observation failed. */ }
     this.assertCurrent();
     const settled = await this.store.recordSubmissionResult(ref, record.submission.attemptId, result); this.assertCurrent();
+    await this.journalKernel(settled); this.assertCurrent();
     await this.settleSubmitted(settled);
     return grinSessionSummary(settled);
   }

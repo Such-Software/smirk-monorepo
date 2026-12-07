@@ -81,6 +81,7 @@ export interface GrinRetainedOrigin {
 }
 
 export interface GrinMethods {
+  observeGrinKernel(excess: string, previousHeight: number | undefined, options: import('./client').BoundedReadOptions): Promise<ApiResponse<{ kernel_height: number | null; tip_height: number; search_start_height: number }>>;
   getGrinRestoreOrigin(rewindHash: string): Promise<ApiResponse<GrinRetainedOrigin>>;
   // ----- Scan (balance + spendable UTXOs; source of truth) -----
   /**
@@ -165,6 +166,9 @@ export interface GrinMethods {
 
 export function createGrinMethods(client: ApiClient): GrinMethods {
   return {
+    observeGrinKernel: (excess, previousHeight, options) => client.request('/wallet/grin/kernel', {
+      method: 'POST', redirect: 'error', body: JSON.stringify({ excess, previous_height: previousHeight }), boundedRead: options,
+    }),
     getGrinRestoreOrigin: rewindHash => client.request('/wallet/grin/restore-origin-v2', { method: 'POST', body: JSON.stringify({ rewind_hash: rewindHash }) }),
     // ----- Scan -----
     async scanGrin(params, readOptions) {

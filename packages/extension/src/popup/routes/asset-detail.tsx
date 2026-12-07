@@ -36,7 +36,8 @@ import {
 } from '../history-mapping';
 import { readSendJournal, sendJournalKey, type SendJournalEntry } from '../send-journal';
 import { openExternal } from '../open-external';
-import { readGrinJournal, type GrinTxJournalEntry } from '../grin-tx-journal';
+import { grinChainStatus } from '../grin-history';
+import { rememberGrinInclusion, readGrinJournal, type GrinTxJournalEntry } from '../grin-tx-journal';
 import type { WalletSession } from '../types';
 
 /**
@@ -560,14 +561,31 @@ async function loadAssetHistory(
     return rows;
   }
   if (assetId === 'grin') {
-    // Grin on v3 is non-custodial: `POST /wallet/grin/scan` returns the current
-    // UTXO set only (no send/receive log) and Mimblewimble commitments carry no
-    // amount/direction a third party could reconstruct. So history comes from the
-    // client-side append-only tx journal (grin-tx-journal.ts), which records each
-    // flow's metadata at build/finalize/sign/tip time. Purely DISPLAY (it never
-    // gates spending) and best-effort: a bad journal yields [], never a throw.
-    const entries = await readGrinJournal().catch(() => []);
-    return entries.map(grinJournalEntryToRow);
+    const entries = await readGrinJournal();
+    assertCurrent();
+    const route = { backendUrl: api.getBaseUrl(), apiStyle: api.getWalletApiStyle() };
+    const rows = entries.map(grinJournalEntryToRow);
+    const queue = entries.entries();
+    const signal = AbortSignal.timeout(10_000);
+    async function worker() {
+      for (const [index, entry] of queue) {
+        assertCurrent();
+        const chainStatus = await grinChainStatus(entry, route, async excess => {
+          assertCurrent();
+          if (signal.aborted) return undefined;
+          const result = await api.observeGrinKernel(excess, entry.lastMinedHeight, { signal, timeoutMs: 10_000, maxResponseBytes: 4096, assertCurrent });
+          assertCurrent();
+          return result.error ? undefined : result.data ?? undefined;
+        }, async height => {
+          assertCurrent();
+          await rememberGrinInclusion(entry, wallet.fingerprint, height);
+        });
+        if (chainStatus) rows[index]!.chainStatus = chainStatus;
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, entries.length) }, worker));
+    assertCurrent();
+    return rows;
   }
   return [];
 }
@@ -583,7 +601,7 @@ function historyFailureReason(e: unknown): string {
 }
 
 /** Map a client tx-journal entry onto the UI's `grin` history-row shape. */
-function grinJournalEntryToRow(e: GrinTxJournalEntry): AssetDetailTxRow {
+function grinJournalEntryToRow(e: GrinTxJournalEntry): Extract<AssetDetailTxRow, { kind: 'grin' }> {
   return {
     kind: 'grin',
     direction: e.direction === 'send' ? 'out' : 'in',

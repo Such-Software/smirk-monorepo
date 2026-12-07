@@ -143,6 +143,7 @@ export function buildTxDetail(
       push('Network fee', amt(row.feeAtomic));
       push('Time', fmtTime(row.timestamp));
       push('Status', row.status);
+      push('Chain', row.chainStatus);
       if (row.counterpartyUsername) push(out ? 'Sent to' : 'From', `@${row.counterpartyUsername}`);
       push('Kernel', row.kernelExcess, true);
       push('Slate ID', row.slateId, true);
