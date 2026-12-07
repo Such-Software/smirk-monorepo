@@ -1169,6 +1169,10 @@ export async function send(
     if (error instanceof WowLedgerRefusal && error.cause === 'ordinary_fee_review_source_changed')
       return { ok: false, error: 'The wallet, server, or signing library changed while you reviewed. Review the payment again.' };
     if (fields.fromAssetId === 'wow'||fields.fromAssetId === 'xmr') { const symbol=fields.fromAssetId.toUpperCase();
+      if (error instanceof WowLedgerRefusal && error.cause === 'ordinary_inputs_unavailable')
+        return { ok: false, error: `No ${symbol} was sent. Check your unlocked balance before trying again.` };
+      if (error instanceof WowLedgerRefusal && error.cause === 'ordinary_fee_unavailable')
+        return { ok: false, error: `No ${symbol} was sent. Check your available balance and review the amount and fee again.` };
       if (error instanceof WowLedgerRefusal && error.cause === 'backend_selection_required')
         return { ok: false, refusalCode: error.cause, error: `Confirm your wallet server before sending ${symbol}.` };
       return { ok: false, error: error instanceof WowLedgerRefusal && error.cause === 'backend_selection_unavailable'

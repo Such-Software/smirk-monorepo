@@ -405,7 +405,7 @@ test('ordinary query failures identify both coins and stages before signing with
           assert.equal(error.asset, asset);
           assert.equal(error.cause, 'ordinary_query_unavailable');
           assert.ok(error.message.includes(asset.toUpperCase()));
-          assert.ok(error.message.includes('before signing'));
+          assert.ok(error.message.startsWith(`No ${asset.toUpperCase()} was sent. `));
           assert.ok(!error.message.includes('private fixture detail'));
           return true;
         });

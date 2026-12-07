@@ -782,6 +782,20 @@ test('XMR server selection opens settings for the same draft without resubmittin
   assert.equal(m.submits.length, 1);
 });
 
+for (const asset of ['wow', 'xmr']) {
+  test(`Review keeps the ${asset} draft and shows the pre-signing failure without resubmitting`, async () => {
+    const message = `No ${asset.toUpperCase()} was sent. Your wallet server is busy. Wait a moment and try again.`;
+    const m = await mount(3, { fromAssetId: asset, toAddress: DESTINATION, amountText: '0.01', feeTier: 'normal' },
+      undefined, undefined, { ok: false, error: message });
+    m.estimates.calls[0]!.resolve(3000n); await settle();
+    const original = (await m.store.load()).wizards.send;
+    click(sendButton(m)); await settle();
+    assert.ok(m.root.textContent.includes(message));
+    assert.deepEqual((await m.store.load()).wizards.send, original);
+    assert.equal(m.submits.length, 1);
+  });
+}
+
 test('an uncertain broadcast retires the open send draft with an unverified receipt', async () => {
   const m = await mount(3, { ...BTC_DRAFT, lastTxid: 'ab'.repeat(32) }, async () => TIERS, undefined, {
     ok: false,

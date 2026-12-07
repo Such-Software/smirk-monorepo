@@ -29,16 +29,16 @@ export class OrdinaryPrivacyQueryRefusal extends WowLedgerRefusal {
       : status === 401 || status === 403 ? 'authentication'
       : status === 429 ? 'rate-limited'
       : status !== undefined && status >= 500 && status <= 599 ? 'server' : 'unavailable';
-    const resource = stage === 'outputs' ? 'spendable outputs' : 'decoys for the payment';
-    const symbol = asset.toUpperCase();
-    const next = reason === 'authentication' ? 'Reconnect to your wallet server in Settings.'
-      : reason === 'rate-limited' ? 'Wait a moment before reviewing the payment again.'
-      : reason === 'timeout' ? 'The wallet server took too long to respond. Check your connection and wallet server in Settings.'
-      : reason === 'response-limit' ? 'The server response exceeded the wallet’s size limit. Check your wallet server in Settings.'
-      : reason === 'invalid-response' ? 'The wallet server returned invalid decoy data. Check your wallet server in Settings.'
-      : reason === 'server' ? 'The wallet server reported a service error. Check its status before reviewing the payment again.'
-      : 'Check your connection and wallet server in Settings.';
-    super('ordinary_query_unavailable', `Could not load ${symbol} ${resource}. ${next} This attempt stopped before signing.`);
+    const action: Record<OrdinaryQueryReason, string> = {
+      timeout: 'Your wallet server took too long. Wait a moment and try again.',
+      authentication: 'Reconnect to your wallet server in Settings, then try again.',
+      'rate-limited': 'Your wallet server is busy. Wait a moment and try again.',
+      server: 'Your wallet server is unavailable. Wait a moment and try again.',
+      'response-limit': 'Your wallet server returned too much data. Check Settings > Backend.',
+      'invalid-response': 'Your wallet server returned invalid payment data. Check Settings > Backend.',
+      unavailable: 'Your wallet server couldn’t load the payment data. Check your connection and try again.',
+    };
+    super('ordinary_query_unavailable', `No ${asset.toUpperCase()} was sent. ${action[reason]}`);
     this.reason = reason;
   }
 }

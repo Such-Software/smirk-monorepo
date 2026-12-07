@@ -158,6 +158,16 @@ test('privacy spend errors describe the selected coin and how to check its payme
     assert.equal(failed.ok, false);
     assert.match(failed.error, new RegExp('Lock Smirk, then unlock it with your password and try the ' + asset.toUpperCase() + ' payment again'));
   }
+  for (const cause of ['ordinary_inputs_unavailable', 'ordinary_fee_unavailable']) {
+    refusal = cause;
+    for (const asset of ['xmr', 'wow']) {
+      const result = await send({}, {fromAssetId:asset,amountAtomic:1n,toAddress:'recipient',feeRateSatPerVb:1,sweep:false});
+      assert.equal(result.ok, false);
+      assert.ok(result.error.startsWith('No ' + asset.toUpperCase() + ' was sent.'));
+      assert.ok(result.error.includes('balance'));
+      assert.ok(!result.error.includes(cause));
+    }
+  }
   refusal = 'backend_selection_required';
   const missing = await send({}, {fromAssetId:'xmr',amountAtomic:1n,toAddress:'recipient',feeRateSatPerVb:1,sweep:false});
   assert.equal(missing.refusalCode, refusal);
