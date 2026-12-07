@@ -35,7 +35,9 @@ export function createFixtureWebLocks() {
     return result;
   };
   return {
-    request<T>(name: string, options: Options, operation: (lock: Granted | null) => Promise<T> | T): Promise<T> {
+    request<T>(name: string, optionsOrOperation: Options | ((lock: Granted | null) => Promise<T> | T), callback?: (lock: Granted | null) => Promise<T> | T): Promise<T> {
+      const options = typeof optionsOrOperation === 'function' ? {} : optionsOrOperation;
+      const operation = typeof optionsOrOperation === 'function' ? optionsOrOperation : callback;
       const mode = options.mode ?? 'exclusive';
       if (typeof name !== 'string' || typeof operation !== 'function' || !['shared', 'exclusive'].includes(mode)
         || Object.keys(options).some(key => !['mode', 'signal', 'ifAvailable'].includes(key))
