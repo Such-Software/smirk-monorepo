@@ -107,6 +107,16 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
         if(result?.swap_id!==id || result.txid!==expectedTxid) throw Error('The saved recovery record differs from the approved funding transaction.');
       } finally {request.fill(0);}
     }
+  async function recordRelay(id:string,txid:string,operation:6|7) {
+    const key=recoveryKey(id);
+    const request=concatBytes(Uint8Array.of(operation),hexToBytes(fp),hexToBytes(id),key,hexToBytes(txid));
+    key.fill(0);
+    try {
+      const receipt=await call(request) as {txid?:string;operation?:number};
+      check();
+      if(receipt?.txid!==txid || receipt.operation!==operation) throw Error('The saved Bitcoin relay state could not be verified.');
+    } finally {request.fill(0);}
+  }
   let fundingPublic: string | undefined;
   return {
     walletId: fp,
@@ -183,14 +193,17 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
             check();lease.assertCurrent();
             if(signal.aborted || expectedTxid!==active.txid) throw Error('The Bitcoin funding review changed.');
             signingStarted=true;
-            return active.submitReviewedLock(expectedTxid,async(wire,txid)=>{
+            const result=await active.submitReviewedLock(expectedTxid,async(wire,txid)=>{
               check();lease.assertCurrent();
               const {archive,context}=await finishSetup(wire,txid);
               try {
                 check();lease.assertCurrent();
                 await persistFundingRecovery(terms.swapId,wire,txid,active.plan.eigenLock!.returnScript,reviewedPayout,context,archive);
+                await recordRelay(terms.swapId,txid,6);
               } finally {archive.fill(0);context.fill(0);}
             });
+            if(result.ok) await recordRelay(terms.swapId,result.txid,7);
+            return result;
           }
         });
       } finally {

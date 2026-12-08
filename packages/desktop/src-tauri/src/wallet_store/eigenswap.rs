@@ -10,6 +10,8 @@ const READ: u8 = 1;
 const RESTORE: u8 = 2;
 const VERIFY: u8 = 3;
 const ARM_LOCK: u8 = 5;
+const BEGIN_RELAY: u8 = 6;
+const ACCEPT_RELAY: u8 = 7;
 
 // The funding wallet supplies its exact wire and refund script. The encrypted
 // setup record contains the native engine's signed cancel/refund graph.
@@ -131,6 +133,113 @@ fn arm_lock(
     )
 }
 
+// Keep the original reviewed archive immutable. The active archive and its resealed
+// transport context advance together under the same wallet store lock.
+fn record_relay(store: &WalletStore, op: u8, bytes: &[u8], now: u64) -> Result<Value> {
+    use eigenswap_core::machine::{self, Event, State as SwapState, TakerPolicy};
+    if bytes.len() != 112 {
+        return Err(refused());
+    }
+    let wallet: &[u8; 32] = bytes[..32].try_into().map_err(|_| refused())?;
+    let id = SwapId::from_bytes(bytes[32..48].try_into().map_err(|_| refused())?);
+    let key: &[u8; 32] = bytes[48..80].try_into().map_err(|_| refused())?;
+    let fp = hex::encode(wallet);
+    let name = format!(
+        "{PREFIX}{fp}.{}.{}",
+        hex::encode(id.as_bytes()),
+        hex::encode(Sha256::digest(key))
+    );
+    let current = format!("{name}.execution");
+    let mut store_state = store.locked()?;
+    store_state.current()?;
+    if store_state
+        .values
+        .get(HEADER_KEY)
+        .and_then(|h| h["fingerprint"].as_str())
+        != Some(fp.as_str())
+        || store_state.values.contains_key(&format!("{name}.live"))
+    {
+        return Err(fail("eigenswap-wallet-changed"));
+    }
+    let advanced = store_state.values.get(&current);
+    let archive = advanced
+        .map(|v| &v["archive"])
+        .or_else(|| store_state.values.get(&name))
+        .and_then(Value::as_str)
+        .ok_or_else(refused)?;
+    let context = advanced
+        .map(|v| &v["context"])
+        .or_else(|| store_state.values.get(&format!("{name}.context")))
+        .and_then(Value::as_str)
+        .ok_or_else(refused)?;
+    if archive.len() > checkpoint::MAX_ARCHIVE.div_ceil(3) * 4
+        || context.len() > checkpoint::MAX_CONTEXT.div_ceil(3) * 4
+    {
+        return Err(refused());
+    }
+    let archive = STANDARD.decode(archive).map_err(|_| refused())?;
+    let context = STANDARD.decode(context).map_err(|_| refused())?;
+    let (record, position, progress) =
+        checkpoint::open(wallet, &id, key, &archive).map_err(|_| refused())?;
+    let ctx = checkpoint::open_context(key, &archive, record.profile().monero, &context)
+        .map_err(|_| refused())?;
+    let txid = record.signed_lock().txid().to_string();
+    if hex::encode(&bytes[80..]) != txid {
+        return Err(fail("eigenswap-funding-record-mismatch"));
+    }
+    let receipt = serde_json::json!({"txid":txid,"operation":op});
+    let next = match (op, &position) {
+        (
+            BEGIN_RELAY,
+            SwapState::LockSigned {
+                broadcast_started: false,
+            },
+        ) if now <= record.publish_deadline_secs() => SwapState::LockSigned {
+            broadcast_started: true,
+        },
+        (
+            BEGIN_RELAY,
+            SwapState::LockSigned {
+                broadcast_started: true,
+            },
+        ) => return Err(fail("eigenswap-relay-already-started")),
+        (
+            ACCEPT_RELAY,
+            SwapState::LockSigned {
+                broadcast_started: true,
+            },
+        ) => machine::step(
+            &record,
+            &TakerPolicy::default(),
+            &progress,
+            &position,
+            &Event::LockBroadcastAccepted,
+        )
+        .next_state()
+        .clone(),
+        (ACCEPT_RELAY, SwapState::BtcLocked) => return Ok(receipt),
+        _ => return Err(fail("eigenswap-relay-state-mismatch")),
+    };
+    let archive = checkpoint::seal(wallet, key, &record, &next, &progress, &mut OsRng)
+        .map_err(|_| refused())?;
+    let context =
+        checkpoint::seal_context(key, &archive, record.profile().monero, &ctx, &mut OsRng)
+            .map_err(|_| refused())?;
+    let entry =
+        serde_json::json!({"archive":STANDARD.encode(archive),"context":STANDARD.encode(context)});
+    WalletStore::apply(
+        &mut store_state,
+        Mutation::Set {
+            items: Map::from_iter([(current.clone(), entry.clone())]),
+        },
+    )?;
+    store_state.current()?;
+    if store_state.values.get(&current) != Some(&entry) {
+        return Err(fail("eigenswap-checkpoint-missing"));
+    }
+    Ok(receipt)
+}
+
 fn refused() -> Failure {
     fail("eigenswap-checkpoint-invalid")
 }
@@ -152,6 +261,13 @@ fn checkpoint_with_source(
         .ok_or_else(refused)?
         .try_into()
         .map_err(|_| refused())?;
+    if matches!(*op, BEGIN_RELAY | ACCEPT_RELAY) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| refused())?
+            .as_secs();
+        return record_relay(store, *op, bytes, now);
+    }
     if *op == ARM_LOCK {
         if bytes.len() < 80
             || bytes.len()
@@ -253,6 +369,7 @@ fn checkpoint_with_source(
         let encoded = state
             .values
             .get(&live_name)
+            .or_else(|| state.values.get(&format!("{name}.execution")))
             .map(|v| &v["archive"])
             .or_else(|| state.values.get(&name))
             .and_then(Value::as_str)
@@ -270,7 +387,12 @@ fn checkpoint_with_source(
     let mut public =
         serde_json::to_value(TradeView::from_record(&record, &position)).map_err(|_| refused())?;
     if *op == READ && !state.values.contains_key(&live_name) {
-        if let Some(stored) = state.values.get(&format!("{name}.context")) {
+        if let Some(stored) = state
+            .values
+            .get(&format!("{name}.execution"))
+            .map(|v| &v["context"])
+            .or_else(|| state.values.get(&format!("{name}.context")))
+        {
             let encoded = stored
                 .as_str()
                 .filter(|v| v.len() <= checkpoint::MAX_CONTEXT.div_ceil(3) * 4)
@@ -556,6 +678,39 @@ mod tests {
             checkpoint_command(&reopened, &request(READ, &[])).unwrap()["swap_id"],
             hex::encode(id.as_bytes())
         );
+        let actual = hex::decode(record.signed_lock().txid().to_string()).unwrap();
+        let req = request(BEGIN_RELAY, &actual);
+        assert!(record_relay(&reopened, ACCEPT_RELAY, &req[1..], 0).is_err());
+        assert!(record_relay(
+            &reopened,
+            BEGIN_RELAY,
+            &req[1..],
+            record.publish_deadline_secs() + 1
+        )
+        .is_err());
+        record_relay(
+            &reopened,
+            BEGIN_RELAY,
+            &req[1..],
+            record.publish_deadline_secs(),
+        )
+        .unwrap();
+        drop(reopened);
+        let reopened = WalletStore::open(&path, false).unwrap();
+        assert!(record_relay(&reopened, BEGIN_RELAY, &req[1..], 0).is_err());
+        let mut foreign = req.clone();
+        *foreign.last_mut().unwrap() ^= 1;
+        assert!(record_relay(&reopened, ACCEPT_RELAY, &foreign[1..], 0).is_err());
+        let ack = record_relay(&reopened, ACCEPT_RELAY, &req[1..], 0).unwrap();
+        assert_eq!(
+            record_relay(&reopened, ACCEPT_RELAY, &req[1..], 0).unwrap(),
+            ack
+        );
+        drop(reopened);
+        let reopened = WalletStore::open(&path, false).unwrap();
+        let current = checkpoint_command(&reopened, &request(READ, &[])).unwrap();
+        assert_eq!(current["stage"], "awaiting-maker-payment");
+        assert_eq!(current["funding_recovery"]["payout"], payout);
     }
 
     #[test]
