@@ -252,3 +252,30 @@ test('controlled WOW reservation retains the real storage budget before queue or
   assert.deepEqual(r.events, []);
   assert.equal(r.session.snapshot.operations.length, 1);
 });
+
+test('maker checkpoint consumes the retained XMR draft without relay and clears transient proof bytes even on failure', async () => {
+  const reference = {}, control = { assertCurrent() {} }, walletKeys = new Uint8Array(32).fill(5);
+  const session = { wallet: { keys: { xmr: { privateViewKey: walletKeys, privateSpendKey: walletKeys } } }, current() {} };
+  const row = { kind: 'ControlledXmr', phase: 'Signed', plan: { recipient: { address: 'recipient', amount: '100' } },
+    signed: { attempts: [] as string[], txid: h('xmr'), wireHex: '0102' }, preparation: { recipeHex: '03', feeAtoms: '4' } };
+  const proof = new Uint8Array(32).fill(7);
+  let calls = 0;
+  const Probe = compileAssetClosure('ordinaryOperationRow', 'queueOperation', 'assertControlledReference', 'assertControlledWow',
+    'validateCachedSigned', 'hexToBytes', 'walletPrivacySpend', 'wowSpendContext', 'fail', await sourcePart('checkpointControlledXmrDraft', true))(
+      () => row, (_session: unknown, job: () => Promise<void>) => job(), () => {}, () => {},
+      () => {}, (input: string) => Uint8Array.from(Buffer.from(input, 'hex')),
+      { recoverXmrTransferProof() { calls++; return proof; } }, () => ({}), (cause: string) => { throw Error(cause); });
+  const gate = new Probe(); gate.asset = 'xmr'; gate.operationSession = () => session;
+  let retainedWire: Uint8Array | undefined;
+  await assert.rejects(gate.checkpointControlledXmrDraft({}, reference, control, async (txid: string, wire: Uint8Array, key: Uint8Array, fee: string) => {
+    assert.equal(txid, row.signed.txid); assert.equal(fee, '4');
+    assert.deepEqual([...wire], [1, 2]); assert.equal(key[0], 7);
+    retainedWire = wire;
+    throw Error('checkpoint unavailable');
+  }), /checkpoint unavailable/);
+  assert.deepEqual([...(retainedWire ?? [])], [0, 0]); assert.ok(proof.every(byte => byte === 0));
+  assert.ok(walletKeys.every(byte => byte === 5)); assert.deepEqual(row.signed.attempts, []);
+  row.signed.attempts.push('unknown');
+  await assert.rejects(gate.checkpointControlledXmrDraft({}, reference, control, () => assert.fail()), /controlled_reference_required/);
+  assert.equal(calls, 1);
+});

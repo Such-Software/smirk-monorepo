@@ -1225,6 +1225,16 @@ const walletXmrSpend = Object.freeze({
   },
 });
 export const walletPrivacySpend = Object.freeze({
+  recoverXmrTransferProof(contextJson: string, prepared: Uint8Array, wire: Uint8Array, txid32: string,
+    viewKey: Uint8Array, spendKey: Uint8Array): Uint8Array {
+    type RecoverProof = (context: string, recipe: Uint8Array, wire: Uint8Array, txid: string,
+      view: Uint8Array, spend: Uint8Array) => Uint8Array;
+    const recover = (wasm as unknown as {recover_wallet_xmr_transfer_proof?: RecoverProof}).recover_wallet_xmr_transfer_proof;
+    if (!initialized || !recover) throw new Error('Wallet XMR transfer proof recovery is unavailable.');
+    assertWalletWowSpendInputs(contextJson, viewKey, spendKey, prepared, wire, 'XMR');
+    if (!/^[0-9a-f]{64}$/.test(txid32)) throw new Error('Wallet XMR transaction identity refused.');
+    return recover(contextJson, prepared, wire, txid32, viewKey, spendKey);
+  },
   forAsset(asset: 'xmr' | 'wow'): typeof walletWowSpend {
     if (asset === 'xmr') {
       const xmr = wasm as unknown as Record<string, unknown>;

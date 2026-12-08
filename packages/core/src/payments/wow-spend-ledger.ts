@@ -1370,6 +1370,35 @@ export class WalletWowSpendGate {
     if (row.kind === privacySpendKind(row.plan.asset,'Controlled')) return fail('controlled_reference_required');
     return queueOperation(session, () => broadcastCachedSigned(session, reference));
   }
+  /** Deliver the unrelayed wire and its verified transfer key to the maker checkpoint owner. */
+  checkpointControlledXmrDraft(admission: WowSpendAdmission, reference: WowSpendOperationRef,
+    controlled: AdmittedSend, checkpoint: (txid: string, wire: Uint8Array, proof: Uint8Array, fee: string) => Promise<void>): Promise<void> {
+    const session = this.operationSession(admission);
+    return queueOperation(session, async () => {
+      const row = ordinaryOperationRow(session, reference);
+      if (this.asset !== 'xmr' || row.kind !== privacySpendKind('xmr', 'Controlled') ||
+          row.phase !== 'Signed' || !row.signed || !row.preparation || row.signed.attempts.length || row.retry)
+        return fail('controlled_reference_required');
+      assertControlledReference(session, controlled, reference);
+      assertControlledWow(session, controlled, row.plan.recipient.address, row.plan.recipient.amount, false);
+      validateCachedSigned(session, row);
+      const recipe = hexToBytes(row.preparation.recipeHex), wire = hexToBytes(row.signed.wireHex);
+      const view = new Uint8Array(session.wallet.keys.xmr.privateViewKey);
+      const spend = new Uint8Array(session.wallet.keys.xmr.privateSpendKey);
+      let proof: Uint8Array | undefined;
+      try {
+        proof = walletPrivacySpend.recoverXmrTransferProof(wowSpendContext(session.snapshot, row),
+          recipe, wire, row.signed.txid, view, spend);
+        recipe.fill(0); view.fill(0); spend.fill(0);
+        session.current(); controlled.assertCurrent();
+        assertControlledReference(session, controlled, reference);
+        await checkpoint(row.signed.txid, wire, proof, row.preparation.feeAtoms);
+        session.current();
+      } finally {
+        recipe.fill(0); wire.fill(0); proof?.fill(0); view.fill(0); spend.fill(0);
+      }
+    });
+  }
   broadcastControlledSignedOnce(admission: WowSpendAdmission, reference: WowSpendOperationRef, controlled: AdmittedSend): Promise<Readonly<{ outcome: Awaited<ReturnType<typeof submitControlled>>; broadcast: WowSignedBroadcastSummary }>> {
     const session = this.operationSession(admission), row = ordinaryOperationRow(session, reference);
     if (row.kind !== privacySpendKind(row.plan.asset,'Controlled')) return fail('controlled_reference_required');
