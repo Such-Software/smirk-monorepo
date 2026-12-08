@@ -35,6 +35,7 @@ pub use tor::{ArtiDialer, TorDirectories, TorError, TorStatus};
 
 /// The embedded Tor client and the SOCKS5 port in front of it.
 pub struct Connector {
+    dialer: Arc<ArtiDialer>,
     socks: SocksServer,
     status: watch::Receiver<TorStatus>,
 }
@@ -63,8 +64,18 @@ impl Connector {
         limits: Limits,
     ) -> Result<Self, ConnectorError> {
         let (dialer, status) = ArtiDialer::start(directories)?;
-        let socks = SocksServer::start(Arc::new(dialer), limits).await?;
-        Ok(Self { socks, status })
+        let dialer = Arc::new(dialer);
+        let socks = SocksServer::start(dialer.clone(), limits).await?;
+        Ok(Self {
+            dialer,
+            socks,
+            status,
+        })
+    }
+
+    /// Host the approved Desktop maker until the returned task is aborted.
+    pub fn host_maker(&self, port: u16) -> Result<(String, tokio::task::JoinHandle<()>), TorError> {
+        self.dialer.host_maker(port)
     }
 
     /// The SOCKS5 address to dial through, on 127.0.0.1.

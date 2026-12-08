@@ -43,6 +43,8 @@ pub struct Offer {
     pub wallet_address: String,
     pub bitcoin_address: String,
     pub listen_port: u16,
+    #[serde(default)]
+    pub host_onion: bool,
     pub bitcoin_sat: u64,
     pub monero_piconero: u64,
 }
@@ -289,6 +291,14 @@ pub async fn serve_with_wallet(
     request: Option<Offer>,
     owner: Option<Box<dyn crate::wallet::MakerWallet>>,
 ) -> Result<(), Failure> {
+    serve_with_listener(dir, request, owner, None).await
+}
+
+/// Notify the Desktop owner only after libp2p owns the approved loopback port.
+pub async fn serve_with_listener(
+    dir: &Path, request: Option<Offer>, owner: Option<Box<dyn crate::wallet::MakerWallet>>,
+    listener: Option<tokio::sync::oneshot::Sender<(u16, bool)>>,
+) -> Result<(), Failure> {
     store::create_private_dir(dir)?;
     let _lock = store::DataDirLock::acquire(dir)?;
     let settings = dir.join("offer.json");
@@ -337,6 +347,9 @@ pub async fn serve_with_wallet(
     }
     let key = secret(&dir.join("custody.key"), creating)?;
     let swarm = wire::listen(identity, offer.listen_port).await?;
+    if let Some(listener) = listener {
+        listener.send((offer.listen_port, offer.host_onion)).map_err(|_| "Desktop closed the maker listener")?;
+    }
     if creating {
         store::write_json(&settings, &serde_json::to_value(&offer)?)?;
     }
@@ -389,6 +402,7 @@ mod tests {
             wallet_address: String::new(),
             bitcoin_address: wallet.address().to_owned(),
             listen_port: 9949,
+            host_onion: false,
             bitcoin_sat: 1_000_000,
             monero_piconero: 1_000_000_000_000,
         };

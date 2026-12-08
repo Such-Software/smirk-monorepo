@@ -5,6 +5,7 @@ import type { EigenCheckpointReader } from './eigenswap-checkpoint';
 
 export interface EigenOrderReport {
   makerSaved?: boolean;
+  makerOnion?: string | null;
   walletMaker?: MakerTerms | null;
   makerRunning?: boolean;
   makerError?: string;
@@ -271,6 +272,7 @@ function EigenMakerPanel({call,recovery}: {call: OrderInvoke; recovery?: EigenCh
       <label>Monero fakechain daemon<input name="monerod" required maxLength={64}/></label>
       <label>Bitcoin regtest Electrum<input name="electrum" required maxLength={64}/></label>
       <label>Local offer port<input name="listen_port" type="number" required min="1" max="65535" /></label>
+      <label><input type="checkbox" name="host_onion" /> Host this offer through managed Tor</label>
       <p>One taker can fill these terms. Desktop verifies its Bitcoin lock before paying from the selected test wallet. Keep Desktop open to settle or recover the order.</p>
       <label><input type="checkbox" required /> I approve these amounts, my Bitcoin destination and automatic settlement. The Monero lock fee is capped at 0.003 XMR.</label>
       <button type="submit" disabled={busy}>Create offer</button>
@@ -278,6 +280,7 @@ function EigenMakerPanel({call,recovery}: {call: OrderInvoke; recovery?: EigenCh
     {status?.makerRunning && !report && <p role="status">Checking the private chains and available balance…</p>}
     {status?.makerRunning && report && <>
       <p role="status">{report.stage}</p>
+      {status.makerOnion && <p>Maker onion address <code>/onion3/{status.makerOnion.slice(0,-6)}:{report.listenPort}/p2p/{report.peer}</code></p>}
       {report.stage==='Offer open' && <p>Local maker address <code>/ip4/127.0.0.1/tcp/{report.listenPort}/p2p/{report.peer}</code></p>}
     </>}
     {report?.orderId && <p>Saved order {report.orderId}</p>}

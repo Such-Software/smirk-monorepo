@@ -131,6 +131,50 @@ impl ArtiDialer {
         ))
     }
 
+    pub(crate) fn host_maker(
+        &self,
+        port: u16,
+    ) -> Result<(String, tokio::task::JoinHandle<()>), TorError> {
+        use safelog::DisplayRedacted;
+        use tor_cell::relaycell::msg::{Connected, End};
+        use tor_hsservice::{config::OnionServiceConfigBuilder, handle_rend_requests};
+        use tor_proto::stream::IncomingStreamRequest;
+        if port == 0 {
+            return Err(TorError::Config("a maker listener is required".into()));
+        }
+        let config = OnionServiceConfigBuilder::default()
+            .nickname("eigenswap-maker".parse().expect("static onion nickname"))
+            .build()
+            .map_err(|e| TorError::Config(e.to_string()))?;
+        let (service, requests) = self
+            .client
+            .launch_onion_service(config)
+            .map_err(|e| TorError::Start(e.to_string()))?
+            .ok_or_else(|| TorError::Config("onion hosting is disabled".into()))?;
+        let address = service
+            .onion_address()
+            .ok_or_else(|| TorError::Start("maker onion address unavailable".into()))?
+            .display_unredacted()
+            .to_string();
+        let task = tokio::spawn(async move {
+            let _service = service;
+            handle_rend_requests(requests).for_each_concurrent(8, move |request| async move {
+                if !matches!(request.request(), IncomingStreamRequest::Begin(begin) if begin.port() == port) {
+                    let _ = request.reject(End::new_misc()).await;
+                    return;
+                }
+                let Ok(mut local) = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await else {
+                    let _ = request.reject(End::new_misc()).await;
+                    return;
+                };
+                if let Ok(mut stream) = request.accept(Connected::new_empty()).await {
+                    let _ = tokio::io::copy_bidirectional(&mut stream, &mut local).await;
+                }
+            }).await;
+        });
+        Ok((address, task))
+    }
+
     fn token(&self, key: IsolationKey) -> IsolationToken {
         let mut groups = self
             .groups
