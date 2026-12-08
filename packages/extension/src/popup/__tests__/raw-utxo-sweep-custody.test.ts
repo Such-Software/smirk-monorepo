@@ -144,6 +144,19 @@ test('Bitcoin Core mines an EigenSwap lock signed from two ordinary wallet paths
    await node.mine();
    const mined=await node.rpc<{confirmations:number;vin:{txinwitness:string[]}[];vout:{value:number;scriptPubKey:{hex:string}}[]}>('getrawtransaction',[order.txid,true]);
    assert.ok(mined.confirmations>=1);
+   const {verifyEigenBitcoinSpend}=await import('@smirk/core');
+   const blockHash=await node.rpc<string>('getbestblockhash');
+   const block=await node.rpc<{height:number;tx:string[]}>('getblock',[blockHash]);
+   assert.deepEqual(block.tx.slice(1),[order.txid]);
+   const proof={raw:await node.rpc<string>('getrawtransaction',[order.txid]),
+     header:await node.rpc<string>('getblockheader',[blockHash,false]),
+     position:1,merkle:[block.tx[0]!],height:block.height};
+   const source=order.plan.inputs[0]!;
+   const expected={txid:order.txid, height:block.height,blockHash,fundingTxid:source.txid,vout:source.vout};
+   assert.equal(verifyEigenBitcoinSpend(proof,expected).inputIndex,0);
+   assert.throws(()=>verifyEigenBitcoinSpend({...proof,position:0},expected));
+   assert.throws(()=>verifyEigenBitcoinSpend(proof,{...expected,blockHash:'00'.repeat(32)}));
+   assert.throws(()=>verifyEigenBitcoinSpend(proof,{...expected,vout:999}));
    t.diagnostic('Regtest lock '+order.txid+' at '+mined.confirmations+' confirmation(s).');
    assert.deepEqual(mined.vout.map(out=>[Math.round(out.value*1e8),out.scriptPubKey.hex]),order.plan.outputs.map(out=>[Number(out.valueAtoms),out.script]));
    assert.deepEqual(new Set(mined.vin.map(input=>input.txinwitness[1])),new Set(refs.map((_,i)=>hex.encode(deriveBip84KeyAt(xpub,i as 0|1,i+2).publicKey))));

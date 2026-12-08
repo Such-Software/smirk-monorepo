@@ -44,7 +44,16 @@ export interface UtxoAddressActivity {
   unconfirmed: number;
 }
 
+export interface ConfirmedBitcoinTransaction {
+  raw: string;
+  header: string;
+  height: number;
+  position: number;
+  merkle: string[];
+}
+
 export interface WalletUtxoMethods {
+  getConfirmedBitcoinTransaction(txid: string, height: number, readOptions: BoundedReadOptions): Promise<ApiResponse<ConfirmedBitcoinTransaction>>;
   getUtxoActivityMulti(
     asset: 'btc' | 'ltc',
     addresses: string[],
@@ -274,6 +283,13 @@ async function mapLimited<A, B>(
 
 export function createWalletUtxoMethods(client: ApiClient): WalletUtxoMethods {
   return {
+    async getConfirmedBitcoinTransaction(txid, height, readOptions) {
+      return client.request('/wallet/btc/confirmed_transaction', {
+        method: 'POST', body: JSON.stringify({txid, height}),
+        redirect: 'error', cache: 'no-store', boundedRead: readOptions,
+      });
+    },
+
     async getUtxoBalance(asset, address) {
       return client.request(utxoPath(client, 'balance'), {
         method: 'POST',
