@@ -14,10 +14,7 @@ use eigenswap_core::{
         WireError,
     },
 };
-use eigenswap_regtest::{
-    guard::Environment,
-    wallet_rpc::{WalletObserver, WalletRpcError},
-};
+use eigenswap_regtest::{guard::Environment, wallet_rpc::WalletRpcError};
 use futures::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use libp2p::PeerId;
 use tokio::time::{timeout, Instant};
@@ -112,7 +109,7 @@ pub(crate) async fn setup_until_persisted<T>(
     authenticated_peer: &PeerId,
     env: &mut Environment,
     inventory: &mut Inventory,
-    wallet: &WalletObserver,
+    wallet: &dyn crate::wallet::MakerWallet,
     custody_key: &[u8; 32],
     terms: SessionTerms,
 ) -> Result<ExchangeOutcome, ExchangeError>

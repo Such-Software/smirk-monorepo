@@ -23,6 +23,7 @@ use libp2p::{identity::Keypair, PeerId};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::Digest;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -89,7 +90,7 @@ fn secret(path: &Path, creating: bool) -> Result<Zeroizing<[u8; 32]>, Failure> {
 struct Owner {
     dir: PathBuf,
     offer: Offer,
-    wallet: WalletObserver,
+    wallet: Box<dyn crate::wallet::MakerWallet>,
     env: Environment,
     inventory: Inventory,
     key: Zeroizing<[u8; 32]>,
@@ -143,7 +144,7 @@ impl Owner {
                     .setup_until_persisted(
                         &mut self.env,
                         &mut self.inventory,
-                        &self.wallet,
+                        self.wallet.as_ref(),
                         &self.key,
                         terms,
                     )
@@ -254,7 +255,7 @@ impl Owner {
                             &mut self.env,
                             &mut self.inventory,
                             &self.key,
-                            &self.wallet,
+                            self.wallet.as_ref(),
                         )
                         .await?;
                     if !self.proof_acked {
@@ -279,6 +280,15 @@ impl Owner {
 /// Start or reopen the immutable offer selected by the operator. A failed
 /// connection or expired offer never increases the authorized inventory.
 pub async fn serve(dir: &Path, request: Option<Offer>) -> Result<(), Failure> {
+    serve_with_wallet(dir, request, None).await
+}
+
+/// The saved offer binds its wallet identity and funding mode on every reopen.
+pub async fn serve_with_wallet(
+    dir: &Path,
+    request: Option<Offer>,
+    owner: Option<Box<dyn crate::wallet::MakerWallet>>,
+) -> Result<(), Failure> {
     store::create_private_dir(dir)?;
     let _lock = store::DataDirLock::acquire(dir)?;
     let settings = dir.join("offer.json");
@@ -303,11 +313,19 @@ pub async fn serve(dir: &Path, request: Option<Offer>) -> Result<(), Failure> {
         maker_peer: peer_id,
     };
     let env = Environment::open(endpoints).await?;
-    let wallet = WalletObserver::new(
-        Loopback::parse("Maker wallet", &offer.wallet_rpc)?,
-        offer.wallet_address.clone(),
-    )?;
+    let wallet: Box<dyn crate::wallet::MakerWallet> = match owner {
+        Some(owner) if offer.wallet_rpc.is_empty() => owner,
+        None if !offer.wallet_rpc.is_empty() => Box::new(WalletObserver::new(
+            Loopback::parse("Maker wallet", &offer.wallet_rpc)?,
+            offer.wallet_address.clone(),
+        )?),
+        _ => return Err("Reopen the offer using its original funding wallet.".into()),
+    };
     let observed = wallet.observe(&env).await?;
+    let expected_id = hex::encode(&sha2::Sha256::digest(offer.wallet_address.as_bytes()));
+    if observed.wallet_id != expected_id {
+        return Err("The funding wallet differs from the saved offer.".into());
+    }
     let inventory = Inventory::open(&dir.join("inventory"), &observed.wallet_id)?;
     if creating && !inventory.can_reserve(offer.monero_piconero, observed.piconero)? {
         return Err(

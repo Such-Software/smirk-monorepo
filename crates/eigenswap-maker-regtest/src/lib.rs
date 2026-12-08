@@ -10,3 +10,4 @@ pub mod stream;
 pub mod transport;
 
 pub mod offer;
+pub mod wallet;
