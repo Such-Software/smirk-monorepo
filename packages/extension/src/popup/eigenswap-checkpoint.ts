@@ -169,7 +169,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
     },
     async availableBitcoinFunding() {
       check();
-      const lease = await owner.beginUtxoSpend(wallet,'btc');
+      const lease = await WalletKeystore.utxoSpendGateFor(wallet, 'btc').enterForSend(wallet);
       try {
         const {readUtxoScan} = await import('./receive-utxo');
         const scan = await readUtxoScan(wallet,'btc',lease);
@@ -205,7 +205,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
       network:0|2=0,
     ) {
       check();
-      const lease=await owner.beginUtxoSpend(wallet,'btc',signal);
+      const lease=await WalletKeystore.utxoSpendGateFor(wallet, 'btc').enterForSend(wallet, signal);
       let reservation:Awaited<ReturnType<typeof reserveEigenBitcoinLock>>|undefined;
       let signingStarted=false;
       try {
