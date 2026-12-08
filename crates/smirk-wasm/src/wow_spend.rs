@@ -1235,6 +1235,32 @@ pub fn validate_wallet_xmr_spend_signed(context_json: &str, prepared: &js_sys::U
         verify_signed(&c,&p,&body,&wire,txid32)?; summary(&c,&p,&bytes,Some((&wire,txid32))) })().map_err(js_error_xmr)
 }
 
+/// Recover the stock maker's transfer proof from its retained ordinary spend.
+/// Verify the complete signed transaction before releasing its per-payment key.
+fn xmr_transfer_proof(context: &str, prepared: &[u8], wire: &[u8], txid: &str,
+    view: &[u8; 32], spend: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
+    let (checked, recipe, body) = validate_prepared_for(Coin::Xmr, context, prepared, view, spend)?;
+    verify_signed(&checked, &recipe, &body, wire, txid)?;
+    let outgoing = Zeroizing::new(recipe.body[1..33].try_into().map_err(|_| Refusal("missing outgoing key"))?);
+    let inputs = checked.inputs.iter().map(|input| (input.key(), input.commitment().commit())).collect();
+    let key = crate::signing::derive_tx_key(&outgoing, inputs);
+    let mut reader = wire;
+    let tx = Transaction::<NotPruned>::read(&mut reader).map_err(|_| Refusal("invalid signed payment"))?;
+    crate::signing::verified_tx_key_bytes(&key, &tx.prefix().extra)
+        .ok_or(Refusal("transfer proof differs from signed payment"))
+}
+
+#[wasm_bindgen]
+pub fn recover_wallet_xmr_transfer_proof(context_json: &str, prepared: &js_sys::Uint8Array,
+    wire: &js_sys::Uint8Array, txid32: &str, view_key: &js_sys::Uint8Array,
+    spend_key: &js_sys::Uint8Array) -> std::result::Result<js_sys::Uint8Array, JsValue> {
+    (|| {
+        let key = xmr_transfer_proof(context_json, &js_bytes(prepared, MAX_PREP)?,
+            &js_bytes(wire, MAX_WIRE)?, txid32, &*js_key(view_key)?, &*js_key(spend_key)?)?;
+        Ok(js_sys::Uint8Array::from(key.as_slice()))
+    })().map_err(js_error_xmr)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1404,6 +1430,9 @@ mod tests {
         let mut reader = wire.as_slice();
         let tx = Transaction::<NotPruned>::read(&mut reader).unwrap();
         assert!(reader.is_empty());
+        let proof = xmr_transfer_proof(&context, &bytes, &wire, &hex::encode(tx.hash()), &view, &spend);
+        assert!(proof.is_ok());
+        assert!(xmr_transfer_proof(&context, &bytes, &wire, &hex::encode([1; 32]), &view, &spend).is_err());
         verify_signed(&checked, &prep, &body, &wire, &hex::encode(tx.hash())).unwrap();
         assert!(verify_signed(&checked, &prep, &body, &wire, &hex::encode([1; 32])).is_err());
         let mut changed = wire.clone(); let last = changed.len() - 1; changed[last] ^= 1;
