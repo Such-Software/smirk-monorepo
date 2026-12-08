@@ -1,4 +1,4 @@
-import { readEigenBitcoinCoins, reserveEigenBitcoinLock, type UnlockedWallet, type WalletKeystore } from '@smirk/core';
+import { readEigenBitcoinCoins, reserveEigenBitcoinLock, recentlySpentInputs, type UnlockedWallet, WalletKeystore } from '@smirk/core';
 import { approvedFundingSigner, privateChainBitcoinAddress, privateChainPublicKey } from './eigenswap-funding';
 import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
@@ -110,6 +110,19 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
   let fundingPublic: string | undefined;
   return {
     walletId: fp,
+    async availableMoneroFunding() {
+      check();
+      const {store} = await import('./singletons');
+      const gate = WalletKeystore.privacySpendGateFor(wallet, 'xmr');
+      const {enterOrdinaryPrivacySpend} = await import('./ordinary-wow-enrollment');
+      const admission = await enterOrdinaryPrivacySpend(wallet, 'xmr');
+      try {
+        const pending = recentlySpentInputs((await store.load()).pendingOutgoing ?? [], 'xmr');
+        const inputs = await gate.inspectXmrMakerInventory(admission, pending);
+        check();
+        return inputs.reduce((total, input) => total + BigInt(input.amount), 0n).toString();
+      } finally { await admission.close(); }
+    },
     async availableBitcoinFunding() {
       check();
       const lease = await owner.beginUtxoSpend(wallet,'btc');

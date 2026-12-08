@@ -532,7 +532,7 @@ function exactOrdinarySweepPlan(session: OperationSession, input: WowSpendPlan):
   }
   return fail('ordinary_fee_unavailable');
 }
-async function queryOrdinaryPlan(session: OperationSession, recipient: string, requested: bigint, sweep: boolean, excluded: ReadonlySet<string>): Promise<WowSpendPlan> {
+async function ordinaryFundingOutputs(session: OperationSession, excluded: ReadonlySet<string>) {
   let viewKeyHex = ''; const view = new Uint8Array(session.wallet.keys[session.gate.asset].privateViewKey);
   try { if (view.length !== 32) return fail('wallet_identity'); viewKeyHex = bytesToHex(view); } finally { view.fill(0); }
   try {
@@ -552,11 +552,24 @@ async function queryOrdinaryPlan(session: OperationSession, recipient: string, r
         images.set(output.public_key, (value as { data: string }).data);
       }
     } finally { spend.fill(0); }
+    const identities = new Set<string>();
+    for (const output of outputs) {
+      const ids = [`key:${output.public_key}`, `index:${output.global_index}`,
+        `image:${images.get(output.public_key)}`, `out:${output.tx_pub_key}:${output.index}`];
+      if (ids.some(id => identities.has(id))) return fail('duplicate_input');
+      for (const id of ids) identities.add(id);
+    }
     const unavailable = new Set([...excluded, ...session.excluded]);
     const eligible = outputs.filter(output => {
       const image = images.get(output.public_key);
       return image && !unavailable.has(image) && !output.spend_key_images.includes(image);
     });
+    session.current();
+    return {source, outputs, images, unavailable, eligible};
+  } finally { viewKeyHex = ''; }
+}
+async function queryOrdinaryPlan(session: OperationSession, recipient: string, requested: bigint, sweep: boolean, excluded: ReadonlySet<string>): Promise<WowSpendPlan> {
+  const {source, outputs, images, unavailable, eligible} = await ordinaryFundingOutputs(session, excluded);
     if (!eligible.length || sweep && eligible.length > WOW_LEDGER_MAX_INPUTS) return fail('ordinary_inputs_unavailable');
     const rate = BigInt(source.per_byte_fee) * 1000n;
     if (rate <= 0n || rate > 0xffff_ffff_ffff_ffffn) return fail('ordinary_fee_unavailable');
@@ -600,7 +613,6 @@ async function queryOrdinaryPlan(session: OperationSession, recipient: string, r
     const built = buildFollowerWowPlan(selection, random, { walletPublicSpend32: bytesToHex(session.wallet.keys[session.gate.asset].publicSpendKey),
       walletPublicView32: bytesToHex(session.wallet.keys[session.gate.asset].publicViewKey), changeAddress: session.wallet.addresses[session.gate.asset] }, payment,session.gate.asset);
     session.current(); return sweep ? exactOrdinarySweepPlan(session, built.plan) : built.plan;
-  } finally { viewKeyHex = ''; }
 }
 async function queryFollowerPlan(session: OperationSession, binding: NativeFollowerWowFundingBinding) {
   const facts = followerFacts(session, binding, null, 'query');
@@ -1199,6 +1211,20 @@ export class WalletWowSpendGate {
       if (claim?.state === 'query') claim.state = 'refused';
       throw error;
     }
+  }
+  /** Observe owned, unreserved XMR inputs, under the same lease and selection rules as funding. */
+  inspectXmrMakerInventory(admission: WowSpendAdmission, excluded: ReadonlySet<string>) {
+    const session = this.operationSession(admission);
+    if (this.asset !== 'xmr') return fail('asset_scope');
+    return queueOperation(session, async () => {
+      await refreshObservedOrdinary(session);
+      assertNoUnresolvedOrdinary(session);
+      const { eligible, images } = await ordinaryFundingOutputs(session, excluded);
+      return eligible.map(output => Object.freeze({
+        globalIndex: output.global_index, publicKey32: output.public_key,
+        commitment32: output.rct, keyImage32: images.get(output.public_key)!, amount: output.amount,
+      }));
+    });
   }
   /** The fixed wallet producer reads the pinned WOW source and reserves its exact inputs. */
   async reserveOrdinaryWalletSend(admission: WowSpendAdmission, request: Readonly<{ recipient: string; amountAtomic: string; sweep: boolean; excludedKeyImages: ReadonlySet<string>; authorizeFee?: (planJson: string) => Promise<void | (() => void)> }>, controlled?: AdmittedSend): Promise<Readonly<{ admission: WowSpendAdmission; reference: WowSpendOperationRef; summary: WowSpendOperationSummary; amountAtomic: string }>> {

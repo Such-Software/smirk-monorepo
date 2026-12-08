@@ -78,3 +78,24 @@ export function EigenQuotePanel({funding}: {funding?: (()=>Promise<string>) | un
     </form>
   </details>;
 }
+
+export function EigenMakerInventory({read}: {read: () => Promise<string>}) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  async function inspect() {
+    if (busy) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      setMessage(`${atomicToText(await read(), 'xmr')} XMR in wallet outputs available before fees.`);
+    } catch {
+      setMessage('Could not verify available Monero outputs. Check the wallet server and any pending XMR payments.');
+    } finally { setBusy(false); }
+  }
+  return <div class="native-swap-card">
+    <button type="button" disabled={busy} onClick={() => void inspect()}>
+      {busy ? 'Checking Monero outputs…' : 'Check eigenswap maker funds'}
+    </button>
+    {message && <p role="status">{message}</p>}
+  </div>;
+}
