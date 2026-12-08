@@ -263,6 +263,7 @@ impl LiveMakerOrder {
         let bytes = read_archive(&path)?;
         let effect = checkpoint::open_monero(inventory.wallet_id(), &id, key, &bytes)?;
         check(&effect)?;
+        wallet.relay_checkpoint(&id, &effect.txid, false).await?;
         match env.monerod.transaction(&effect.txid).await? {
             Some(observed) if observed.raw == effect.transaction && !observed.untrusted => {}
             Some(_) => return Err(SettlementError::LockSubmission),
@@ -280,6 +281,7 @@ impl LiveMakerOrder {
                 }
             }
         }
+        wallet.relay_checkpoint(&id, &effect.txid, true).await?;
         Ok(TransferProofRequest {
             swap_id: id,
             tx_lock_proof: TransferProof {

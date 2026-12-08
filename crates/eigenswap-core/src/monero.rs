@@ -89,7 +89,7 @@ pub fn check_maker_draft(
     txid: &[u8; 32],
     proof: &[u8; 32],
     fee: u64,
-) -> Result<(), MoneroLockRefusal> {
+) -> Result<Vec<[u8; 32]>, MoneroLockRefusal> {
     let (computed, tx) = parse(&LockTransactionBytes::Full(wire))?;
     if computed != *txid {
         return Err(MoneroLockRefusal::IdentifierMismatch);
@@ -122,7 +122,17 @@ pub fn check_maker_draft(
             "transfer proof differs from signed transaction",
         ));
     }
-    Ok(())
+    if prefix.inputs.is_empty() {
+        return Err(MoneroLockRefusal::Malformed("maker lock has no inputs"));
+    }
+    prefix
+        .inputs
+        .iter()
+        .map(|input| match input {
+            Input::ToKey { key_image, .. } => Ok(key_image.to_bytes()),
+            Input::Gen(_) => Err(MoneroLockRefusal::Malformed("miner input in maker lock")),
+        })
+        .collect()
 }
 
 /// A refusal of a candidate lock transaction. Each variant names the clause

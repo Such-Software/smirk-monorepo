@@ -321,13 +321,15 @@ pub async fn serve_with_wallet(
         )?),
         _ => return Err("Reopen the offer using its original funding wallet.".into()),
     };
-    let observed = wallet.observe(&env).await?;
+    let wallet_id = wallet.identity(&env).await?;
     let expected_id = hex::encode(&sha2::Sha256::digest(offer.wallet_address.as_bytes()));
-    if observed.wallet_id != expected_id {
+    if wallet_id != expected_id {
         return Err("The funding wallet differs from the saved offer.".into());
     }
-    let inventory = Inventory::open(&dir.join("inventory"), &observed.wallet_id)?;
-    if creating && !inventory.can_reserve(offer.monero_piconero, observed.piconero)? {
+    let inventory = Inventory::open(&dir.join("inventory"), &wallet_id)?;
+    if creating
+        && !inventory.can_reserve(offer.monero_piconero, wallet.observe(&env).await?.piconero)?
+    {
         return Err(
             "The private maker wallet has insufficient unlocked funds including its fee reserve."
                 .into(),

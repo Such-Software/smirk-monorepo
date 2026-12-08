@@ -110,6 +110,11 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
   let fundingPublic: string | undefined;
   return {
     walletId: fp,
+    async privateMakerSigner(terms: import('./eigenswap-maker-funding').MakerTerms) {
+      check();
+      const {approvePrivateMaker} = await import('./eigenswap-maker-funding');
+      return approvePrivateMaker(owner, wallet, terms);
+    },
     async availableMoneroFunding() {
       check();
       const {store} = await import('./singletons');

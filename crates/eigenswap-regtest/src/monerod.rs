@@ -405,8 +405,10 @@ impl Monerod {
                 &json!({"outputs": indexes.iter().map(|index| json!({"amount": 0, "index": index})).collect::<Vec<_>>(), "get_txid": false}),
             )
             .await?;
-        if answer.get("status").and_then(Value::as_str) != Some("OK") {
-            return Err(malformed("status is not OK"));
+        if answer.get("status").and_then(Value::as_str) != Some("OK")
+            || answer.get("untrusted").and_then(Value::as_bool) == Some(true)
+        {
+            return Err(malformed("output response is unavailable or untrusted"));
         }
         let outs = answer
             .get("outs")
@@ -485,10 +487,22 @@ impl Monerod {
 
     /// Whether a key image is spent: 0 no, 1 in the chain, 2 in the pool.
     pub async fn key_image_status(&self, key_image: &[u8; 32]) -> Result<u64, MonerodError> {
+        Ok(self
+            .key_image_statuses(std::slice::from_ref(key_image))
+            .await?[0])
+    }
+
+    /// Read a bounded batch in request order. Every status must be present.
+    pub async fn key_image_statuses(&self, images: &[[u8; 32]]) -> Result<Vec<u64>, MonerodError> {
         let path = "/is_key_image_spent";
-        let answer = self
-            .post(path, &json!({"key_images": [hex::encode(key_image)]}))
-            .await?;
+        if images.is_empty() || images.len() > 128 {
+            return Err(MonerodError::Malformed {
+                path,
+                reason: "invalid key image count".into(),
+            });
+        }
+        let encoded: Vec<_> = images.iter().map(|image| hex::encode(image)).collect();
+        let answer = self.post(path, &json!({"key_images": encoded})).await?;
         // XMR-114: status OK, and nothing relayed from a bootstrap daemon.
         if answer.get("status").and_then(Value::as_str) != Some("OK")
             || answer.get("untrusted").and_then(Value::as_bool) == Some(true)
@@ -498,15 +512,26 @@ impl Monerod {
                 reason: "status not OK, or the answer is flagged untrusted".into(),
             });
         }
-        answer
+        let states = answer
             .get("spent_status")
             .and_then(Value::as_array)
-            .and_then(|list| list.first())
-            .and_then(Value::as_u64)
+            .filter(|list| list.len() == images.len())
             .ok_or(MonerodError::Malformed {
                 path,
-                reason: "no spent_status".into(),
+                reason: "wrong spent status count".into(),
+            })?;
+        states
+            .iter()
+            .map(|value| {
+                value
+                    .as_u64()
+                    .filter(|status| *status <= 2)
+                    .ok_or(MonerodError::Malformed {
+                        path,
+                        reason: "invalid spent status".into(),
+                    })
             })
+            .collect()
     }
 }
 

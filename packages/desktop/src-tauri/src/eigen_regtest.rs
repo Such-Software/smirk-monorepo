@@ -25,12 +25,16 @@ enum OrderRequest {
         nonce: String,
         wire: String,
     },
+    MakerResponse {
+        nonce: String,
+        wire: String,
+    },
     MakerStatus,
     ContinueOffer,
     CreateOffer {
         electrum: String,
         monerod: String,
-        wallet_rpc: String,
+        wallet_rpc: Option<String>,
         wallet_address: String,
         bitcoin_address: String,
         listen_port: u16,
@@ -59,12 +63,18 @@ enum OrderRequest {
 }
 
 #[derive(Default)]
-struct Orders(Mutex<Review>, Mutex<MakerWorker>, Arc<Pending>);
+struct Orders(
+    Mutex<Review>,
+    Mutex<MakerWorker>,
+    Arc<Pending>,
+    Arc<Pending>,
+);
 #[derive(Default)]
 struct Pending(std::sync::Mutex<Option<(String, tokio::sync::oneshot::Sender<String>)>>);
 struct RendererSigner {
     channel: Channel<Value>,
     pending: Arc<Pending>,
+    timeout: Duration,
 }
 impl std::fmt::Debug for RendererSigner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -103,7 +113,7 @@ impl DesktopFundingSigner for RendererSigner {
             self.channel
                 .send(json!({"nonce":nonce,"request":request}))
                 .map_err(|_| "The unlocked wallet is unavailable.")?;
-            let wire = tokio::time::timeout(Duration::from_secs(12), receive)
+            let wire = tokio::time::timeout(self.timeout, receive)
                 .await
                 .map_err(|_| "The wallet signature expired.")?
                 .map_err(|_| "The wallet was closed.")?;
@@ -121,7 +131,12 @@ struct MakerWorker {
     failure: Option<String>,
 }
 impl MakerWorker {
-    async fn dispatch(&mut self, dir: &Path, request: OrderRequest) -> Result<Value, String> {
+    async fn dispatch(
+        &mut self,
+        dir: &Path,
+        request: OrderRequest,
+        signer: Option<Arc<dyn DesktopFundingSigner>>,
+    ) -> Result<Value, String> {
         if self.task.as_ref().is_some_and(|t| t.is_finished()) {
             if let Some(done) = self.task.take() {
                 self.failure = match done.await {
@@ -144,7 +159,10 @@ impl MakerWorker {
             } => Some(Some(Offer {
                 electrum: bounded_text(electrum, 64)?,
                 monerod: bounded_text(monerod, 64)?,
-                wallet_rpc: bounded_text(wallet_rpc, 64)?,
+                wallet_rpc: wallet_rpc
+                    .map(|rpc| bounded_text(rpc, 64))
+                    .transpose()?
+                    .unwrap_or_default(),
                 wallet_address: bounded_text(wallet_address, 128)?,
                 bitcoin_address: bounded_text(bitcoin_address, 128)?,
                 listen_port,
@@ -160,9 +178,34 @@ impl MakerWorker {
                 return Err("The approved maker offer is already running.".into());
             }
             let path = dir.to_owned();
+            let owner = if let Some(signer) = signer {
+                let saved;
+                let offer = if let Some(offer) = &terms {
+                    offer
+                } else {
+                    saved = serde_json::from_value::<Offer>(
+                        store::read_json(&dir.join("offer.json"))
+                            .map_err(|_| "Could not read the saved maker offer.")?,
+                    )
+                    .map_err(|_| "Invalid saved maker offer.")?;
+                    &saved
+                };
+                Some(Box::new(
+                    eigenswap_maker_regtest::wallet::OrdinaryMakerWallet::new(
+                        offer.wallet_address.clone(),
+                        signer,
+                    )
+                    .map_err(|_| "Invalid ordinary Monero wallet address.")?,
+                )
+                    as Box<dyn eigenswap_maker_regtest::wallet::MakerWallet>)
+            } else {
+                None
+            };
             self.failure = None;
             self.task = Some(tokio::spawn(async move {
-                offer::serve(&path, terms).await.map_err(|e| e.to_string())
+                offer::serve_with_wallet(&path, terms, owner)
+                    .await
+                    .map_err(|e| e.to_string())
             }));
         }
         let stored = dir
@@ -178,8 +221,18 @@ impl MakerWorker {
         } else {
             Value::Null
         };
+        let terms = if stored {
+            let saved: Offer = serde_json::from_value(
+                store::read_json(&dir.join("offer.json"))
+                    .map_err(|_| "Could not read the saved maker offer.")?,
+            )
+            .map_err(|_| "Invalid saved maker offer.")?;
+            saved.wallet_rpc.is_empty().then(|| json!({"amount":saved.monero_piconero.to_string(), "walletAddress":saved.wallet_address,"payout":saved.bitcoin_address,"bitcoinSat":saved.bitcoin_sat.to_string()}))
+        } else {
+            None
+        };
         Ok(
-            json!({"makerSaved":stored,"makerRunning":self.task.is_some(),"makerError":self.failure,"makerReport":status}),
+            json!({"walletMaker":terms,"makerSaved":stored,"makerRunning":self.task.is_some(),"makerError":self.failure,"makerReport":status}),
         )
     }
 }
@@ -269,20 +322,29 @@ async fn order(
     if !local || webview.label() != "main" || webview.window().label() != "main" {
         return Err("The bundled wallet must submit test orders.".into());
     }
-    if let OrderRequest::FundingSignature { nonce, wire } = request {
-        if wire.len() > 64000 {
+    if let OrderRequest::FundingSignature {
+        ref nonce,
+        ref wire,
+    }
+    | OrderRequest::MakerResponse {
+        ref nonce,
+        ref wire,
+    } = request
+    {
+        let maker = matches!(request, OrderRequest::MakerResponse { .. });
+        if wire.len() > if maker { 4 * 1024 * 1024 } else { 64000 } {
             return Err("Wallet response is too large.".into());
         }
-        let mut slot = state
-            .2
-             .0
+        let pending = if maker { &state.3 } else { &state.2 };
+        let mut slot = pending
+            .0
             .lock()
             .map_err(|_| "Wallet signing is unavailable.")?;
-        if !slot.as_ref().is_some_and(|(n, _)| n == &nonce) {
+        if !slot.as_ref().is_some_and(|(n, _)| n == nonce) {
             return Err("This wallet signature request expired.".into());
         }
         let (_, send) = slot.take().ok_or("Wallet signature request expired.")?;
-        send.send(wire)
+        send.send(wire.clone())
             .map_err(|_| "Wallet signature request expired.")?;
         return Ok(json!({"ok":true}));
     }
@@ -296,11 +358,18 @@ async fn order(
         request,
         OrderRequest::MakerStatus | OrderRequest::ContinueOffer | OrderRequest::CreateOffer { .. }
     ) {
+        let wallet_signer = signer.map(|channel| {
+            Arc::new(RendererSigner {
+                channel: channel.channel_on(webview.clone()),
+                pending: state.3.clone(),
+                timeout: Duration::from_secs(90),
+            }) as Arc<dyn DesktopFundingSigner>
+        });
         return state
             .1
             .lock()
             .await
-            .dispatch(&dir.join("offer"), request)
+            .dispatch(&dir.join("offer"), request, wallet_signer)
             .await;
     }
     let config = dir.join("config.json");
@@ -450,6 +519,7 @@ async fn order(
                     return Err("Unlock the wallet that owns this funding address.".into());
                 }
                 Some(Arc::new(RendererSigner {
+                    timeout: Duration::from_secs(12),
                     channel: signer
                         .ok_or("Unlock the funding wallet to sign this order.")?
                         .channel_on(webview.clone()),
