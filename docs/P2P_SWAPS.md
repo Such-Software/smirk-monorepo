@@ -1,17 +1,12 @@
-# Peer-to-peer swap interaction design
+# Peer-to-peer swaps and recovery
 
-> Status: draft · Updated 2026-10-17 · Applies to: Smirk extension and desktop clients
+BasicSwap supports BTC/XMR and LTC/WOW in beta. In a standalone wallet, open **Swap → Peer-to-peer**. Use **Browse** to take a peer’s offer or **My offers** to publish one. Choose the coin you pay and check the amount you receive before accepting. Available actions depend on the installed build, swap direction and wallet server. A desktop-linked extension opens settlement in the paired wallet with **Open swaps in Desktop**.
 
-This document owns the proposed P2P interaction and recovery contract.
-[Native settlement](SWAP_SETTLEMENT.md) owns the implementation sequence and
-pair-specific qualification. The [protocol implementation](swap-core.md) provides disabled messaging, public
-verification, transaction graph and persistence primitives. Public initial
-settlement authoring is closed. Qualified historical recovery is selected
-separately and must remain reachable from persisted saved-swap state. The
-explicitly selected private desktop requester is a capped test cohort, not public
-release authority. Compiled settlement WASM does not activate a role.
-The initial design supports both taking and publishing offers. Browse offers
-and My offers share the same settlement, progress and recovery contract.
+Save the recovery file when prompted and keep it with your wallet backup. To resume an interrupted trade, return to **Saved swaps** in the original wallet and check the funding or refund deadline before taking another action.
+
+## Interaction design
+
+The sections below describe the design for discovery, standing offers, mobile watchers and recovery. Desktop EigenSwap trading remains in development.
 
 ## Compatibility and the default offer experience
 
