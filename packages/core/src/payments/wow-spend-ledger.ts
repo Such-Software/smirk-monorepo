@@ -334,6 +334,11 @@ const operationRefs = new WeakMap<WowSpendOperationRef, { session: OperationSess
 const controlledRefs = new WeakMap<WowSpendOperationRef, AdmittedSend>();
 const controlledClaims = new WeakMap<AdmittedSend, { session: OperationSession; reference: WowSpendOperationRef | null; state: 'query' | 'reserved' | 'refused' }>();
 const controlledQueryPermit = Symbol('controlled-wow-query');
+const makerOrderPermit = Symbol('xmr-maker-order');
+function xmrMakerOperationId(fingerprint: string, orderId: string): string {
+  if (!/^[0-9a-f]{32}$/.test(orderId)) return fail('operation_identity');
+  return wowLedgerDigest(new TextEncoder().encode(`Smirk/eigenswap/maker/xmr/v1\0${fingerprint}\0${orderId}`));
+}
 function operationSummary(row: WowSpendRecord): WowSpendOperationSummary {
   return Object.freeze({ operation32: row.id32, planDigest32: row.planDigest32, phase: row.phase,
     ...(row.preparation ? { feeAtoms: row.preparation.feeAtoms, preparationDigest32: row.preparation.digest32 } : {}),
@@ -532,7 +537,7 @@ function exactOrdinarySweepPlan(session: OperationSession, input: WowSpendPlan):
   }
   return fail('ordinary_fee_unavailable');
 }
-async function queryOrdinaryPlan(session: OperationSession, recipient: string, requested: bigint, sweep: boolean, excluded: ReadonlySet<string>): Promise<WowSpendPlan> {
+async function ordinaryFundingOutputs(session: OperationSession, excluded: ReadonlySet<string>) {
   let viewKeyHex = ''; const view = new Uint8Array(session.wallet.keys[session.gate.asset].privateViewKey);
   try { if (view.length !== 32) return fail('wallet_identity'); viewKeyHex = bytesToHex(view); } finally { view.fill(0); }
   try {
@@ -552,15 +557,32 @@ async function queryOrdinaryPlan(session: OperationSession, recipient: string, r
         images.set(output.public_key, (value as { data: string }).data);
       }
     } finally { spend.fill(0); }
+    const identities = new Set<string>();
+    for (const output of outputs) {
+      const ids = [`key:${output.public_key}`, `index:${output.global_index}`,
+        `image:${images.get(output.public_key)}`, `out:${output.tx_pub_key}:${output.index}`];
+      if (ids.some(id => identities.has(id))) return fail('duplicate_input');
+      for (const id of ids) identities.add(id);
+    }
     const unavailable = new Set([...excluded, ...session.excluded]);
     const eligible = outputs.filter(output => {
       const image = images.get(output.public_key);
       return image && !unavailable.has(image) && !output.spend_key_images.includes(image);
     });
+    session.current();
+    return {source, outputs, images, unavailable, eligible};
+  } finally { viewKeyHex = ''; }
+}
+async function queryOrdinaryPlan(session: OperationSession, recipient: string, requested: bigint, sweep: boolean, excluded: ReadonlySet<string>, feeLimit?: bigint): Promise<WowSpendPlan> {
+  const {source, outputs, images, unavailable, eligible} = await ordinaryFundingOutputs(session, excluded);
     if (!eligible.length || sweep && eligible.length > WOW_LEDGER_MAX_INPUTS) return fail('ordinary_inputs_unavailable');
     const rate = BigInt(source.per_byte_fee) * 1000n;
     if (rate <= 0n || rate > 0xffff_ffff_ffff_ffffn) return fail('ordinary_fee_unavailable');
-    let amount = requested, fee = ordinaryFee(sweep ? eligible.length : 1, source);
+    const feeFor = (count: number) => {
+      const estimate = ordinaryFee(count, source);
+      return feeLimit !== undefined && feeLimit < estimate ? feeLimit : estimate;
+    };
+    let amount = requested, fee = feeFor(sweep ? eligible.length : 1);
     if (sweep) {
       const total = eligible.reduce((sum, output) => sum + BigInt(output.amount), 0n);
       if (total > 0xffff_ffff_ffff_ffffn || total <= 1n) return fail('ordinary_inputs_unavailable');
@@ -573,7 +595,7 @@ async function queryOrdinaryPlan(session: OperationSession, recipient: string, r
     for (let attempt = 0; attempt < WOW_LEDGER_MAX_INPUTS; attempt++) {
       selection = selectFollowerWowInputs({ ...source, outputs: [...outputs] }, images, unavailable,
         { address: recipient, amount: amount.toString(), negotiatedRatePer1000: rate.toString(), maxFee: fee.toString() });
-      const next = ordinaryFee(selection.inputs.length, source);
+      const next = feeFor(selection.inputs.length);
       if (sweep || next === fee) { stable = true; break; }
       fee = next;
     }
@@ -600,7 +622,6 @@ async function queryOrdinaryPlan(session: OperationSession, recipient: string, r
     const built = buildFollowerWowPlan(selection, random, { walletPublicSpend32: bytesToHex(session.wallet.keys[session.gate.asset].publicSpendKey),
       walletPublicView32: bytesToHex(session.wallet.keys[session.gate.asset].publicViewKey), changeAddress: session.wallet.addresses[session.gate.asset] }, payment,session.gate.asset);
     session.current(); return sweep ? exactOrdinarySweepPlan(session, built.plan) : built.plan;
-  } finally { viewKeyHex = ''; }
 }
 async function queryFollowerPlan(session: OperationSession, binding: NativeFollowerWowFundingBinding) {
   const facts = followerFacts(session, binding, null, 'query');
@@ -1149,7 +1170,7 @@ export class WalletWowSpendGate {
     if (walletWasmArtifactDigest().state !== 'ready') return fail('wallet_module_unqualified');
     return session;
   }
-  reserveOrdinary(admission: WowSpendAdmission, input: WowSpendPlan, controlled?: AdmittedSend, queryPermit?: typeof controlledQueryPermit): { readonly reference: WowSpendOperationRef; readonly committed: Promise<WowSpendOperationSummary> } {
+  reserveOrdinary(admission: WowSpendAdmission, input: WowSpendPlan, controlled?: AdmittedSend, queryPermit?: typeof controlledQueryPermit, maker?: {permit: typeof makerOrderPermit; operation32: string}): { readonly reference: WowSpendOperationRef; readonly committed: Promise<WowSpendOperationSummary> } {
     const session = this.operationSession(admission);
     let claim: ReturnType<typeof controlledClaims.get>;
     if (controlled) {
@@ -1176,7 +1197,10 @@ export class WalletWowSpendGate {
       if (!qualification) assertNoUnresolvedOrdinary(session);
       assertLocalOrdinaryOwnership(session, plan);
       ordinaryWowStorageBudget(session.snapshot, plan);
-      const id = randomId(), reference = operationRef(session, id);
+      if (maker && (maker.permit !== makerOrderPermit || this.asset !== 'xmr' || !controlled ||
+          !/^[0-9a-f]{64}$/.test(maker.operation32) || allWowLedgerRows(session.snapshot).some(row => row.id32 === maker.operation32)))
+        return fail('controlled_reference_required');
+      const id = maker?.operation32 ?? randomId(), reference = operationRef(session, id);
       if (controlled && claim) {
         claim.reference = reference; claim.state = 'reserved';
         controlledRefs.set(reference, controlled); session.controlledBindings.set(id, controlled);
@@ -1199,6 +1223,30 @@ export class WalletWowSpendGate {
       if (claim?.state === 'query') claim.state = 'refused';
       throw error;
     }
+  }
+  /** Observe owned, unreserved XMR inputs, under the same lease and selection rules as funding. */
+  inspectXmrMakerInventory(admission: WowSpendAdmission, excluded: ReadonlySet<string>, orderId?: string) {
+    const session = this.operationSession(admission);
+    if (this.asset !== 'xmr') return fail('asset_scope');
+    return queueOperation(session, async () => {
+      if (orderId !== undefined) {
+        const operation = xmrMakerOperationId(session.wallet.fingerprint, orderId);
+        const saved = session.snapshot.operations.find(row => row.id32 === operation);
+        if (saved) {
+          if (saved.kind !== 'ControlledXmr' || saved.signed?.attempts.length || saved.retry)
+            return fail('controlled_binding_changed');
+          return saved.plan.inputs.map(input => Object.freeze({globalIndex:Number(input.globalIndex),
+            publicKey32:input.publicKey32, commitment32:input.commitment32, keyImage32:input.keyImage32, amount:input.amount}));
+        }
+      }
+      await refreshObservedOrdinary(session);
+      assertNoUnresolvedOrdinary(session);
+      const { eligible, images } = await ordinaryFundingOutputs(session, excluded);
+      return eligible.map(output => Object.freeze({
+        globalIndex: output.global_index, publicKey32: output.public_key,
+        commitment32: output.rct, keyImage32: images.get(output.public_key)!, amount: output.amount,
+      }));
+    });
   }
   /** The fixed wallet producer reads the pinned WOW source and reserves its exact inputs. */
   async reserveOrdinaryWalletSend(admission: WowSpendAdmission, request: Readonly<{ recipient: string; amountAtomic: string; sweep: boolean; excludedKeyImages: ReadonlySet<string>; authorizeFee?: (planJson: string) => Promise<void | (() => void)> }>, controlled?: AdmittedSend): Promise<Readonly<{ admission: WowSpendAdmission; reference: WowSpendOperationRef; summary: WowSpendOperationSummary; amountAtomic: string }>> {
@@ -1369,6 +1417,110 @@ export class WalletWowSpendGate {
     const session = this.operationSession(admission), row = ordinaryOperationRow(session, reference);
     if (row.kind === privacySpendKind(row.plan.asset,'Controlled')) return fail('controlled_reference_required');
     return queueOperation(session, () => broadcastCachedSigned(session, reference));
+  }
+  /** Reserve or reopen the exact funding transaction for a privately authenticated maker order. */
+  async reserveXmrMakerDraft(admission: WowSpendAdmission, orderId: string, controlled: AdmittedSend,
+    excluded: ReadonlySet<string>, feeLimit: bigint, verifyInputs: (inputs: readonly WowSpendPlan['inputs'][number][]) => Promise<void>) {
+    const session = this.operationSession(admission);
+    if (this.asset !== 'xmr' || !/^[0-9a-f]{32}$/.test(orderId) || controlled.context.sweep || feeLimit <= 0n || feeLimit > 0xffff_ffff_ffff_ffffn ||
+        controlled.review.operationId !== orderId || controlledClaims.has(controlled)) return fail('controlled_reference_required');
+    const {destination, requestedAmountAtomic} = controlled.context;
+    assertControlledWow(session, controlled, destination, requestedAmountAtomic, false);
+    const id = xmrMakerOperationId(session.wallet.fingerprint, orderId);
+    const prior = allWowLedgerRows(session.snapshot).find(row => row.id32 === id);
+    if (prior && (prior.kind !== 'ControlledXmr' || prior.plan.recipient.address !== destination ||
+        prior.plan.recipient.amount !== requestedAmountAtomic || prior.signed?.attempts.length || prior.retry ||
+        !['Reserved', 'Prepared', 'SigningStarted', 'Signed'].includes(prior.phase))) return fail('controlled_binding_changed');
+    if (prior) {
+      const actual = session.authority(session.snapshot.revision + 1), original = prior.authorityHistory[0]!;
+      if (actual.backendIdentity32 !== original.backendIdentity32 || actual.url !== original.url || actual.dialect !== original.dialect)
+        return fail('original_operation_route');
+    } else {
+      await refreshObservedOrdinary(session);
+      assertNoUnresolvedOrdinary(session);
+      if (session.snapshot.operations.length >= WOW_LEDGER_MAX_OPERATIONS) await queueOperation(session, () => makeOrdinaryHistorySpace(session));
+    }
+    const plan = prior?.plan ?? await queryOrdinaryPlan(session, destination, BigInt(requestedAmountAtomic), false, excluded, feeLimit);
+    await verifyInputs(plan.inputs);
+    session.current(); controlled.assertCurrent();
+    await controlled.authorizeFeePlan({asset:'xmr', sourceAddress:session.wallet.addresses.xmr, destination,
+      amountAtomic:requestedAmountAtomic, maxFeeAtomic:plan.maxFee, inputIds:plan.inputs.map(input => input.keyImage32), sweep:false});
+    if (!prior) {
+      const reserved = this.reserveOrdinary(admission, plan, controlled, undefined, {permit:makerOrderPermit, operation32:id});
+      await reserved.committed;
+      return reserved.reference;
+    }
+    const reference = operationRef(session, id);
+    session.current();
+    controlledClaims.set(controlled, {session, reference, state:'reserved'});
+    controlledRefs.set(reference, controlled);
+    session.controlledBindings.set(id, controlled);
+    return reference;
+  }
+  /** Mirror the native maker host's write-ahead relay and exact daemon acknowledgment. */
+  acknowledgeXmrMakerRelay(admission: WowSpendAdmission, orderId: string, txid: string, amount: string, submitted: boolean) {
+    const session = this.operationSession(admission);
+    if (this.asset !== 'xmr') return fail('asset_scope');
+    return queueOperation(session, async () => {
+      const id = xmrMakerOperationId(session.wallet.fingerprint, orderId);
+      const row = session.snapshot.operations.find(value => value.id32 === id);
+      if (!row || row.kind !== 'ControlledXmr' || row.phase !== 'Signed' || row.signed?.txid !== txid ||
+          row.plan.recipient.amount !== amount || row.retry) return fail('signed_binding');
+      validateCachedSigned(session, row);
+      const authority = session.authority(session.snapshot.revision + 1), original = row.authorityHistory[0]!;
+      if (original.backendIdentity32 !== authority.backendIdentity32 || original.url !== authority.url || original.dialect !== authority.dialect)
+        return fail('original_operation_route');
+      const attempt = row.signed.attempts.at(-1);
+      if (attempt?.state === 'submitted' || !submitted && attempt) return;
+      if (submitted && attempt?.state === 'unknown') {
+        const evidence = await observeOrdinaryInclusion(session, row);
+        session.current();
+        if (evidence) {
+          const observation = {kind:'confirmed-own' as const, transaction32:txid,
+            sourceAnchor32:evidence.sourceAnchor32, keyImages:row.plan.inputs.map(input => input.keyImage32)};
+          await persistOperationRow(session, {...row, observation}, 'reconcile');
+          session.confirmedOrdinary.add(row.id32);
+        }
+        return;
+      }
+      if (submitted) {
+        if (!attempt || attempt.state !== 'intent') return fail('attempt_binding');
+        await persistOperationRow(session, settleWowBroadcastIntent(row, attempt.id32, 'submitted'), 'broadcast');
+      } else {
+        const next = appendWowBroadcastIntent({...row, authorityHistory:[...row.authorityHistory, authority]}, {
+          id32:randomId(), wireDigest32:row.signed.wireDigest32, authority, state:'intent'});
+        await persistOperationRow(session, next, 'broadcast');
+      }
+    });
+  }
+  /** Deliver the unrelayed wire and its verified transfer key to the maker checkpoint owner. */
+  checkpointControlledXmrDraft(admission: WowSpendAdmission, reference: WowSpendOperationRef,
+    controlled: AdmittedSend, checkpoint: (txid: string, wire: Uint8Array, proof: Uint8Array, fee: string) => Promise<void>): Promise<void> {
+    const session = this.operationSession(admission);
+    return queueOperation(session, async () => {
+      const row = ordinaryOperationRow(session, reference);
+      if (this.asset !== 'xmr' || row.kind !== privacySpendKind('xmr', 'Controlled') ||
+          row.phase !== 'Signed' || !row.signed || !row.preparation || row.signed.attempts.length || row.retry)
+        return fail('controlled_reference_required');
+      assertControlledReference(session, controlled, reference);
+      assertControlledWow(session, controlled, row.plan.recipient.address, row.plan.recipient.amount, false);
+      validateCachedSigned(session, row);
+      const recipe = hexToBytes(row.preparation.recipeHex), wire = hexToBytes(row.signed.wireHex);
+      const view = new Uint8Array(session.wallet.keys.xmr.privateViewKey);
+      const spend = new Uint8Array(session.wallet.keys.xmr.privateSpendKey);
+      let proof: Uint8Array | undefined;
+      try {
+        proof = walletPrivacySpend.recoverXmrTransferProof(wowSpendContext(session.snapshot, row),
+          recipe, wire, row.signed.txid, view, spend);
+        recipe.fill(0); view.fill(0); spend.fill(0);
+        session.current(); controlled.assertCurrent();
+        assertControlledReference(session, controlled, reference);
+        await checkpoint(row.signed.txid, wire, proof, row.preparation.feeAtoms);
+        session.current();
+      } finally {
+        recipe.fill(0); wire.fill(0); proof?.fill(0); view.fill(0); spend.fill(0);
+      }
+    });
   }
   broadcastControlledSignedOnce(admission: WowSpendAdmission, reference: WowSpendOperationRef, controlled: AdmittedSend): Promise<Readonly<{ outcome: Awaited<ReturnType<typeof submitControlled>>; broadcast: WowSignedBroadcastSummary }>> {
     const session = this.operationSession(admission), row = ordinaryOperationRow(session, reference);

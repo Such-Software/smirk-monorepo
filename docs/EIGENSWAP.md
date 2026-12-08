@@ -136,15 +136,19 @@ could resume the swap.
 
 The dedicated Linux and macOS regtest build can start and advance a BTC-to-XMR
 taker order. Open **EigenSwap private-chain test order** on the welcome screen
-or under the BTC-to-XMR Browse view. The test wallet uses loopback maker,
-Electrum, and Monero daemon endpoints. It checks Bitcoin regtest and Monero
-fakechain before trading.
+or under the BTC-to-XMR Browse view. New profiles created by an unlocked
+wallet use its Bitcoin BIP84 testnet receive key for funding, change and
+refunds. A profile created on the welcome screen retains its local test key.
+Electrum and the Monero daemon must be on loopback and identify Bitcoin
+regtest and Monero fakechain. Choose either a loopback maker or a v3 onion
+maker. An onion maker requires the configured Desktop Tor connection for
+peer communication.
 
 Review the authenticated maker quote, then approve the BTC principal, maximum
 BTC fees, and Monero destination. Desktop rechecks the quote and fee cap inside
 setup. It saves the order before transmitting the BTC lock and can reopen the
 same order after restart. While the panel is mounted, Desktop advances the approved order automatically.
-After restart, opening the panel reads status. Select **Continue approved order**
+After restart, open the order in **Saved eigenswaps** and expand **Local order actions**, or reopen it in Browse. Opening the panel reads status. Select **Continue approved order**
 to resume transaction submission under the same approved terms. The test payout is subject to the Monero sweep fee.
 
 This flow is available only with `eigen-regtest` and
@@ -201,9 +205,11 @@ unspent before submission. A missing input pauses funding with an explanation.
 Refund and sweep progression continue to follow the existing chain and
 deadline rules.
 
-The harness derives checkpoint keys from its own single-key regtest wallet
-under a separate domain. Desktop wallet seeds and regtest keys have distinct
-identities. Regtest still keeps its wallet key, legacy record, journal and
+The local execution journal derives its checkpoint keys from a private
+profile key under a separate domain. The unlocked wallet owns a separately
+encrypted recovery copy. For a wallet-funded profile, the signer returns a
+purpose-bound ownership proof and a witness for the reviewed lock. Its BTC
+private key stays in the wallet. Regtest still keeps its wallet key, legacy record, journal and
 auxiliary data locally in owner-only files. The planned Monero sweep destination
 and libp2p identity remain auxiliary inputs outside the encrypted record. A
 production execution owner must authenticate the reviewed destination before

@@ -24,7 +24,8 @@ function quoteError(error: unknown): string {
   return 'Could not read a quote over Tor. Check Tor status and the maker details.';
 }
 
-export function EigenQuotePanel() {
+export function EigenQuotePanel({funding}: {funding?: (()=>Promise<string>) | undefined} = {}) {
+  const [available,setAvailable]=useState<string>();
   const [address, setAddress] = useState('');
   const [peer, setPeer] = useState('');
   const [busy, setBusy] = useState(false);
@@ -35,6 +36,7 @@ export function EigenQuotePanel() {
 
   async function requestQuote() {
     if (!readQuote || busy || !address.trim() || !peer.trim()) return;
+    setAvailable(undefined);
     setBusy(true);
     setQuote(null);
     setError('');
@@ -64,8 +66,36 @@ export function EigenQuotePanel() {
         <p>{atomicToText(quote.priceSatPerXmr, 'btc')} BTC per XMR</p>
         <p>Trade range · {atomicToText(quote.minSat, 'btc')} to {atomicToText(quote.maxSat, 'btc')} BTC</p>
         <p>Refund deposit ratio · {quote.depositRatio}</p>
+        {funding && <button type="button" disabled={busy} onClick={async ()=>{
+          setBusy(true);setError('');setAvailable(undefined);
+          try {setAvailable(await funding());}
+          catch {setError('Could not verify available Bitcoin inputs for this wallet.');}
+          finally {setBusy(false);}
+        }}>Check wallet funding</button>}
+        {available !== undefined && <p>{atomicToText(available,'btc')} BTC in confirmed, unreserved inputs before fees (up to 25 inputs).</p>}
         <p>Authenticated maker · {quote.makerPeer}</p>
       </div>}
     </form>
   </details>;
+}
+
+export function EigenMakerInventory({read}: {read: () => Promise<string>}) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  async function inspect() {
+    if (busy) return;
+    setBusy(true);
+    setMessage('');
+    try {
+      setMessage(`${atomicToText(await read(), 'xmr')} XMR in wallet outputs available before fees.`);
+    } catch {
+      setMessage('Could not verify available Monero outputs. Check the wallet server and any pending XMR payments.');
+    } finally { setBusy(false); }
+  }
+  return <div class="native-swap-card">
+    <button type="button" disabled={busy} onClick={() => void inspect()}>
+      {busy ? 'Checking Monero outputs…' : 'Check eigenswap maker funds'}
+    </button>
+    {message && <p role="status">{message}</p>}
+  </div>;
 }

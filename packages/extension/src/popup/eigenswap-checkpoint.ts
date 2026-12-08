@@ -1,5 +1,5 @@
-import type { UnlockedWallet, WalletKeystore } from '@smirk/core';
-import { approvedFundingSigner, privateChainPublicKey } from './eigenswap-funding';
+import { inspectEigenBitcoinGraph, readEigenBitcoinCoins, reserveEigenBitcoinLock, recentlySpentInputs, type UnlockedWallet, WalletKeystore } from '@smirk/core';
+import { approvedFundingSigner, privateChainBitcoinAddress, privateChainPublicKey } from './eigenswap-funding';
 import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
@@ -11,6 +11,7 @@ export interface SavedEigenTrade {
   xmr_lock_piconero: string;
   stage: string;
   terminal: boolean;
+  funding_recovery?: { payout:string; txid:string; network:string; script?:string; spends?:Parameters<typeof inspectEigenBitcoinGraph>[1] };
 }
 
 export interface VerifiedEigenFile {
@@ -67,6 +68,13 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
           typeof trade.xmr_lock_piconero !== 'string' || !/^\d{1,20}$/.test(trade.xmr_lock_piconero)) {
         throw Error('The saved swap could not be verified.');
       }
+      if (trade.funding_recovery !== undefined) {
+        const ctx=trade.funding_recovery;
+        if (!ctx || typeof ctx.payout!=='string' || !/^[1-9A-HJ-NP-Za-km-z]{95}$/.test(ctx.payout) ||
+          typeof ctx.txid!=='string' || !/^[0-9a-f]{64}$/.test(ctx.txid) || !['Mainnet','Testnet','Regtest'].includes(ctx.network)) {
+          throw Error('The saved execution context could not be verified.');
+        }
+      }
       return trade as SavedEigenTrade;
     } finally { request.fill(0); }
   }
@@ -81,10 +89,62 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
     const trade = await inspect(id, 3, bytes);
     return { trade, restore: () => inspect(id, 2, bytes) };
   }
+  async function persistFundingRecovery(id:string, wire:string, expectedTxid:string, refundScript:string, payout:string, context:Uint8Array, archive:Uint8Array) {
+      if (!idPattern.test(id) || !/^[0-9a-f]{64}$/.test(expectedTxid) ||
+          !/^0014[0-9a-f]{40}$/.test(refundScript) || wire.length>128000 || !/^(?:[0-9a-f]{2})+$/.test(wire) ||
+          !/^[1-9A-HJ-NP-Za-km-z]{95}$/.test(payout) || context.length>208 || context.length<81 || archive.length>limit || archive.length<100) throw Error('Invalid funding recovery record.');
+      const key=recoveryKey(id);
+      const length=new Uint8Array(4);
+      new DataView(length.buffer).setUint32(0,wire.length/2);
+      const auxLength=new Uint8Array(2);
+      new DataView(auxLength.buffer).setUint16(0,context.length);
+      // The ordinary wallet is bound to the Bitcoin/Monero mainnet profile.
+      const request=concatBytes(Uint8Array.of(5),hexToBytes(fp),hexToBytes(id),key,Uint8Array.of(0),hexToBytes(refundScript),length,hexToBytes(wire),Uint8Array.of(payout.length),new TextEncoder().encode(payout),auxLength,context,archive);
+      key.fill(0);
+      try {
+        const result=await call(request) as {swap_id?:string;txid?:string}|null;
+        check();
+        if(result?.swap_id!==id || result.txid!==expectedTxid) throw Error('The saved recovery record differs from the approved funding transaction.');
+      } finally {request.fill(0);}
+    }
   let fundingPublic: string | undefined;
   return {
     walletId: fp,
+    async privateMakerSigner(terms: import('./eigenswap-maker-funding').MakerTerms) {
+      check();
+      const {approvePrivateMaker} = await import('./eigenswap-maker-funding');
+      return approvePrivateMaker(owner, wallet, terms);
+    },
+    async availableMoneroFunding() {
+      check();
+      const {store} = await import('./singletons');
+      const gate = WalletKeystore.privacySpendGateFor(wallet, 'xmr');
+      const {enterOrdinaryPrivacySpend} = await import('./ordinary-wow-enrollment');
+      const admission = await enterOrdinaryPrivacySpend(wallet, 'xmr');
+      try {
+        const pending = recentlySpentInputs((await store.load()).pendingOutgoing ?? [], 'xmr');
+        const inputs = await gate.inspectXmrMakerInventory(admission, pending);
+        check();
+        return inputs.reduce((total, input) => total + BigInt(input.amount), 0n).toString();
+      } finally { await admission.close(); }
+    },
+    async availableBitcoinFunding() {
+      check();
+      const lease = await owner.beginUtxoSpend(wallet,'btc');
+      try {
+        const {readUtxoScan} = await import('./receive-utxo');
+        const scan = await readUtxoScan(wallet,'btc',lease);
+        const coins = await readEigenBitcoinCoins(wallet,lease,scan?.refs);
+        check();
+        return coins.slice(0,25).reduce((sum,c)=>sum+BigInt(c.value),0n).toString();
+      } finally {await lease.close();}
+    },
     fundingPublicKey: () => { const seed = check(); return fundingPublic ??= privateChainPublicKey(seed); },
+    payoutAddresses: () => {
+      const seed = check();
+      fundingPublic ??= privateChainPublicKey(seed);
+      return {btc: privateChainBitcoinAddress(fundingPublic), xmr: wallet.addresses.xmr};
+    },
     fundingSigner: (ids: readonly string[], principal: string, cap: string) => approvedFundingSigner(check,ids,principal,cap),
     bindPrivateOrder(ids: readonly string[]) {
       if(ids.length!==3 || new Set(ids).size!==3) throw Error('Request a fresh swap quote.');
@@ -92,6 +152,51 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
         const key=recoveryKey(id);
         try{return bytesToHex(sha256(key));}finally{key.fill(0);}
       });
+    },
+    async withReservedBitcoinFunding<T>(
+      terms: Parameters<typeof reserveEigenBitcoinLock>[3],
+      reviewedPayout:string,
+      signal: AbortSignal,
+      negotiate: (funding: {
+        txid:string; unsignedTx:string;
+        prevouts: {valueAtoms:string; scriptPubKey:string}[];
+        ownershipProofs(): {publicKey:string;signature:string}[];
+        commit(expectedTxid:string, finishSetup:(wire:string,txid:string)=>Promise<{archive:Uint8Array;context:Uint8Array}>):Promise<{ok:boolean;txid:string;error?:string}>;
+      })=>Promise<T>,
+    ) {
+      check();
+      const lease=await owner.beginUtxoSpend(wallet,'btc',signal);
+      let reservation:Awaited<ReturnType<typeof reserveEigenBitcoinLock>>|undefined;
+      let signingStarted=false;
+      try {
+        const {readUtxoScan}=await import('./receive-utxo');
+        const scan=await readUtxoScan(wallet,'btc',lease);
+        reservation=await reserveEigenBitcoinLock(wallet,lease,scan?.refs,terms);
+        const active=reservation;
+        return await negotiate({
+          txid:active.txid,unsignedTx:active.unsignedTx,ownershipProofs:active.ownershipProofs,
+          prevouts:active.plan.inputs.map(input=>({
+            valueAtoms:input.valueAtoms,
+            scriptPubKey:input.ownerScript,
+          })),
+          async commit(expectedTxid,finishSetup) {
+            check();lease.assertCurrent();
+            if(signal.aborted || expectedTxid!==active.txid) throw Error('The Bitcoin funding review changed.');
+            signingStarted=true;
+            return active.submitReviewedLock(expectedTxid,async(wire,txid)=>{
+              check();lease.assertCurrent();
+              const {archive,context}=await finishSetup(wire,txid);
+              try {
+                check();lease.assertCurrent();
+                await persistFundingRecovery(terms.swapId,wire,txid,active.plan.eigenLock!.returnScript,reviewedPayout,context,archive);
+              } finally {archive.fill(0);context.fill(0);}
+            });
+          }
+        });
+      } finally {
+        try {if(reservation && !signingStarted) await reservation.releaseBeforeIntent();}
+        finally {await lease.close();}
+      }
     },
     capturePrivateOrder: (id: string) => inspect(id, 4),
     folder: folder && (async (action: FolderAction): Promise<EigenFolderStatus> => {
@@ -104,6 +209,11 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
       return { enabled: status.enabled, needsAttention: status.needsAttention };
     }),
     read: (id: string) => inspect(id, 1),
+    async inspectBitcoinGraph(id:string,signal:AbortSignal) {
+      const saved=(await inspect(id,1)).funding_recovery;
+      if((saved?.network!=='Mainnet' && saved?.network!=='Regtest') || !saved.script || !saved.spends) throw Error('Open a saved swap on a supported Bitcoin network to inspect its transactions.');
+      return inspectEigenBitcoinGraph(saved.script,saved.spends,signal,check,saved.network);
+    },
     verify,
     async list(): Promise<string[]> {
       check();

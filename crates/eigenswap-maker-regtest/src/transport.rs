@@ -34,7 +34,7 @@ impl AuthenticatedSetupStream {
         &mut self,
         env: &mut eigenswap_regtest::guard::Environment,
         inventory: &mut crate::inventory::Inventory,
-        wallet: &eigenswap_regtest::wallet_rpc::WalletObserver,
+        wallet: &dyn crate::wallet::MakerWallet,
         custody_key: &[u8; 32],
         terms: crate::stream::SessionTerms,
     ) -> Result<crate::stream::ExchangeOutcome, crate::stream::ExchangeError> {

@@ -518,8 +518,8 @@ impl<'a> CheckpointJournal<'a> {
         if parsed.entries.last().map(Vec::as_slice) != Some(current.as_slice()) {
             return Err(StoreError::ReadBackMismatch(log));
         }
-        // The harness has a single regtest Bitcoin key, not a BIP39 seed.
-        // Domain-separate its material before using the shared checkpoint KDF.
+        // The local profile key seals the native journal, including when the
+        // unlocked Desktop wallet signs the funding inputs separately.
         let data_dir = dir
             .root
             .parent()

@@ -82,6 +82,59 @@ const IDENTITY_POINT: [u8; 32] = {
     bytes
 };
 
+/// Verify the secret sent in the stock transfer proof and the wallet's fee
+/// accounting against the signed primary-address lock before its first relay.
+pub fn check_maker_draft(
+    wire: &[u8],
+    txid: &[u8; 32],
+    proof: &[u8; 32],
+    fee: u64,
+) -> Result<Vec<[u8; 32]>, MoneroLockRefusal> {
+    let (computed, tx) = parse(&LockTransactionBytes::Full(wire))?;
+    if computed != *txid {
+        return Err(MoneroLockRefusal::IdentifierMismatch);
+    }
+    let Transaction::V2 {
+        prefix,
+        proofs: Some(proofs),
+    } = tx
+    else {
+        return Err(MoneroLockRefusal::NotVersion2);
+    };
+    if fee == 0 || proofs.base.fee != fee {
+        return Err(MoneroLockRefusal::Malformed(
+            "reported fee differs from signed transaction",
+        ));
+    }
+    let secret = Zeroizing::new(
+        EdScalar::from_canonical_bytes(*proof)
+            .filter(|key| *key != EdScalar::zero())
+            .ok_or(MoneroLockRefusal::Malformed("invalid transfer proof key"))?,
+    );
+    let published = monero_wallet::extra::Extra::read(&mut prefix.extra.as_slice())
+        .ok()
+        .and_then(|extra| extra.keys())
+        .and_then(|(primary, _)| primary.first().copied());
+    if published.map(|key| key.compress().to_bytes())
+        != Some((&*secret * &ED25519_BASEPOINT_TABLE).compress().to_bytes())
+    {
+        return Err(MoneroLockRefusal::Malformed(
+            "transfer proof differs from signed transaction",
+        ));
+    }
+    if prefix.inputs.is_empty() {
+        return Err(MoneroLockRefusal::Malformed("maker lock has no inputs"));
+    }
+    prefix
+        .inputs
+        .iter()
+        .map(|input| match input {
+            Input::ToKey { key_image, .. } => Ok(key_image.to_bytes()),
+            Input::Gen(_) => Err(MoneroLockRefusal::Malformed("miner input in maker lock")),
+        })
+        .collect()
+}
+
 /// A refusal of a candidate lock transaction. Each variant names the clause
 /// it enforces. A refused candidate ends the happy path (XMR-69).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -676,6 +729,31 @@ pub(crate) mod tests {
             ),
             Err(ControlRefusal::KeyMismatch)
         );
+    }
+
+    #[test]
+    fn maker_draft_matches_stock_proof_and_wire_fee() {
+        let lock = captured("happy_path");
+        let source = load("happy_path", "monero/transactions.json");
+        let key = hex32(
+            source["lock"][0]["tx_key_for_lock_address"]
+                .as_str()
+                .unwrap(),
+        );
+        let (
+            _,
+            Transaction::V2 {
+                proofs: Some(proofs),
+                ..
+            },
+        ) = parse(&LockTransactionBytes::Full(&lock.raw)).unwrap()
+        else {
+            panic!("missing stock payment");
+        };
+        let fee = proofs.base.fee;
+        check_maker_draft(&lock.raw, &lock.txid, &key, fee).unwrap();
+        assert!(check_maker_draft(&lock.raw, &lock.txid, &[0; 32], fee).is_err());
+        assert!(check_maker_draft(&lock.raw, &lock.txid, &key, fee + 1).is_err());
     }
 
     #[test]

@@ -23,7 +23,7 @@ use eigenswap_regtest::{
     monerod::MonerodError,
     store,
     sweep::{self, SweepError},
-    wallet_rpc::{WalletObserver, WalletRpcError},
+    wallet_rpc::WalletRpcError,
 };
 use libp2p::PeerId;
 use sha2::{Digest, Sha256};
@@ -196,7 +196,7 @@ impl LiveMakerOrder {
         env: &mut Environment,
         inventory: &mut Inventory,
         key: &[u8; 32],
-        wallet: &WalletObserver,
+        wallet: &dyn crate::wallet::MakerWallet,
     ) -> Result<TransferProofRequest, SettlementError> {
         let id = self.require_reservation(inventory)?;
         if inventory
@@ -219,6 +219,12 @@ impl LiveMakerOrder {
             if record.fee == 0 || record.fee > SWEEP_RESERVE_PICONERO || record.tx_key == [0; 32] {
                 return Err(ArchiveError::Format.into());
             }
+            monero::check_maker_draft(
+                &record.transaction,
+                &record.txid,
+                &record.tx_key,
+                record.fee,
+            )?;
             monero::verify_lock(
                 &joint,
                 &taker,
@@ -237,6 +243,7 @@ impl LiveMakerOrder {
             let draft = wallet
                 .prepare_unrelayed(
                     env,
+                    &id,
                     inventory.wallet_id(),
                     &plan.address,
                     plan.piconero,
@@ -256,6 +263,7 @@ impl LiveMakerOrder {
         let bytes = read_archive(&path)?;
         let effect = checkpoint::open_monero(inventory.wallet_id(), &id, key, &bytes)?;
         check(&effect)?;
+        wallet.relay_checkpoint(&id, &effect.txid, false).await?;
         match env.monerod.transaction(&effect.txid).await? {
             Some(observed) if observed.raw == effect.transaction && !observed.untrusted => {}
             Some(_) => return Err(SettlementError::LockSubmission),
@@ -273,6 +281,7 @@ impl LiveMakerOrder {
                 }
             }
         }
+        wallet.relay_checkpoint(&id, &effect.txid, true).await?;
         Ok(TransferProofRequest {
             swap_id: id,
             tx_lock_proof: TransferProof {

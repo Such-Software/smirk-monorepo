@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'preact/hooks';
+import type { MakerTerms, MakerWalletSigner } from './eigenswap-maker-funding';
 import type { FundingRequest } from './eigenswap-funding';
 import type { EigenCheckpointReader } from './eigenswap-checkpoint';
 
 export interface EigenOrderReport {
   makerSaved?: boolean;
+  walletMaker?: MakerTerms | null;
   makerRunning?: boolean;
   makerError?: string;
   makerReport?: { stage: string; peer: string; listenPort: number; orderId?: string };
@@ -29,7 +31,7 @@ export interface EigenOrderReport {
   trade?: { swap_id: string; stage: string; terminal: boolean };
 }
 
-export type OrderInvoke = (request: Record<string, string | number>, signer?: (request: FundingRequest) => string) => Promise<EigenOrderReport>;
+export type OrderInvoke = (request: Record<string, string | number>, signer?: (request: FundingRequest) => string, makerSigner?: MakerWalletSigner) => Promise<EigenOrderReport>;
 let nativeOrder: OrderInvoke | undefined;
 
 export function installEigenOrder(invoke: OrderInvoke): void {
@@ -43,7 +45,8 @@ const endpointFields = [
   ['peer', 'Stock maker peer ID'],
 ] as const;
 
-export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader | undefined} = {}) {
+export function EigenRegtestPanel({recovery,savedId}: {recovery?: EigenCheckpointReader | undefined; savedId?: string} = {}) {
+  const [destination, setDestination] = useState('');
   const [backupNotice,setBackupNotice] = useState('');
   const [profile, setProfile] = useState<EigenOrderReport>();
   const [balance, setBalance] = useState<EigenOrderReport>();
@@ -106,15 +109,22 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
 
   async function readProfile() {
     const next = await perform({ action: 'available' });
+    if (savedId && (!next.savedOrder || next.backupWallet !== recovery?.walletId)) {
+      throw Error('This device has no matching local execution record for this checkpoint.');
+    }
+    const current = next.savedOrder ? await perform({ action: 'status' }) : undefined;
+    if (savedId && (current?.swap?.trade ?? current?.trade)?.swap_id !== savedId) {
+      throw Error('This device has no matching local execution record for this checkpoint.');
+    }
     setProfile(next);
-    if (next.savedOrder) setReport(await perform({ action: 'status' }));
+    if (current) setReport(current);
   }
 
   return <><details class="native-swap-card" onToggle={e => {
     if (e.currentTarget.open && !profile) void run(readProfile);
   }}>
-    <summary>EigenSwap private-chain test order</summary>
-    <p>Use loopback Bitcoin regtest and Monero fakechain endpoints. An onion maker uses the configured Desktop Tor connection. An unlocked wallet funds new profiles from its Bitcoin testnet BIP84 receive key and owns their refund address.</p>
+    <summary>{savedId ? 'Local order actions' : 'EigenSwap private-chain test order'}</summary>
+    {!savedId && <p>Use loopback Bitcoin regtest and Monero fakechain endpoints. An onion maker uses the configured Desktop Tor connection. An unlocked wallet funds new profiles from its Bitcoin testnet BIP84 receive key and owns their refund address.</p>}
     {profile && !profile.initialized && <form class="native-swap-stack" onSubmit={event => {
       event.preventDefault();
       const form = new FormData(event.currentTarget);
@@ -168,7 +178,8 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
         <p>{quote.refund_policy} · Deposit ratio {quote.anti_spam_deposit_ratio}</p>
         <label>Test BTC principal (sat)<input name="principal" inputMode="numeric" pattern="[0-9]+" maxLength={16} required disabled={busy} /></label>
         <label>Maximum total BTC fees (sat)<input name="fee" inputMode="numeric" pattern="[0-9]+" maxLength={16} required disabled={busy} /></label>
-        <label>Monero fakechain payout address<input name="destination" maxLength={128} required disabled={busy} /></label>
+        <label>Monero fakechain payout address<input name="destination" value={destination} onInput={e => setDestination(e.currentTarget.value)} maxLength={128} required disabled={busy} /></label>
+        {recovery && <button type="button" disabled={busy} onClick={() => setDestination(recovery.payoutAddresses().xmr)}>Use this wallet’s Monero address</button>}
         <p>The payout amount is subject to the Monero sweep fee. Starting can broadcast a test BTC lock.</p>
         {recovery && <p>An encrypted recovery copy will be saved under Saved eigenswaps in this unlocked wallet.</p>}
         <label><input type="checkbox" required disabled={busy} /> I approve these terms for the private-chain order.</label>
@@ -190,10 +201,16 @@ export function EigenRegtestPanel({recovery}: {recovery?: EigenCheckpointReader 
     {waitingFor && <p role="status">{waitingFor}</p>}
     {busy && <p role="status">Checking private-chain order…</p>}
     {error && <p role="alert">{error}</p>}
-  </details><EigenMakerPanel call={call} /></>;
+  </details>{!savedId && <EigenMakerPanel call={call} recovery={recovery} />}</>;
 }
 
-function EigenMakerPanel({call}: {call: OrderInvoke}) {
+export function EigenPrivateMakerPanel({recovery}: {recovery: EigenCheckpointReader}) {
+  return nativeOrder ? <EigenMakerPanel call={nativeOrder} recovery={recovery} /> : null;
+}
+
+function EigenMakerPanel({call,recovery}: {call: OrderInvoke; recovery?: EigenCheckpointReader | undefined}) {
+  const [bitcoinAddress, setBitcoinAddress] = useState('');
+  const [ordinary, setOrdinary] = useState(Boolean(recovery));
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<EigenOrderReport>();
   const [busy, setBusy] = useState(false);
@@ -215,12 +232,16 @@ function EigenMakerPanel({call}: {call: OrderInvoke}) {
     void refresh();
     return () => {active=false; clearTimeout(timer);};
   }, [open, call]);
-  async function submit(request: Record<string,string|number>) {
+  async function submit(request: Record<string,string|number>, terms?: MakerTerms) {
     if (busy) return;
     setBusy(true);
     setFailure('');
-    try { setStatus(await call(request)); }
-    catch (cause) {setFailure(typeof cause==='string'?cause:'Could not start this offer.');}
+    try {
+      const signer = terms && recovery ? await recovery.privateMakerSigner(terms) : undefined;
+      if (terms && !signer) throw Error('Unlock the wallet that approved this offer.');
+      setStatus(await call(request, undefined, signer));
+    }
+    catch (cause) {setFailure(cause instanceof Error ? cause.message : typeof cause==='string'?cause:'Could not start this offer.');}
     finally {setBusy(false);}
   }
   const report=status?.makerReport;
@@ -229,13 +250,24 @@ function EigenMakerPanel({call}: {call: OrderInvoke}) {
     {status && !status.makerSaved && !status.makerRunning && <form class="native-swap-stack" onSubmit={event=>{
       event.preventDefault();
       const fields=new FormData(event.currentTarget);
-      void submit({...Object.fromEntries(Array.from(fields.entries(),([k,v])=>[k,String(v).trim()])), action:'create-offer',listen_port:Number(fields.get('listen_port'))});
+      const request = {...Object.fromEntries(Array.from(fields.entries(),([k,v])=>[k,String(v).trim()])), action:'create-offer',listen_port:Number(fields.get('listen_port'))};
+      if (ordinary && recovery) {
+        const terms = {amount:String(fields.get('monero_piconero')), bitcoinSat:String(fields.get('bitcoin_sat')),
+          payout:String(fields.get('bitcoin_address')),walletAddress:recovery.payoutAddresses().xmr};
+        void submit({...request, wallet_address:terms.walletAddress}, terms);
+      } else void submit(request);
     }}>
       <label>Offer Monero (piconero)<input name="monero_piconero" required inputMode="numeric" pattern="[1-9][0-9]*" /></label>
       <label>Bitcoin lock to receive (sat, before redeem fee)<input name="bitcoin_sat" required inputMode="numeric" pattern="[1-9][0-9]*" /></label>
-      <label>Receive Bitcoin at (regtest)<input name="bitcoin_address" required maxLength={128}/></label>
-      <label>Maker fakechain wallet primary address<input name="wallet_address" required maxLength={128}/></label>
-      <label>Fakechain wallet RPC<input name="wallet_rpc" required maxLength={64}/></label>
+      <label>Receive Bitcoin at (regtest)<input name="bitcoin_address" value={bitcoinAddress} onInput={e => setBitcoinAddress(e.currentTarget.value)} required maxLength={128}/></label>
+      {recovery && <button type="button" disabled={busy} onClick={() => setBitcoinAddress(recovery.payoutAddresses().btc)}>Use this wallet’s Bitcoin regtest address</button>}
+      {recovery && <label>Monero funding wallet<select value={ordinary ? 'ordinary' : 'rpc'} onChange={e => setOrdinary(e.currentTarget.value === 'ordinary')}>
+        <option value="ordinary">This unlocked wallet</option><option value="rpc">Separate fakechain wallet RPC</option>
+      </select></label>}
+      {ordinary && recovery ? <p>Uses this wallet’s Monero outputs from its selected loopback private-chain server.</p> : <>
+        <label>Maker fakechain wallet primary address<input name="wallet_address" required maxLength={128}/></label>
+        <label>Fakechain wallet RPC<input name="wallet_rpc" required maxLength={64}/></label>
+      </>}
       <label>Monero fakechain daemon<input name="monerod" required maxLength={64}/></label>
       <label>Bitcoin regtest Electrum<input name="electrum" required maxLength={64}/></label>
       <label>Local offer port<input name="listen_port" type="number" required min="1" max="65535" /></label>
@@ -251,7 +283,9 @@ function EigenMakerPanel({call}: {call: OrderInvoke}) {
     {report?.orderId && <p>Saved order {report.orderId}</p>}
     {status?.makerSaved && !status.makerRunning && <>
       <p>Saved offer · {report?.stage ?? 'Status unavailable'}. The maker is offline.</p>
-      <button type="button" disabled={busy} onClick={()=>void submit({action:'continue-offer'})}>Continue approved offer</button>
+      {status.walletMaker && <p>Offer {status.walletMaker.amount} private-chain piconero for {status.walletMaker.bitcoinSat} regtest satoshis to {status.walletMaker.payout}.</p>}
+      <button type="button" disabled={busy || !!status.walletMaker && recovery?.payoutAddresses().xmr !== status.walletMaker.walletAddress}
+        onClick={()=>void submit({action:'continue-offer'},status.walletMaker ?? undefined)}>Continue approved offer</button>
     </>}
     {(failure || status?.makerError) && <p role="alert">{failure || status?.makerError}</p>}
   </details>;

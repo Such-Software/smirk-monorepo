@@ -123,6 +123,8 @@ export class SmirkApi
   getPublicSocialTip: SocialMethods['getPublicSocialTip'];
 
   // Wallet UTXO (BTC/LTC)
+  getBitcoinHeader: WalletUtxoMethods['getBitcoinHeader'];
+  getConfirmedBitcoinTransaction: WalletUtxoMethods['getConfirmedBitcoinTransaction'];
   getUtxoBalance: WalletUtxoMethods['getUtxoBalance'];
   getUtxos: WalletUtxoMethods['getUtxos'];
   broadcastTx: WalletUtxoMethods['broadcastTx'];
@@ -218,6 +220,8 @@ export class SmirkApi
     this.confirmTipSweep = social.confirmTipSweep;
     this.getPublicSocialTip = social.getPublicSocialTip;
 
+    this.getBitcoinHeader = utxo.getBitcoinHeader;
+    this.getConfirmedBitcoinTransaction = utxo.getConfirmedBitcoinTransaction;
     this.getUtxoBalance = utxo.getUtxoBalance;
     this.getUtxos = utxo.getUtxos;
     this.broadcastTx = utxo.broadcastTx;

@@ -2,7 +2,7 @@ import { deriveBip84KeyAt } from '@smirk/core';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
-import { Transaction, p2wpkh } from '@scure/btc-signer';
+import { TEST_NETWORK, Transaction, p2wpkh } from '@scure/btc-signer';
 
 export interface FundingRequest {
   action: 'ownership' | 'sign-lock';
@@ -22,6 +22,10 @@ export function privateChainPublicKey(seed: Uint8Array): string {
   const key = deriveBip84KeyAt(seed, 0, 0, 1);
   try { return bytesToHex(key.publicKey); }
   finally { key.privateKey?.fill(0); }
+}
+
+export function privateChainBitcoinAddress(publicKey: string): string {
+  return p2wpkh(hexToBytes(publicKey), {...TEST_NETWORK, bech32: 'bcrt'}).address!;
 }
 
 export function approvedFundingSigner(unlockedSeed: () => Uint8Array, ids: readonly string[], principal: string, cap: string) {

@@ -289,6 +289,13 @@ pub(crate) fn derive_tx_key(
 /// transaction's `extra`. Fails closed: an unparseable extra, a missing key or a
 /// mismatch all return `None`.
 pub(crate) fn verified_tx_key_hex(tx_key: &Zeroizing<Scalar>, extra: &[u8]) -> Option<String> {
+    verified_tx_key_bytes(tx_key, extra).map(|bytes| hex::encode(bytes.as_slice()))
+}
+
+pub(crate) fn verified_tx_key_bytes(
+    tx_key: &Zeroizing<Scalar>,
+    extra: &[u8],
+) -> Option<Zeroizing<[u8; 32]>> {
     let parsed = monero_wallet::extra::Extra::read(&mut &extra[..]).ok()?;
     let (keys, _additional) = parsed.keys()?;
     let published: curve25519_dalek::EdwardsPoint = (*keys.first()?).into();
@@ -297,8 +304,7 @@ pub(crate) fn verified_tx_key_hex(tx_key: &Zeroizing<Scalar>, extra: &[u8]) -> O
     if derived != published {
         return None;
     }
-    let bytes = <[u8; 32]>::from(**tx_key);
-    Some(hex::encode(bytes))
+    Some(Zeroizing::new(<[u8; 32]>::from(**tx_key)))
 }
 
 // ============================================================================

@@ -149,6 +149,7 @@ test('ordinary planner never retries malformed, conflicting, unavailable or stal
 
 async function actualLedgerFunction(name:string,dependencies:Record<string,unknown>={}){
  dependencies={privacySpendKind,...dependencies};
+ if(name==='queryOrdinaryPlan')dependencies.ordinaryFundingOutputs=await actualLedgerFunction('ordinaryFundingOutputs',dependencies);
  const source=await readFile(new URL('../wow-spend-ledger.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('ledger.ts',source,ts.ScriptTarget.Latest,true);
  const node=tree.statements.find(value=>ts.isFunctionDeclaration(value)&&value.name?.text===name);

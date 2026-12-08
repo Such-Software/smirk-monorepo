@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import {NETWORK,p2wpkh,Transaction} from '@scure/btc-signer';
 import {secp256k1} from '@noble/curves/secp256k1';
 import {hex} from '@scure/base';
+import {sha256} from '@noble/hashes/sha256';
+import {concatBytes} from '@noble/hashes/utils';
 import {chainProviders,createUtxoSpendPlan,generateMnemonicPhrase,validateSignedLtcPlan} from '@smirk/core';
 import {walletKeystore,storage} from '../singletons';
 import {sweepUtxoKey} from '../tip-claim-handler';
@@ -65,3 +67,155 @@ for(const asset of ['btc','ltc'] as const){
   const reopened=await walletKeystore.beginUtxoSpend(f.wallet,asset);await reopened.close();
  });
 }
+
+test('EigenSwap selects and reserves ordinary BTC receive and change paths and persists the exact signed lock before relay',async t=>{
+ const {reserveEigenBitcoinLock,readEigenBitcoinCoins,utxoAddressAt,bip84MasterPath}=await import('@smirk/core');
+ const f=await fixture(t,'btc');
+ const xpub=f.wallet.keys.btc!.accountXpub!;
+ const refs=([0,1] as const).map((branch,i)=>({masterPath:bip84MasterPath('btc',branch,i+2),address:utxoAddressAt('btc',xpub,branch,i+2)}));
+ const rows=refs.map((ref,i)=>({...ref,txid:(i?'bb':'aa').repeat(32),vout:i,value:60000,height:100}));
+ const provider=chainProviders.utxo('btc');
+ t.mock.method(provider,'listOutputsMulti',async()=>({status:200,data:{asset:'btc',address:'',utxos:rows}}));
+ const lease=await walletKeystore.beginUtxoSpend(f.wallet,'btc');
+ try {
+   const publicKey=()=>hex.encode(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey()));
+   const order=await reserveEigenBitcoinLock(f.wallet,lease,refs,{swapId:'ab'.repeat(16),makerKey:publicKey(),takerKey:publicKey(),principal:100000,fee:500,maximumFee:1000,tipHeight:200,returnPath:bip84MasterPath('btc',1,3)});
+   assert.equal((await readEigenBitcoinCoins(f.wallet,lease,refs)).length,0);
+   assert.equal(f.state().operations[0]!.state,'ReservedUnsigned');
+   const tag=sha256(new TextEncoder().encode('eigenwallet/utxo-ownership/v1'));
+   const identity=order.plan.eigenLock!;
+   const challenge=sha256(concatBytes(tag,tag,hex.decode(identity.swapId),hex.decode(identity.makerKey),hex.decode(identity.takerKey),sha256(sha256(hex.decode(order.unsignedTx)))));
+   const proofs=order.ownershipProofs();
+   assert.equal(new Set(proofs.map(proof=>proof.publicKey)).size,2);
+   for(const proof of proofs) assert.ok(secp256k1.verify(hex.decode(proof.signature),challenge,hex.decode(proof.publicKey),{format:'der',lowS:true,prehash:false}));
+   await assert.rejects(order.submitReviewedLock('00'.repeat(32),async()=>assert.fail('Unexpected recovery callback')),/negotiated transaction/);
+   assert.equal(f.counts().posts,0);
+   assert.equal((await order.submitReviewedLock(order.txid,async(wire,txid)=>{
+     assert.equal(txid,order.txid);
+     assert.equal(f.state().operations[0]!.wire,wire);
+     assert.equal(f.state().operations[0]!.state,'ExactBroadcastIntent');
+   })).ok,true);
+   const tx=Transaction.fromRaw(hex.decode(f.wires[0]!));
+   assert.equal(tx.id,order.txid);assert.equal(tx.lockTime,200);
+   assert.equal(tx.inputsLength,2);
+   assert.notDeepEqual(tx.getInput(0).finalScriptWitness![1],tx.getInput(1).finalScriptWitness![1]);
+   await assert.rejects(order.releaseBeforeIntent());
+ } finally {await lease.close();}
+});
+
+test('Bitcoin Core mines an EigenSwap lock signed from two ordinary wallet paths',
+ {skip:!process.env.SMIRK_EIGEN_REGTEST_BITCOIND},async t=>{
+ const {isolatedBitcoinNode}=await import('./eigenswap-bitcoin-node');
+ const node=await isolatedBitcoinNode(t,process.env.SMIRK_EIGEN_REGTEST_BITCOIND!);
+ const {reserveEigenBitcoinLock,utxoAddressAt,bip84MasterPath}=await import('@smirk/core');
+ const f=await fixture(t,'btc');
+ const {deriveBip84KeyAt}=await import('@smirk/core');
+ const xpub=f.wallet.keys.btc!.accountXpub!;
+ const regtest={...NETWORK,bech32:'bcrt'};
+ const refs=([0,1] as const).map((branch,i)=>{
+   const index=i+2,publicKey=deriveBip84KeyAt(xpub,branch,index).publicKey;
+   return {masterPath:bip84MasterPath('btc',branch,index),address:utxoAddressAt('btc',xpub,branch,index),testAddress:p2wpkh(publicKey,regtest).address!};
+ });
+ for(const ref of refs) await node.rpc('sendtoaddress',[ref.testAddress,0.0006],true);
+ await node.mine();
+ const provider=chainProviders.utxo('btc');
+ const selected=await node.rpc<{height:number;unspents:{txid:string;vout:number;amount:number;height:number;scriptPubKey:string}[]}>('scantxoutset',['start',refs.map(ref=>'addr('+ref.testAddress+')')]);
+ assert.equal(selected.unspents.length,2);
+ const rows=selected.unspents.map(coin=>{
+   const ref=refs.find((_,i)=>coin.scriptPubKey===hex.encode(p2wpkh(deriveBip84KeyAt(xpub,i as 0|1,i+2).publicKey).script))!;
+   return {...ref,txid:coin.txid,vout:coin.vout,height:coin.height,value:Math.round(coin.amount*1e8)};
+ });
+ t.mock.method(provider,'listOutputsMulti',async()=>({status:200,data:{asset:'btc',address:'',utxos:rows}}));
+ t.mock.method(provider,'broadcast',async(wire:string)=>{
+   assert.equal(f.state().operations[0]!.wire,wire);
+   assert.equal(f.state().operations[0]!.state,'ExactBroadcastIntent');
+   return {status:200,data:{txid:await node.rpc<string>('sendrawtransaction',[wire])}} as never;
+ });
+ const lease=await walletKeystore.beginUtxoSpend(f.wallet,'btc');
+ try {
+   const maker=secp256k1.utils.randomPrivateKey(),taker=secp256k1.utils.randomPrivateKey();
+   const makerKey=hex.encode(secp256k1.getPublicKey(maker)),takerKey=hex.encode(secp256k1.getPublicKey(taker));
+   const order=await reserveEigenBitcoinLock(f.wallet,lease,refs,{swapId:'cd'.repeat(16),makerKey,takerKey,principal:100000,fee:500,maximumFee:1000,tipHeight:selected.height,returnPath:refs[1]!.masterPath});
+   assert.equal(order.ownershipProofs().length,2);
+   assert.equal((await order.submitReviewedLock(order.txid,async(wire,txid)=>{
+     assert.equal(txid,order.txid);
+     assert.equal(f.state().operations[0]!.wire,wire);
+     assert.equal(f.state().operations[0]!.state,'ExactBroadcastIntent');
+   })).ok,true);
+   await node.mine();
+   const mined=await node.rpc<{confirmations:number;vin:{txinwitness:string[]}[];vout:{value:number;scriptPubKey:{hex:string}}[]}>('getrawtransaction',[order.txid,true]);
+   assert.ok(mined.confirmations>=1);
+   const {verifyEigenBitcoinSpend}=await import('@smirk/core');
+   const blockHash=await node.rpc<string>('getbestblockhash');
+   const block=await node.rpc<{height:number;tx:string[]}>('getblock',[blockHash]);
+   assert.deepEqual(block.tx.slice(1),[order.txid]);
+   const proof={raw:await node.rpc<string>('getrawtransaction',[order.txid]),
+     header:await node.rpc<string>('getblockheader',[blockHash,false]),
+     position:1,merkle:[block.tx[0]!],height:block.height};
+   const source=order.plan.inputs[0]!;
+   const expected={txid:order.txid, height:block.height,blockHash,fundingTxid:source.txid,vout:source.vout};
+   assert.equal(verifyEigenBitcoinSpend(proof,expected).inputIndex,0);
+   const {api,readEigenBitcoinSpend}=await import('@smirk/core');
+   const previousStyle=api.getWalletApiStyle();
+   api.setWalletApiStyle('namespaced');
+   t.after(()=>api.setWalletApiStyle(previousStyle));
+   let replaced=false;
+   t.mock.method(api,'getBitcoinHeader',async(height:number)=>({status:200,data:{height,header:replaced?'00'.repeat(80):proof.header}}));
+   const readProof=t.mock.method(api,'getConfirmedBitcoinTransaction',async()=>({status:200,data:proof}));
+   const signal=new AbortController().signal;
+   assert.equal((await readEigenBitcoinSpend(expected,signal,()=>{})).inputIndex,0);
+   readProof.mock.mockImplementationOnce(async()=>{replaced=true;return {status:200,data:proof};});
+   await assert.rejects(readEigenBitcoinSpend(expected,signal,()=>{}));
+   assert.throws(()=>verifyEigenBitcoinSpend({...proof,position:0},expected));
+   assert.throws(()=>verifyEigenBitcoinSpend(proof,{...expected,blockHash:'00'.repeat(32)}));
+   assert.throws(()=>verifyEigenBitcoinSpend(proof,{...expected,vout:999}));
+   const witnessScript=hex.decode('21'+makerKey+'ad21'+takerKey+'ac');
+   const redeem=new Transaction({allowUnknownInputs:true,allowUnknownOutputs:true});
+   redeem.addInput({txid:order.txid,index:0,sequence:0xfffffffd});
+   redeem.addOutput({script:hex.decode(order.plan.outputs[1]!.script),amount:99500n});
+   const sighash=redeem.preimageWitnessV0(0,witnessScript,1,100000n);
+   const signature=(key:Uint8Array)=>concatBytes(secp256k1.sign(sighash,key,{lowS:true,prehash:false}).toDERRawBytes(),Uint8Array.of(1));
+   redeem.updateInput(0,{finalScriptWitness:[signature(taker),signature(maker),witnessScript]});
+   const redeemWire=hex.encode(redeem.toBytes(true,true));
+   assert.equal(await node.rpc('sendrawtransaction',[redeemWire]),redeem.id);
+   await node.mine();
+   const active=await node.rpc<string>('getbestblockhash');
+   const redeemBlock=await node.rpc<{height:number;tx:string[]}>('getblock',[active]);
+   assert.deepEqual(redeemBlock.tx.slice(1),[redeem.id]);
+   const readHeader=async(height:number)=>node.rpc<string>('getblockheader',[await node.rpc<string>('getblockhash',[height]),false]);
+   api.getBitcoinHeader=async(height)=>({status:200,data:{height,header:await readHeader(height)}});
+   readProof.mock.mockImplementation(async()=>({status:200,data:{height:redeemBlock.height,position:1,merkle:[redeemBlock.tx[0]!],
+     raw:redeemWire,header:await readHeader(redeemBlock.height)}}));
+   const script=order.plan.outputs[0]!.script;
+   t.mock.method(provider,'getHistory',async(address:string)=>{
+     assert.ok(address.startsWith('bcrt1q'));
+     return {status:200,data:{asset:'btc',address,transactions:[{txid:redeem.id,height:redeemBlock.height}]}};
+   });
+   const {inspectEigenBitcoinGraph}=await import('@smirk/core');
+   const graph=[{kind:'Redeem',txid:redeem.id,fundingTxid:order.txid,vout:0}];
+   await assert.rejects(inspectEigenBitcoinGraph(script,graph,signal,()=>{},'Mainnet'));
+   const inspect=()=>inspectEigenBitcoinGraph(script,graph,signal,()=>{},'Regtest');
+   const confirmed=await inspect();
+   assert.deepEqual(confirmed,[{kind:'Redeem',height:redeemBlock.height,txid:redeem.id,blockHash:active}]);
+   assert.deepEqual(await inspect(),confirmed);
+   t.diagnostic('Regtest lock '+order.txid+' at '+mined.confirmations+' confirmation(s).');
+   assert.deepEqual(mined.vout.map(out=>[Math.round(out.value*1e8),out.scriptPubKey.hex]),order.plan.outputs.map(out=>[Number(out.valueAtoms),out.script]));
+   assert.deepEqual(new Set(mined.vin.map(input=>input.txinwitness[1])),new Set(refs.map((_,i)=>hex.encode(deriveBip84KeyAt(xpub,i as 0|1,i+2).publicKey))));
+ } finally {await lease.close();}
+});
+
+test('a failed EigenSwap recovery write keeps the signed intent and prevents relay',async t=>{
+ const {reserveEigenBitcoinLock,bip84MasterPath}=await import('@smirk/core');
+ const f=await fixture(t,'btc'),provider=chainProviders.utxo('btc');
+ t.mock.method(provider,'listOutputs',async()=>({status:200,data:{asset:'btc',address:f.wallet.addresses.btc,utxos:[input]}}));
+ const lease=await walletKeystore.beginUtxoSpend(f.wallet,'btc');
+ try {
+   const pub=()=>hex.encode(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey()));
+   const order=await reserveEigenBitcoinLock(f.wallet,lease,undefined,{swapId:'de'.repeat(16),makerKey:pub(),takerKey:pub(),principal:90000,fee:500,maximumFee:1000,tipHeight:20,returnPath:bip84MasterPath('btc',0,0)});
+   const result=await order.submitReviewedLock(order.txid,async()=>{throw Error('Fixture recovery storage unavailable.');});
+   assert.equal(result.ok,false);assert.equal(f.counts().posts,0);
+   assert.equal(f.state().operations[0]!.txid,order.txid);
+   assert.equal(f.state().operations[0]!.state,'Unknown');
+   await assert.rejects(order.releaseBeforeIntent());
+ } finally {await lease.close();}
+});

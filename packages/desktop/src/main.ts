@@ -152,8 +152,22 @@ async function boot(): Promise<void> {
     }
     // Failed runtime metadata leaves native authoring closed; ordinary wallet startup still works.
     try{if(currentOrdinaryLeaderAdmission('desktop')||currentHistoricalLeaderSupport('desktop')||currentOrdinaryFollowerAdmission('desktop')||currentHistoricalFollowerSupport('desktop')||currentOrdinaryReverseMakerAdmission('desktop')||currentHistoricalReverseMakerSupport('desktop')||currentOrdinaryReverseRequesterAdmission('desktop')||currentHistoricalReverseRequesterSupport('desktop'))await initializeOrdinaryLeaderPlatform();}catch{/* Source/platform admission remains unavailable. */}
-    const eigenOrder: OrderInvoke = async (request, sign) => {
+    const eigenOrder: OrderInvoke = async (request, sign, makerSign) => {
       const command = 'plugin:eigen-regtest|order';
+      if (makerSign) {
+        const signer = new Channel<{nonce:string; request:Parameters<typeof makerSign>[0]}>();
+        signer.onmessage = async ({nonce, request: challenge}) => {
+          let response: Uint8Array | undefined;
+          try {
+            response = await makerSign(challenge);
+            const {bytesToHex} = await import('@noble/hashes/utils');
+            await invoke(command, {request:{action:'maker-response', nonce, wire:bytesToHex(response)}});
+          } catch {
+            await invoke(command, {request:{action:'maker-response', nonce, wire:''}}).catch(() => {});
+          } finally { response?.fill(0); }
+        };
+        return invoke<EigenOrderReport>(command, {request,signer});
+      }
       if (!sign) return invoke<EigenOrderReport>(command, { request });
       const signer = new Channel<{nonce: string; request: Parameters<typeof sign>[0]}>();
       signer.onmessage = ({nonce,request: funding}) => {
