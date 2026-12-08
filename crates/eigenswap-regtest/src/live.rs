@@ -322,6 +322,28 @@ impl Live {
         Ok((live, crate::driver::Position { state, progress }))
     }
 
+    /// Start with the active archive supplied by a wallet journal that checks its
+    /// current revision before every effect. No plaintext swap record is needed.
+    pub fn from_wallet_journal(
+        env: Environment,
+        dir: SwapDir,
+        log: Arc<Log>,
+        record: SwapRecord,
+        context: eigenswap_core::checkpoint::ExecutionContext,
+    ) -> Result<Self, String> {
+        if record.profile().network != eigenswap_core::params::SwapNetwork::Regtest
+            || env.endpoints.maker.address() != record.maker().address()
+            || env.endpoints.maker_peer.to_bytes() != record.maker().peer().as_bytes()
+        {
+            return Err("The selected maker or chain differs from the saved wallet record.".into());
+        }
+        let identity = NetworkIdentity::from_stored_secret(context.transport_secret.as_slice())
+            .map_err(|e| e.to_string())?;
+        let mut live = Self::new(env, record, dir, log, identity, false);
+        live.destination = Ok(context.payout);
+        Ok(live)
+    }
+
     /// A live backend for the swap stored in `dir`. `offline` means the
     /// maker is never dialed: only the chains are watched.
     #[must_use]
@@ -1342,7 +1364,7 @@ impl Live {
 
     async fn tick_with_journal(
         &mut self,
-        journal: &mut CheckpointJournal<'_>,
+        journal: &mut impl crate::driver::Journal,
         policy: &TakerPolicy,
         position: &mut Position,
     ) -> Result<(), StoreError> {
@@ -1370,7 +1392,7 @@ impl Live {
             // RVW-3: a transmission is pending only while the machine asks
             // for it in the latest observation.
             self.pending_encsig = None;
-            match Box::pin(self.observe(position, Some(&journal.funding_script))).await {
+            match Box::pin(self.observe(position, journal.funding_script())).await {
                 Ok(observation) => {
                     advance(
                         &record,
@@ -1843,11 +1865,23 @@ pub async fn run(
     let dir = live.dir.clone();
     let mut journal =
         CheckpointJournal::open(&dir, &record, &position.state, &position.progress, true)?;
+    run_with_wallet_journal(live, policy, position, options, &mut journal).await
+}
+
+/// Drive the same state machine with an external wallet's durable journal.
+pub async fn run_with_wallet_journal(
+    live: &mut Live,
+    policy: &TakerPolicy,
+    position: &mut Position,
+    options: &RunOptions,
+    journal: &mut impl crate::driver::Journal,
+) -> Result<Outcome, StoreError> {
+    let record = live.record.clone();
     // FSM-55: every run starts by resuming.
     Box::pin(advance(
         &record,
         policy,
-        &mut journal,
+        journal,
         live,
         position,
         Event::Resumed,
@@ -1856,7 +1890,7 @@ pub async fn run(
     let deadline = Instant::now() + options.wait;
     let mut last_state = String::new();
     let outcome = loop {
-        Box::pin(live.tick_with_journal(&mut journal, policy, position)).await?;
+        Box::pin(live.tick_with_journal(journal, policy, position)).await?;
         // Test hook: a killed process does nothing more.
         if live.crashed {
             break Outcome::Waiting;

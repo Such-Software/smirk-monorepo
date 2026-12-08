@@ -11,6 +11,7 @@ export interface SavedEigenTrade {
   xmr_lock_piconero: string;
   stage: string;
   terminal: boolean;
+  ordinary_execution?:boolean;
   funding_recovery?: { payout:string; txid:string; network:string; script?:string; spends?:Parameters<typeof inspectEigenBitcoinGraph>[1] };
 }
 
@@ -25,6 +26,9 @@ export interface EigenFolderStatus { enabled: boolean; needsAttention: boolean }
 type FolderInvoke = (action: FolderAction, fingerprint: string) => Promise<unknown>;
 let desktopFolder: FolderInvoke | undefined;
 let desktopInvoke: Invoke | undefined;
+type Resume=(fingerprint:string,id:string,key:number[])=>Promise<unknown>;
+let resumePrivate:Resume|undefined;
+export function installEigenResume(resume:Resume){resumePrivate=resume;}
 
 export function installEigenCheckpointReader(invoke: Invoke, folder?: FolderInvoke): void {
   desktopInvoke = invoke;
@@ -248,6 +252,15 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
       return { enabled: status.enabled, needsAttention: status.needsAttention };
     }),
     read: (id: string) => inspect(id, 1),
+    async resumeOrdinary(id:string){
+      const resume=resumePrivate;
+      if(!resume)throw Error('This installation cannot resume an isolated swap.');
+      const before=await inspect(id,1);
+      if(before.terminal || !before.ordinary_execution) return before;
+      const key=recoveryKey(id);const value=Array.from(key);key.fill(0);
+      try{await resume(fp,id,value);check();return await inspect(id,1);}
+      finally{value.fill(0);}
+    },
     async inspectBitcoinGraph(id:string,signal:AbortSignal) {
       const saved=(await inspect(id,1)).funding_recovery;
       if((saved?.network!=='Mainnet' && saved?.network!=='Regtest') || !saved.script || !saved.spends) throw Error('Open a saved swap on a supported Bitcoin network to inspect its transactions.');

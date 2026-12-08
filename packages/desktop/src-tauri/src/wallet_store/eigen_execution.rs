@@ -1,0 +1,153 @@
+//! Encrypted execution journal for an ordinary wallet's private-chain order.
+use super::*;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use eigenswap_core::{
+    checkpoint,
+    keys::SwapId,
+    machine::{Progress, State as Phase, SwapRecord},
+    persist::encode_state,
+};
+use eigenswap_regtest::{
+    driver::{Journal, Position},
+    store::StoreError,
+};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+pub(crate) struct Execution {
+    store: Arc<WalletStore>,
+    wallet: [u8; 32],
+    key: Zeroizing<[u8; 32]>,
+    slot: String,
+    entry: Value,
+    pub record: SwapRecord,
+    context: checkpoint::ExecutionContext,
+    state: Zeroizing<Vec<u8>>,
+}
+fn changed() -> StoreError {
+    StoreError::Unexpected("Saved EigenSwap execution changed. Reopen the wallet.".into())
+}
+impl Execution {
+    pub fn open(
+        store: Arc<WalletStore>,
+        wallet: [u8; 32],
+        id: SwapId,
+        key: Zeroizing<[u8; 32]>,
+    ) -> std::result::Result<(Self, Position), StoreError> {
+        let fp = hex::encode(wallet);
+        let slot = format!(
+            "{}{}.{}.{}.execution",
+            super::eigenswap::PREFIX,
+            fp,
+            hex::encode(id.as_bytes()),
+            hex::encode(Sha256::digest(&*key))
+        );
+        let mut state = store.locked().map_err(|_| changed())?;
+        state.current().map_err(|_| changed())?;
+        if state
+            .values
+            .get(HEADER_KEY)
+            .and_then(|v| v["fingerprint"].as_str())
+            != Some(fp.as_str())
+        {
+            return Err(changed());
+        }
+        let entry = state.values.get(&slot).ok_or_else(changed)?.clone();
+        drop(state);
+        let decode = |name: &str, max: usize| {
+            let data = entry[name]
+                .as_str()
+                .filter(|v| v.len() <= max.div_ceil(3) * 4)
+                .ok_or_else(changed)?;
+            STANDARD.decode(data).map_err(|_| changed())
+        };
+        let archive = decode("archive", checkpoint::MAX_ARCHIVE)?;
+        let (record, phase, progress) =
+            checkpoint::open(&wallet, &id, &key, &archive).map_err(|_| changed())?;
+        let context = checkpoint::open_context(
+            &key,
+            &archive,
+            record.profile().monero,
+            &decode("context", checkpoint::MAX_CONTEXT)?,
+        )
+        .map_err(|_| changed())?;
+        let encoded = encode_state(&phase, &progress);
+        Ok((
+            Self {
+                store,
+                wallet,
+                key,
+                slot,
+                entry,
+                record,
+                context,
+                state: encoded,
+            },
+            Position {
+                state: phase,
+                progress,
+            },
+        ))
+    }
+    pub fn runtime_context(&self) -> checkpoint::ExecutionContext {
+        checkpoint::ExecutionContext {
+            payout: self.context.payout.clone(),
+            transport_secret: self.context.transport_secret.clone(),
+        }
+    }
+}
+impl Journal for Execution {
+    fn persist(
+        &mut self,
+        next: &Phase,
+        progress: &Progress,
+    ) -> std::result::Result<(), StoreError> {
+        let mut state = self.store.locked().map_err(|_| changed())?;
+        state.current().map_err(|_| changed())?;
+        if state.values.get(&self.slot) != Some(&self.entry)
+            || state
+                .values
+                .get(HEADER_KEY)
+                .and_then(|v| v["fingerprint"].as_str())
+                != Some(hex::encode(self.wallet).as_str())
+        {
+            return Err(changed());
+        }
+        let encoded = encode_state(next, progress);
+        if encoded == self.state {
+            return Ok(());
+        }
+        let archive = checkpoint::seal(
+            &self.wallet,
+            &self.key,
+            &self.record,
+            next,
+            progress,
+            &mut OsRng,
+        )
+        .map_err(|_| changed())?;
+        let context = checkpoint::seal_context(
+            &self.key,
+            &archive,
+            self.record.profile().monero,
+            &self.context,
+            &mut OsRng,
+        )
+        .map_err(|_| changed())?;
+        let entry = serde_json::json!({"archive":STANDARD.encode(archive),"context":STANDARD.encode(context)});
+        WalletStore::apply(
+            &mut state,
+            Mutation::Set {
+                items: Map::from_iter([(self.slot.clone(), entry.clone())]),
+            },
+        )
+        .map_err(|_| changed())?;
+        state.current().map_err(|_| changed())?;
+        if state.values.get(&self.slot) != Some(&entry) {
+            return Err(changed());
+        }
+        self.entry = entry;
+        self.state = encoded;
+        Ok(())
+    }
+}

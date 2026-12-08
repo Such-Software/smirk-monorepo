@@ -629,6 +629,9 @@ impl<'a> CheckpointJournal<'a> {
 }
 
 impl crate::driver::Journal for CheckpointJournal<'_> {
+    fn funding_script(&self) -> Option<&[u8]> {
+        Some(&self.funding_script)
+    }
     fn persist(&mut self, state: &State, progress: &Progress) -> Result<(), StoreError> {
         // Repeated observations can release an effect without changing state.
         // Refuse if the committed files disappeared or changed while waiting.

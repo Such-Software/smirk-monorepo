@@ -443,6 +443,9 @@ fn checkpoint_with_source(
     let mut public =
         serde_json::to_value(TradeView::from_record(&record, &position)).map_err(|_| refused())?;
     if *op == READ && !state.values.contains_key(&live_name) {
+        if state.values.contains_key(&format!("{name}.execution")) {
+            public["ordinary_execution"] = Value::Bool(true);
+        }
         if let Some(stored) = state
             .values
             .get(&format!("{name}.execution"))
@@ -767,6 +770,28 @@ mod tests {
         let current = checkpoint_command(&reopened, &request(READ, &[])).unwrap();
         assert_eq!(current["stage"], "awaiting-maker-payment");
         assert_eq!(current["funding_recovery"]["payout"], payout);
+        #[cfg(all(unix, feature = "eigen-regtest", feature = "private-transport"))]
+        {
+            use crate::wallet_store::eigen_execution::Execution;
+            use eigenswap_regtest::driver::Journal;
+            let store = reopened;
+            let (mut first, current) =
+                Execution::open(store.clone(), *wallet, id, key.clone()).unwrap();
+            let (mut stale, _) = Execution::open(store.clone(), *wallet, id, key.clone()).unwrap();
+            first.persist(&current.state, &current.progress).unwrap();
+            first
+                .persist(
+                    &eigenswap_core::machine::State::WaitCancel,
+                    &current.progress,
+                )
+                .unwrap();
+            assert!(stale.persist(&current.state, &current.progress).is_err());
+            let (_, saved) = Execution::open(store, *wallet, id, key.clone()).unwrap();
+            assert!(matches!(
+                saved.state,
+                eigenswap_core::machine::State::WaitCancel
+            ));
+        }
     }
 
     #[test]

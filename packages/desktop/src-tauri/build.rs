@@ -78,6 +78,7 @@ fn main() {
                     "eigen_quote",
                     "eigen_setup",
                     "eigen_setup_reply",
+                    "eigen_resume",
                     "ws_open",
                     "ws_send",
                     "ws_close",

@@ -1,4 +1,6 @@
 //! The sole owner of the compiled profile's wallet snapshot. No caller supplies a path.
+#[cfg(all(unix,feature="eigen-regtest",feature="private-transport"))]
+pub(crate) mod eigen_execution;
 pub mod eigenswap;
 pub mod backup_folder;
 use rand_core::{OsRng, RngCore};

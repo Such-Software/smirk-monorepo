@@ -351,3 +351,114 @@ pub(super) async fn eigen_setup(
         json!({"archive":STANDARD.encode(recovery.archive),"context":STANDARD.encode(recovery.context)}),
     )
 }
+
+#[tauri::command]
+pub(super) async fn eigen_resume(
+    webview: tauri::Webview,
+    state: tauri::State<'_, Owner>,
+    orders: tauri::State<'_, Orders>,
+    store: tauri::State<'_, Arc<WalletStore>>,
+    fingerprint: String,
+    id: String,
+    mut key: Vec<u8>,
+) -> Result<Value> {
+    caller(&webview)?;
+    if webview.app_handle().config().identifier != "cash.smirk.wallet.eigen-regtest" {
+        return Err(fail("eigen-isolated-order-required"));
+    }
+    #[cfg(not(all(unix, feature = "eigen-regtest")))]
+    {
+        let _ = (&state, &orders, &store, &fingerprint, &id, &mut key);
+        Err(fail("eigen-isolated-order-required"))
+    }
+    #[cfg(all(unix, feature = "eigen-regtest"))]
+    {
+        use crate::wallet_store::eigen_execution::Execution;
+        use eigenswap_regtest::{
+            guard::{Endpoints, Environment},
+            live::{run_with_wallet_journal, Live, RunOptions},
+            log::Log,
+            store::{create_private_dir, read_json, SwapDir},
+        };
+        let _busy = orders
+            .busy
+            .try_lock()
+            .map_err(|_| fail("eigen-quote-busy"))?;
+        let bad = || fail("eigen-recovery-unavailable");
+        let fp = hex::decode(&fingerprint)
+            .map_err(|_| bad())?
+            .try_into()
+            .map_err(|_| bad())?;
+        let swap = SwapId::from_bytes(
+            hex::decode(&id)
+                .map_err(|_| bad())?
+                .try_into()
+                .map_err(|_| bad())?,
+        );
+        let mut secret = zeroize::Zeroizing::new([0u8; 32]);
+        if key.len() != 32 {
+            return Err(bad());
+        }
+        secret.copy_from_slice(&key);
+        key.fill(0);
+        let (mut journal, mut position) =
+            Execution::open(store.inner().clone(), fp, swap, secret).map_err(|_| bad())?;
+        if journal.record.profile().network != SwapNetwork::Regtest {
+            return Err(bad());
+        }
+        let root = webview
+            .app_handle()
+            .path()
+            .app_local_data_dir()
+            .map_err(|_| bad())?
+            .join("eigen-private-chain");
+        let config = read_json(&root.join("config.json"))
+            .map_err(|_| fail("eigen-private-chains-unconfigured"))?;
+        let maker = journal.record.maker();
+        let endpoints = Endpoints::for_wallet(
+            config["electrum"].as_str().ok_or_else(bad)?,
+            config["monerod"].as_str().ok_or_else(bad)?,
+            maker.address(),
+            maker.peer().as_bytes(),
+            socks_address(&state).await?,
+        )
+        .map_err(|_| bad())?;
+        let env = Environment::open_for_resume(endpoints)
+            .await
+            .map_err(|_| fail("eigen-private-chain-unavailable"))?;
+        let local = root
+            .join("wallet-orders")
+            .join(hex::encode(fp))
+            .join(hex::encode(swap.as_bytes()));
+        create_private_dir(&local).map_err(|_| bad())?;
+        let dir = SwapDir::in_data_dir(&local);
+        dir.create().map_err(|_| bad())?;
+        let mut live = Live::from_wallet_journal(
+            env,
+            dir,
+            Arc::new(Log::new(None, false)),
+            journal.record.clone(),
+            journal.runtime_context(),
+        )
+        .map_err(|_| bad())?;
+        run_with_wallet_journal(
+            &mut live,
+            &Default::default(),
+            &mut position,
+            &RunOptions {
+                stop_after: None,
+                wait: std::time::Duration::from_secs(6),
+                poll: std::time::Duration::from_secs(2),
+            },
+            &mut journal,
+        )
+        .await
+        .map_err(|_| bad())?;
+        // Only the wallet-facing stage leaves the process; sensitive run diagnostics stay private.
+        serde_json::to_value(eigenswap_core::trade_view::TradeView::from_record(
+            &journal.record,
+            &position.state,
+        ))
+        .map_err(|_| bad())
+    }
+}

@@ -13,6 +13,22 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   useEffect(() => () => { generation.current++; }, []);
+  const resumeId=trade?.ordinary_execution && !trade.terminal ? trade.swap_id : undefined;
+  useEffect(()=>{
+    if(!resumeId)return;
+    let active=true;
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    async function poll(){
+      try{
+        const current=await reader.resumeOrdinary(resumeId!);
+        if(active){setTrade(current);setError('');if(!current.terminal)timer=setTimeout(poll,2000);}
+      }catch{
+        if(active){setError('Waiting for the private chains and maker. Your swap is saved.');timer=setTimeout(poll,8000);}
+      }
+    }
+    void poll();
+    return ()=>{active=false;clearTimeout(timer);};
+  },[resumeId,reader.walletId]);
   async function run(work: () => Promise<void>) {
     if (busy) return;
     const token = generation.current;

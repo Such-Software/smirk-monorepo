@@ -813,6 +813,7 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             eigen_quote,
             eigen_setup::eigen_setup,
             eigen_setup::eigen_setup_reply,
+            eigen_setup::eigen_resume,
             ws::ws_open,
             ws::ws_send,
             ws::ws_close

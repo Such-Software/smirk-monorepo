@@ -88,6 +88,9 @@ export function EigenQuotePanel({funding,reader}: {funding?: (()=>Promise<string
                 new Promise(resolve=>{const cancel=()=>resolve(false);signal.addEventListener('abort',cancel,{once:true});
                   setDecision({terms,resolve:yes=>{signal.removeEventListener('abort',cancel);resolve(yes);}});}));
               setStage('Bitcoin lock submitted · '+result.txid+' · Saved swap '+result.id);
+              // Run a bounded first pass. Further progress continues when this swap is reopened.
+              try {const current=await reader.resumeOrdinary(result.id);setStage(current.stage.replaceAll('-',' ')+' · Saved swap '+result.id);}
+              catch {setStage('Bitcoin lock submitted. Open saved swap '+result.id+' to continue settlement.');}
             }catch(cause){setStage('');setError(cause instanceof Error?cause.message:'The isolated order could not complete.');}
             finally{clearTimeout(timeout);controller.current=null;setDecision(null);setBusy(false);}
           }}>Review isolated swap</button>

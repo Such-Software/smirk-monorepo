@@ -19,6 +19,10 @@ use crate::store::{StoreError, SwapDir};
 
 /// Where a state is made durable before its effects are performed (FSM-10).
 pub trait Journal {
+    /// An exclusively known funding script, when all lock inputs came from one script.
+    fn funding_script(&self) -> Option<&[u8]> {
+        None
+    }
     /// Writes the entry and reads it back. Returns only when it is durable.
     fn persist(&mut self, state: &State, progress: &Progress) -> Result<(), StoreError>;
 }

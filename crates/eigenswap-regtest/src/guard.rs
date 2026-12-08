@@ -136,6 +136,37 @@ pub struct Endpoints {
     pub maker_peer: PeerId,
 }
 
+impl Endpoints {
+    /// The maker address and peer come from the decrypted swap record. Chain
+    /// RPC and the Tor listener must remain on loopback in this build.
+    pub fn for_wallet(
+        electrum: &str,
+        monero: &str,
+        address: &str,
+        peer: &[u8],
+        socks: SocketAddr,
+    ) -> Result<Self, String> {
+        let addr: multiaddr::Multiaddr = address
+            .parse()
+            .map_err(|_| "Invalid saved maker address.")?;
+        let mut parts = addr.iter();
+        let (Some(multiaddr::Protocol::Onion3(onion)), None) = (parts.next(), parts.next()) else {
+            return Err("The saved maker requires a v3 onion service.".into());
+        };
+        let local = |what, value: &str| Loopback::parse(what, value).map_err(|e| e.to_string());
+        Ok(Self {
+            electrum: local("Electrum", electrum)?,
+            monerod: local("Monero", monero)?,
+            maker: MakerRoute::Onion {
+                service: *onion.hash(),
+                port: onion.port(),
+                proxy: Some(local("Tor", &socks.to_string())?),
+            },
+            maker_peer: PeerId::from_bytes(peer).map_err(|_| "Invalid saved maker peer.")?,
+        })
+    }
+}
+
 /// The mark of an environment that went through [`Environment::open`].
 #[derive(Debug)]
 struct GuardPassed(());
