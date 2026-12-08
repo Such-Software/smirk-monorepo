@@ -38,6 +38,7 @@ enum OrderRequest {
         wallet_address: String,
         bitcoin_address: String,
         listen_port: u16,
+        host_onion: Option<String>,
         bitcoin_sat: String,
         monero_piconero: String,
     },
@@ -129,10 +130,12 @@ impl DesktopFundingSigner for RendererSigner {
 struct MakerWorker {
     task: Option<tokio::task::JoinHandle<Result<(), String>>>,
     failure: Option<String>,
+    onion: Arc<std::sync::Mutex<Option<String>>>,
 }
 impl MakerWorker {
     async fn dispatch(
         &mut self,
+        app: tauri::AppHandle,
         dir: &Path,
         request: OrderRequest,
         signer: Option<Arc<dyn DesktopFundingSigner>>,
@@ -154,6 +157,7 @@ impl MakerWorker {
                 wallet_address,
                 bitcoin_address,
                 listen_port,
+                host_onion,
                 bitcoin_sat,
                 monero_piconero,
             } => Some(Some(Offer {
@@ -166,6 +170,7 @@ impl MakerWorker {
                 wallet_address: bounded_text(wallet_address, 128)?,
                 bitcoin_address: bounded_text(bitcoin_address, 128)?,
                 listen_port,
+                host_onion: match host_onion.as_deref() {Some("on") => true, None => false, _ => return Err("Invalid onion hosting selection.".into())},
                 bitcoin_sat: positive(&bitcoin_sat)?,
                 monero_piconero: positive(&monero_piconero)?,
             })),
@@ -202,10 +207,36 @@ impl MakerWorker {
                 None
             };
             self.failure = None;
+            let onion = self.onion.clone();
+            *onion.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             self.task = Some(tokio::spawn(async move {
-                offer::serve_with_wallet(&path, terms, owner)
-                    .await
-                    .map_err(|e| e.to_string())
+                let (sender, ready) = tokio::sync::oneshot::channel();
+                let worker = offer::serve_with_listener(&path, terms, owner, Some(sender));
+                tokio::pin!(worker);
+                let (port, publish) = tokio::select! {
+                    result = &mut worker => return result.map_err(|error| error.to_string()),
+                    result = ready => match result { Ok(listener) => listener, Err(_) => return worker.await.map_err(|error| error.to_string()) },
+                };
+                if !publish { return worker.await.map_err(|error| error.to_string()); }
+                #[cfg(feature = "private-transport")]
+                {
+                    use rand_core::RngCore;
+                    let id = rand_core::OsRng.next_u64();
+                    let transport = app.state::<crate::private_transport::Owner>();
+                    let result = async {
+                        let (address, mut hosting) = crate::private_transport::start_maker(&transport, id, port).await?;
+                        *onion.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(address);
+                        tokio::select! {
+                            result = worker => result.map_err(|error| error.to_string()),
+                            _ = hosting.changed() => Err("Managed Tor stopped. Reopen the saved offer to continue.".into()),
+                        }
+                    }.await;
+                    crate::private_transport::stop_maker(&transport, id).await;
+                    *onion.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+                    result
+                }
+                #[cfg(not(feature = "private-transport"))]
+                { let _ = (port, app); Err("Managed Tor is unavailable in this build.".into()) }
             }));
         }
         let stored = dir
@@ -232,7 +263,7 @@ impl MakerWorker {
             None
         };
         Ok(
-            json!({"walletMaker":terms,"makerSaved":stored,"makerRunning":self.task.is_some(),"makerError":self.failure,"makerReport":status}),
+            json!({"makerOnion": self.onion.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone(),"walletMaker":terms,"makerSaved":stored,"makerRunning":self.task.is_some(),"makerError":self.failure,"makerReport":status}),
         )
     }
 }
@@ -369,7 +400,7 @@ async fn order(
             .1
             .lock()
             .await
-            .dispatch(&dir.join("offer"), request, wallet_signer)
+            .dispatch(webview.app_handle().clone(), &dir.join("offer"), request, wallet_signer)
             .await;
     }
     let config = dir.join("config.json");

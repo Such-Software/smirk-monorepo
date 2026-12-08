@@ -33,8 +33,13 @@ arti-client = { version = "=0.48.0", default-features = false, features = [
   "compression",
   "static-sqlite",
   "onion-service-client",
+  "onion-service-service",
   "vanguards",
 ] }
+tor-hsservice = "=0.48.0"
+tor-cell = "=0.48.0"
+tor-proto = "=0.48.0"
+safelog = "=0.10.1"
 # The runtime type arti-client is built on; same release as arti-client.
 tor-rtcompat = { version = "=0.48.0", default-features = false, features = ["tokio", "rustls"] }
 # rustls 0.23 needs a process-wide crypto provider, and arti leaves the

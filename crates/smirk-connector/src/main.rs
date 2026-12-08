@@ -23,7 +23,7 @@ use std::{path::PathBuf, process::ExitCode};
 
 use serde_json::json;
 use smirk_connector::{Connector, Limits, TorDirectories, TorStatus};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 fn usage() -> ExitCode {
     eprintln!("usage: smirk-connector tor --state DIR --cache DIR");
@@ -93,10 +93,39 @@ async fn main() -> ExitCode {
         }
     });
 
-    // Until the parent closes stdin. Whatever it writes is ignored.
-    let mut stdin = tokio::io::stdin();
-    let mut buffer = [0u8; 256];
-    while matches!(stdin.read(&mut buffer).await, Ok(read) if read > 0) {}
+    let mut input = BufReader::new(tokio::io::stdin()).lines();
+    let mut host: Option<(u64, tokio::task::JoinHandle<()>)> = None;
+    while let Ok(Some(line)) = input.next_line().await {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        match fields.as_slice() {
+            ["host-maker", id, port] if host.is_none() => {
+                let (Ok(id), Ok(port)) = (id.parse::<u64>(), port.parse::<u16>()) else {
+                    continue;
+                };
+                match connector.host_maker(port) {
+                    Ok((address, task)) => {
+                        host = Some((id, task));
+                        emit(json!({"event":"maker","id":id,"address":address})).await;
+                    }
+                    Err(_) => emit(json!({"event":"maker","id":id,"error":"Tor could not start the maker onion service."})).await,
+                }
+            }
+            ["stop-maker", id]
+                if host
+                    .as_ref()
+                    .is_some_and(|(current, _)| Some(*current) == id.parse().ok()) =>
+            {
+                if let Some((_, task)) = host.take() {
+                    task.abort();
+                    let _ = task.await;
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some((_, task)) = host {
+        task.abort();
+    }
     reporter.abort();
     drop(connector);
     ExitCode::SUCCESS

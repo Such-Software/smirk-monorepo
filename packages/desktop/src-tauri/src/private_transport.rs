@@ -92,6 +92,7 @@ fn caller(webview: &tauri::Webview) -> Result<()> {
 /// The running sidecar: its SOCKS port and its last reported status.
 struct Sidecar {
     child: Option<CommandChild>,
+    maker: tokio::sync::watch::Receiver<Option<(u64, Result<String>)>>,
     socks: SocketAddr,
     status: Arc<StdMutex<StatusView>>,
 }
@@ -172,6 +173,7 @@ fn view(mode: &Mode) -> StatusView {
 /// documents it. Unknown lines are ignored.
 enum SidecarLine {
     Listening(SocketAddr),
+    Maker(u64, Result<String>),
     Status(StatusView),
     Error(String),
 }
@@ -180,6 +182,12 @@ fn parse_sidecar_line(line: &[u8]) -> Option<SidecarLine> {
     let value: serde_json::Value = serde_json::from_slice(line).ok()?;
     let text = |key: &str| value.get(key).and_then(serde_json::Value::as_str);
     match text("event")? {
+        "maker" => {
+            let id = value.get("id")?.as_u64()?;
+            let address = text("address").filter(|host| is_onion_host(host)).map(str::to_owned)
+                .ok_or_else(|| "Tor could not start the maker onion service.".to_string());
+            Some(SidecarLine::Maker(id, address))
+        }
         "listening" => {
             let socks: SocketAddr = text("socks")?.parse().ok()?;
             // The sidecar binds loopback only; anything else is not ours.
@@ -269,11 +277,13 @@ async fn start_sidecar(app: &tauri::AppHandle, root: &std::path::Path) -> Result
             return Err(fail("tor-sidecar-start-timeout"));
         }
     };
+    let (maker_tx, maker) = tokio::sync::watch::channel(None);
     let watched = Arc::clone(&status);
     tauri::async_runtime::spawn(async move {
         while let Some(event) = events.recv().await {
             let next = match event {
                 CommandEvent::Stdout(line) => match parse_sidecar_line(&line) {
+                    Some(SidecarLine::Maker(id, result)) => { maker_tx.send_replace(Some((id, result))); continue; }
                     Some(SidecarLine::Status(view)) => view,
                     Some(SidecarLine::Error(reason)) => StatusView::Failed { reason },
                     _ => continue,
@@ -290,9 +300,45 @@ async fn start_sidecar(app: &tauri::AppHandle, root: &std::path::Path) -> Result
     });
     Ok(Sidecar {
         child: Some(child),
+        maker,
         socks,
         status,
     })
+}
+
+/// Request hosting only from the managed connector selected by this wallet.
+#[cfg(all(unix, feature = "eigen-regtest"))]
+pub(crate) async fn start_maker(owner: &Owner, id: u64, port: u16) -> Result<(String, tokio::sync::watch::Receiver<Option<(u64, Result<String>)>>)> {
+    let mut updates = {
+        let mut inner = owner.0.lock().await;
+        let Mode::Managed(sidecar) = &mut inner.mode else {
+            return Err(fail("Select managed Tor to host a maker onion address."));
+        };
+        let receiver = sidecar.maker.clone();
+        sidecar.child.as_mut().ok_or_else(|| fail("Tor has stopped."))?
+            .write(format!("host-maker {id} {port}\n").as_bytes())
+            .map_err(|_| fail("The Tor connector is unavailable."))?;
+        receiver
+    };
+    let address = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some((received, result)) = updates.borrow_and_update().clone() {
+                if received == id { return result; }
+            }
+            updates.changed().await.map_err(|_| fail("The Tor connector stopped."))?;
+        }
+    }).await.map_err(|_| fail("The Tor connector did not acknowledge maker hosting."))??;
+    Ok((address, updates))
+}
+
+#[cfg(all(unix, feature = "eigen-regtest"))]
+pub(crate) async fn stop_maker(owner: &Owner, id: u64) {
+    let mut inner = owner.0.lock().await;
+    if let Mode::Managed(sidecar) = &mut inner.mode {
+        if let Some(child) = sidecar.child.as_mut() {
+            let _ = child.write(format!("stop-maker {id}\n").as_bytes());
+        }
+    }
 }
 
 /// An origin the wallet may reach: `https://host[:port]` anywhere, or
