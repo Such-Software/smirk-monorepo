@@ -113,7 +113,15 @@ export async function inspectEigenBitcoinGraph(
        ? '000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f'
        : '0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206')) return refuse();
   const address=bech32.encode(network==='Mainnet'?'bc':'bcrt',[0,...bech32.toWords(hexToBytes(script.slice(4)))]);
-  const history=await provider.getHistory(address,{...options,maxResponseBytes:1_048_576});
+  const historyOptions = {...options, maxResponseBytes:1_048_576};
+  let history = await provider.getHistory(address, historyOptions);
+  check();
+  // The ordinary BTC wallet uses bc1 descriptors even when its qualification
+  // backend indexes regtest. Both encodings identify the same witness program.
+  if (network === 'Regtest' && (history.status === 400 || history.status === 422)) {
+    const walletAddress = bech32.encode('bc', [0, ...bech32.toWords(hexToBytes(script.slice(4)))]);
+    history = await provider.getHistory(walletAddress, historyOptions);
+  }
   check();
   if(history.status!==200 || history.error || !Array.isArray(history.data?.transactions)) return refuse();
   const confirmed=[];
