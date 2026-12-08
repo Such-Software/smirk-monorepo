@@ -1,3 +1,4 @@
+import { bech32 } from '@scure/base';
 import { Transaction } from '@scure/btc-signer';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, concatBytes, hexToBytes } from '@noble/hashes/utils';
@@ -59,6 +60,14 @@ export async function readEigenBitcoinSpend(
         client.getBackendGeneration() !== generation) return refuse();
   };
   assertCurrent();
+  const checkActiveBlock = async () => {
+    const options = {signal,assertCurrent,timeoutMs:10000,maxResponseBytes:1024};
+    const anchor = await client.getBitcoinHeader(expected.height,options);
+    assertCurrent();
+    if (anchor.status !== 200 || anchor.error || anchor.data?.height !== expected.height ||
+        eigenBitcoinHeaderHash(anchor.data.header) !== expected.blockHash) return refuse();
+  };
+  await checkActiveBlock();
   const reply = await client.getConfirmedBitcoinTransaction(expected.txid,expected.height,{
     signal,assertCurrent,timeoutMs:10000,maxResponseBytes:8_004_096,
   });
@@ -66,5 +75,57 @@ export async function readEigenBitcoinSpend(
   if (reply.status !== 200 || reply.error || !reply.data) return refuse();
   // SegWit witnesses are outside the txid Merkle tree. The engine must independently
   // verify any signature from the supplied wire before using it to extract a secret.
-  return { ...verifyEigenBitcoinSpend(reply.data,expected), raw:reply.data.raw };
+  const result = { ...verifyEigenBitcoinSpend(reply.data,expected), raw:reply.data.raw };
+  await checkActiveBlock();
+  return result;
+}
+
+/** Read the selected node's active-chain header at a height. */
+export function eigenBitcoinHeaderHash(header: unknown): string {
+  if (typeof header !== 'string' || !/^[0-9a-f]{160}$/.test(header)) return refuse();
+  return bytesToHex(hash256(hexToBytes(header)).reverse());
+}
+
+export interface EigenBitcoinGraphSpend { kind:string; txid:string; fundingTxid:string; vout:number }
+
+/** Inspect only the shared script and transactions in the locally authenticated mainnet graph. */
+export async function inspectEigenBitcoinGraph(
+  script:string, spends:readonly EigenBitcoinGraphSpend[], signal:AbortSignal, assertWalletCurrent:()=>void,
+) {
+  if (!/^0020[0-9a-f]{64}$/.test(script) || spends.length < 1 || spends.length > 9) return refuse();
+  const provider=chainProviders.utxo('btc');
+  const binding=smirkBackendBinding(provider);
+  if (!binding || binding.asset!=='btc' || binding.client.getWalletApiStyle()!=='namespaced') return refuse();
+  const client=binding.client, generation=client.getBackendGeneration(), epoch=utxoProviderGeneration(chainProviders,'btc');
+  const check=()=>{
+    assertWalletCurrent();
+    if(signal.aborted || epoch===undefined || epoch!==utxoProviderGeneration(chainProviders,'btc') ||
+       generation!==client.getBackendGeneration()) return refuse();
+  };
+  const options={signal,assertCurrent:check,timeoutMs:10000,maxResponseBytes:1024};
+  check();
+  const genesis=await client.getBitcoinHeader(0,options);
+  check();
+  if(genesis.status!==200 || genesis.error || genesis.data?.height!==0 ||
+     eigenBitcoinHeaderHash(genesis.data.header)!=='000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f') return refuse();
+  const address=bech32.encode('bc',[0,...bech32.toWords(hexToBytes(script.slice(4)))]);
+  const history=await provider.getHistory(address,{...options,maxResponseBytes:1_048_576});
+  check();
+  if(history.status!==200 || history.error || !Array.isArray(history.data?.transactions)) return refuse();
+  const confirmed=[];
+  for (const spend of spends) {
+    const rows=history.data.transactions.filter(row=>row.txid===spend.txid);
+    if(rows.length>1) return refuse();
+    const row=rows[0];
+    if(!row || row.height<=0) continue;
+    if(!Number.isSafeInteger(row.height)) return refuse();
+    const header=await client.getBitcoinHeader(row.height,options);
+    check();
+    if(header.status!==200 || header.error || header.data?.height!==row.height) return refuse();
+    const blockHash=eigenBitcoinHeaderHash(header.data.header);
+    await readEigenBitcoinSpend({...spend,height:row.height,blockHash},signal,check);
+    check();
+    confirmed.push({kind:spend.kind,height:row.height,txid:spend.txid,blockHash});
+  }
+  return confirmed;
 }

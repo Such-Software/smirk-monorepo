@@ -278,7 +278,14 @@ fn checkpoint_with_source(
             let sealed = STANDARD.decode(encoded).map_err(|_| refused())?;
             let context = checkpoint::open_context(key, archive, record.profile().monero, &sealed)
                 .map_err(|_| refused())?;
-            public["funding_recovery"] = serde_json::json!({"payout":context.payout,"txid":record.signed_lock().txid().to_string(),"network":record.profile().bitcoin_wire_name});
+            let graph = record.graph();
+            let spends: Vec<_> = graph.templates().iter().map(|template| {
+                let input = template.spends();
+                serde_json::json!({"kind":format!("{:?}",template.kind()),"txid":template.txid().to_string(),
+                    "fundingTxid":input.txid.to_string(),"vout":input.vout})
+            }).collect();
+            public["funding_recovery"] = serde_json::json!({"payout":context.payout,"txid":record.signed_lock().txid().to_string(),
+                "network":record.profile().bitcoin_wire_name, "script":hex::encode(graph.shared().script_pubkey()),"spends":spends});
         }
     }
     if *op == RESTORE {
@@ -509,6 +516,17 @@ mod tests {
         let reopened = WalletStore::open(&path, false).unwrap();
         let recovered = checkpoint_command(&reopened, &request(READ, &[])).unwrap();
         assert_eq!(recovered["funding_recovery"]["payout"], payout);
+        assert_eq!(
+            recovered["funding_recovery"]["script"],
+            hex::encode(record.graph().shared().script_pubkey())
+        );
+        let targets = recovered["funding_recovery"]["spends"].as_array().unwrap();
+        assert_eq!(targets.len(), record.graph().templates().len());
+        for (target, template) in targets.iter().zip(record.graph().templates()) {
+            assert_eq!(target["txid"], template.txid().to_string());
+            assert_eq!(target["fundingTxid"], template.spends().txid.to_string());
+            assert_eq!(target["vout"], template.spends().vout);
+        }
         let guard = reopened.locked().unwrap();
         let stored = guard
             .values

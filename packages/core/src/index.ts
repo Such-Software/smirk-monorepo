@@ -118,5 +118,5 @@ export type { BasicSwapFloorAsset, SwapAmountSide, SwapAmountIssue } from './swa
 export type { NativeChainPair, NativeUtxoAsset, NativePrivacyAsset, NativePairId, NativePairDirection, NativePairRole } from './swaps/basicswap/chain-pair';
 export type {NativeSwapDeadlineObservation,SwapReminderState,SwapReminderClock,NativeRefundTiming,NativeAutoRecoveryAction} from "./swaps/basicswap/deadline-observation";
 
-export { readEigenBitcoinSpend, verifyEigenBitcoinSpend } from './payments/eigen-bitcoin-observation';
+export { inspectEigenBitcoinGraph, readEigenBitcoinSpend, verifyEigenBitcoinSpend } from './payments/eigen-bitcoin-observation';
 export { readEigenBitcoinCoins, reserveEigenBitcoinLock } from './payments/eigen-btc-funding';

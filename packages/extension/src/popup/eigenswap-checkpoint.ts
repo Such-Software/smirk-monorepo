@@ -1,4 +1,4 @@
-import { readEigenBitcoinCoins, reserveEigenBitcoinLock, type UnlockedWallet, type WalletKeystore } from '@smirk/core';
+import { inspectEigenBitcoinGraph, readEigenBitcoinCoins, reserveEigenBitcoinLock, type UnlockedWallet, type WalletKeystore } from '@smirk/core';
 import { approvedFundingSigner, privateChainBitcoinAddress, privateChainPublicKey } from './eigenswap-funding';
 import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
@@ -11,7 +11,7 @@ export interface SavedEigenTrade {
   xmr_lock_piconero: string;
   stage: string;
   terminal: boolean;
-  funding_recovery?: { payout:string; txid:string; network:string };
+  funding_recovery?: { payout:string; txid:string; network:string; script?:string; spends?:Parameters<typeof inspectEigenBitcoinGraph>[1] };
 }
 
 export interface VerifiedEigenFile {
@@ -191,6 +191,11 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
       return { enabled: status.enabled, needsAttention: status.needsAttention };
     }),
     read: (id: string) => inspect(id, 1),
+    async inspectBitcoinGraph(id:string,signal:AbortSignal) {
+      const saved=(await inspect(id,1)).funding_recovery;
+      if(saved?.network!=='Mainnet' || !saved.script || !saved.spends) throw Error('Open a saved Bitcoin mainnet swap to inspect its transactions.');
+      return inspectEigenBitcoinGraph(saved.script,saved.spends,signal,check);
+    },
     verify,
     async list(): Promise<string[]> {
       check();

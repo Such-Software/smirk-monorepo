@@ -8,6 +8,7 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
   const [trade, setTrade] = useState<SavedEigenTrade | null>(null);
   const [folder, setFolder] = useState<EigenFolderStatus | null>(null);
   const [verifiedFile, setVerifiedFile] = useState<VerifiedEigenFile | null>(null);
+  const [chainRead,setChainRead]=useState<{id:string;message:string}|null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
@@ -27,7 +28,7 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
     });
   }}>
     <summary>Saved eigenswaps · BTC to XMR</summary>
-    <p>Inspect a Smirk eigenswap engine checkpoint. The saved state has no live chain updates.</p>
+    <p>Inspect a Smirk eigenswap engine checkpoint. Open a saved swap to inspect its recovery details.</p>
     {reader.folder && <details>
       <summary>Backup folder{folder?.needsAttention ? ' · Check folder' : ''}</summary>
       <p>{folder?.enabled
@@ -59,6 +60,16 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
       <p>Saved stage · {trade.stage.replace(/-/g, ' ')}</p>
       {trade.funding_recovery && <>
         <p>Bitcoin lock ({trade.funding_recovery.network}) · <code>{trade.funding_recovery.txid}</code></p>
+        {trade.funding_recovery.network==='Mainnet' && trade.funding_recovery.spends && !verifiedFile && <>
+          <button type="button" disabled={busy} onClick={()=>void run(async()=>{
+            setChainRead(null);
+            const rows=await reader.inspectBitcoinGraph(trade.swap_id,AbortSignal.timeout(30000));
+            setChainRead({id:trade.swap_id,message:rows.length
+              ? rows.map(row=>row.kind+' confirmed in Bitcoin block '+row.height).join(' · ')
+              : 'The selected node has no confirmed transaction spending a swap output in its history.'});
+          })}>Check Bitcoin transactions</button>
+          {chainRead?.id===trade.swap_id && <p>{chainRead.message}</p>}
+        </>}
         <p>Monero payout · <code>{trade.funding_recovery.payout}</code></p>
       </>}
       <p>Agreed locks · {atomicToText(trade.btc_lock_sat, 'btc')} BTC for {atomicToText(trade.xmr_lock_piconero, 'xmr')} XMR before sweep fees.</p>

@@ -154,6 +154,17 @@ test('Bitcoin Core mines an EigenSwap lock signed from two ordinary wallet paths
    const source=order.plan.inputs[0]!;
    const expected={txid:order.txid, height:block.height,blockHash,fundingTxid:source.txid,vout:source.vout};
    assert.equal(verifyEigenBitcoinSpend(proof,expected).inputIndex,0);
+   const {api,readEigenBitcoinSpend}=await import('@smirk/core');
+   const previousStyle=api.getWalletApiStyle();
+   api.setWalletApiStyle('namespaced');
+   t.after(()=>api.setWalletApiStyle(previousStyle));
+   let replaced=false;
+   t.mock.method(api,'getBitcoinHeader',async(height:number)=>({status:200,data:{height,header:replaced?'00'.repeat(80):proof.header}}));
+   const readProof=t.mock.method(api,'getConfirmedBitcoinTransaction',async()=>({status:200,data:proof}));
+   const signal=new AbortController().signal;
+   assert.equal((await readEigenBitcoinSpend(expected,signal,()=>{})).inputIndex,0);
+   readProof.mock.mockImplementationOnce(async()=>{replaced=true;return {status:200,data:proof};});
+   await assert.rejects(readEigenBitcoinSpend(expected,signal,()=>{}));
    assert.throws(()=>verifyEigenBitcoinSpend({...proof,position:0},expected));
    assert.throws(()=>verifyEigenBitcoinSpend(proof,{...expected,blockHash:'00'.repeat(32)}));
    assert.throws(()=>verifyEigenBitcoinSpend(proof,{...expected,vout:999}));
