@@ -88,10 +88,12 @@ export function eigenBitcoinHeaderHash(header: unknown): string {
 
 export interface EigenBitcoinGraphSpend { kind:string; txid:string; fundingTxid:string; vout:number }
 
-/** Inspect only the shared script and transactions in the locally authenticated mainnet graph. */
+/** Inspect only the shared script and transactions in the locally authenticated Bitcoin graph. */
 export async function inspectEigenBitcoinGraph(
   script:string, spends:readonly EigenBitcoinGraphSpend[], signal:AbortSignal, assertWalletCurrent:()=>void,
+  network: 'Mainnet'|'Regtest' = 'Mainnet',
 ) {
+  if (network!=='Mainnet' && network!=='Regtest') return refuse();
   if (!/^0020[0-9a-f]{64}$/.test(script) || spends.length < 1 || spends.length > 9) return refuse();
   const provider=chainProviders.utxo('btc');
   const binding=smirkBackendBinding(provider);
@@ -107,8 +109,10 @@ export async function inspectEigenBitcoinGraph(
   const genesis=await client.getBitcoinHeader(0,options);
   check();
   if(genesis.status!==200 || genesis.error || genesis.data?.height!==0 ||
-     eigenBitcoinHeaderHash(genesis.data.header)!=='000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f') return refuse();
-  const address=bech32.encode('bc',[0,...bech32.toWords(hexToBytes(script.slice(4)))]);
+     eigenBitcoinHeaderHash(genesis.data.header)!==(network==='Mainnet'
+       ? '000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f'
+       : '0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206')) return refuse();
+  const address=bech32.encode(network==='Mainnet'?'bc':'bcrt',[0,...bech32.toWords(hexToBytes(script.slice(4)))]);
   const history=await provider.getHistory(address,{...options,maxResponseBytes:1_048_576});
   check();
   if(history.status!==200 || history.error || !Array.isArray(history.data?.transactions)) return refuse();

@@ -60,7 +60,7 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
       <p>Saved stage · {trade.stage.replace(/-/g, ' ')}</p>
       {trade.funding_recovery && <>
         <p>Bitcoin lock ({trade.funding_recovery.network}) · <code>{trade.funding_recovery.txid}</code></p>
-        {trade.funding_recovery.network==='Mainnet' && trade.funding_recovery.spends && !verifiedFile && <>
+        {['Mainnet','Regtest'].includes(trade.funding_recovery.network) && trade.funding_recovery.spends && !verifiedFile && <>
           <button type="button" disabled={busy} onClick={()=>void run(async()=>{
             setChainRead(null);
             const rows=await reader.inspectBitcoinGraph(trade.swap_id,AbortSignal.timeout(30000));

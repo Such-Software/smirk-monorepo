@@ -193,8 +193,8 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
     read: (id: string) => inspect(id, 1),
     async inspectBitcoinGraph(id:string,signal:AbortSignal) {
       const saved=(await inspect(id,1)).funding_recovery;
-      if(saved?.network!=='Mainnet' || !saved.script || !saved.spends) throw Error('Open a saved Bitcoin mainnet swap to inspect its transactions.');
-      return inspectEigenBitcoinGraph(saved.script,saved.spends,signal,check);
+      if((saved?.network!=='Mainnet' && saved?.network!=='Regtest') || !saved.script || !saved.spends) throw Error('Open a saved swap on a supported Bitcoin network to inspect its transactions.');
+      return inspectEigenBitcoinGraph(saved.script,saved.spends,signal,check,saved.network);
     },
     verify,
     async list(): Promise<string[]> {
