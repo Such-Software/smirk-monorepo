@@ -1,4 +1,6 @@
-import { useState } from 'preact/hooks';
+import {canSetup, submitIsolatedEigenSetup, type EigenFinalReview} from './eigenswap-setup';
+import type {EigenCheckpointReader} from './eigenswap-checkpoint';
+import { useEffect,useRef,useState } from 'preact/hooks';
 import { atomicToText } from './format';
 
 export interface EigenQuote {
@@ -24,7 +26,13 @@ function quoteError(error: unknown): string {
   return 'Could not read a quote over Tor. Check Tor status and the maker details.';
 }
 
-export function EigenQuotePanel({funding}: {funding?: (()=>Promise<string>) | undefined} = {}) {
+export function EigenQuotePanel({funding,reader}: {funding?: (()=>Promise<string>) | undefined;reader?:EigenCheckpointReader|undefined} = {}) {
+  const controller=useRef<AbortController|null>(null);
+  useEffect(()=>()=>controller.current?.abort(),[]);
+  const [amount,setAmount]=useState('');
+  const [fee,setFee]=useState('');
+  const [stage,setStage]=useState('');
+  const [decision,setDecision]=useState<{terms:EigenFinalReview;resolve:(yes:boolean)=>void}|null>(null);
   const [available,setAvailable]=useState<string>();
   const [address, setAddress] = useState('');
   const [peer, setPeer] = useState('');
@@ -66,6 +74,29 @@ export function EigenQuotePanel({funding}: {funding?: (()=>Promise<string>) | un
         <p>{atomicToText(quote.priceSatPerXmr, 'btc')} BTC per XMR</p>
         <p>Trade range · {atomicToText(quote.minSat, 'btc')} to {atomicToText(quote.maxSat, 'btc')} BTC</p>
         <p>Refund deposit ratio · {quote.depositRatio}</p>
+        {reader && canSetup() && <>
+          <label>Bitcoin to lock (sat)<input inputMode="numeric" value={amount} disabled={busy} onInput={e=>setAmount(e.currentTarget.value)}/></label>
+          <label>Bitcoin lock fee (sat)<input inputMode="numeric" value={fee} disabled={busy} onInput={e=>setFee(e.currentTarget.value)}/></label>
+          <button type="button" disabled={busy} onClick={async()=>{
+            setError('');setBusy(true);setStage('Negotiating with the maker over Tor…');
+            const abort=new AbortController();controller.current=abort;
+            const timeout=setTimeout(()=>abort.abort(),240000);
+            const signal=abort.signal;
+            try {
+              if(!/^[1-9][0-9]*$/.test(amount)||!/^[1-9][0-9]*$/.test(fee))throw Error('Enter whole satoshi for the amount and fee.');
+              const result=await submitIsolatedEigenSetup(reader,address.trim(),peer.trim(),quote,Number(amount),Number(fee),signal,terms=>
+                new Promise(resolve=>{const cancel=()=>resolve(false);signal.addEventListener('abort',cancel,{once:true});
+                  setDecision({terms,resolve:yes=>{signal.removeEventListener('abort',cancel);resolve(yes);}});}));
+              setStage('Bitcoin lock submitted · '+result.txid+' · Saved swap '+result.id);
+            }catch(cause){setStage('');setError(cause instanceof Error?cause.message:'The isolated order could not complete.');}
+            finally{clearTimeout(timeout);controller.current=null;setDecision(null);setBusy(false);}
+          }}>Review isolated swap</button>
+          {stage && <p role="status">{stage}</p>}
+          {decision && <div><p>Lock {decision.terms.principal} sat for {atomicToText(decision.terms.xmr,'xmr')} XMR. Lock fee {decision.terms.fee} sat. Deposit {decision.terms.deposit} sat.</p>
+            <p>Bitcoin path fees (sat) · redeem {decision.terms.redeemFee}, refund {decision.terms.refundFee}, early refund {decision.terms.earlyRefundFee}, punish {decision.terms.punishFee}.</p>
+            <button type="button" onClick={()=>{decision.resolve(true);setDecision(null);}}>Confirm lock</button>
+            <button type="button" onClick={()=>{decision.resolve(false);setDecision(null);}}>Cancel order</button></div>}
+        </>}
         {funding && <button type="button" disabled={busy} onClick={async ()=>{
           setBusy(true);setError('');setAvailable(undefined);
           try {setAvailable(await funding());}

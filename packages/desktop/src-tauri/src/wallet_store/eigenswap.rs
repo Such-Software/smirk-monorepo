@@ -240,6 +240,62 @@ fn record_relay(store: &WalletStore, op: u8, bytes: &[u8], now: u64) -> Result<V
     Ok(receipt)
 }
 
+/// Durable one-use setup identifiers survive abandoned network handshakes.
+#[cfg(feature = "private-transport")]
+pub(crate) fn reserve_setup_id(
+    store: &WalletStore,
+    wallet: &[u8; 32],
+    id: SwapId,
+) -> std::result::Result<eigenswap_core::setup::ReservedSwapId, String> {
+    use eigenswap_core::setup::{RegistryAnswer, ReservedSwapId, SwapIdRegistry};
+    struct Registry<'a> {
+        store: &'a WalletStore,
+        fingerprint: String,
+    }
+    impl SwapIdRegistry for Registry<'_> {
+        type Error = Failure;
+        fn record(&mut self, id: &SwapId) -> super::Result<RegistryAnswer> {
+            let mut state = self.store.locked()?;
+            state.current()?;
+            if state
+                .values
+                .get(HEADER_KEY)
+                .and_then(|v| v["fingerprint"].as_str())
+                != Some(self.fingerprint.as_str())
+            {
+                return Err(fail("eigenswap-wallet-changed"));
+            }
+            let slot = format!(
+                "smirk.eigenswap.setup.v1.{}.{}",
+                self.fingerprint,
+                hex::encode(id.as_bytes())
+            );
+            if state.values.contains_key(&slot) {
+                return Ok(RegistryAnswer::SeenBefore);
+            }
+            WalletStore::apply(
+                &mut state,
+                Mutation::Set {
+                    items: Map::from_iter([(slot.clone(), Value::Bool(true))]),
+                },
+            )?;
+            state.current()?;
+            if state.values.get(&slot) != Some(&Value::Bool(true)) {
+                return Err(fail("eigenswap-setup-id-missing"));
+            }
+            Ok(RegistryAnswer::RecordedNew)
+        }
+    }
+    ReservedSwapId::reserve(
+        &mut Registry {
+            store,
+            fingerprint: hex::encode(wallet),
+        },
+        id,
+    )
+    .map_err(|_| "eigenswap-setup-id-unavailable".to_string())
+}
+
 fn refused() -> Failure {
     fail("eigenswap-checkpoint-invalid")
 }

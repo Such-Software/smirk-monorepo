@@ -12,6 +12,8 @@
     "private-transport:allow-set-routes",
     "private-transport:allow-fetch",
     "private-transport:allow-eigen-quote",
+    "private-transport:allow-eigen-setup",
+    "private-transport:allow-eigen-setup-reply",
     "private-transport:allow-ws-open",
     "private-transport:allow-ws-send",
     "private-transport:allow-ws-close"

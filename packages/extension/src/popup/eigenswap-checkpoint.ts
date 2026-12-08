@@ -1,4 +1,4 @@
-import { inspectEigenBitcoinGraph, readEigenBitcoinCoins, reserveEigenBitcoinLock, recentlySpentInputs, type UnlockedWallet, WalletKeystore } from '@smirk/core';
+import { api, bip84MasterPath, chainProviders, deriveBip84KeyAt, inspectEigenBitcoinGraph, readEigenBitcoinCoins, reserveEigenBitcoinLock, recentlySpentInputs, type UnlockedWallet, WalletKeystore } from '@smirk/core';
 import { approvedFundingSigner, privateChainBitcoinAddress, privateChainPublicKey } from './eigenswap-funding';
 import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
@@ -89,7 +89,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
     const trade = await inspect(id, 3, bytes);
     return { trade, restore: () => inspect(id, 2, bytes) };
   }
-  async function persistFundingRecovery(id:string, wire:string, expectedTxid:string, refundScript:string, payout:string, context:Uint8Array, archive:Uint8Array) {
+  async function persistFundingRecovery(id:string, wire:string, expectedTxid:string, refundScript:string, payout:string, context:Uint8Array, archive:Uint8Array, network:0|2) {
       if (!idPattern.test(id) || !/^[0-9a-f]{64}$/.test(expectedTxid) ||
           !/^0014[0-9a-f]{40}$/.test(refundScript) || wire.length>128000 || !/^(?:[0-9a-f]{2})+$/.test(wire) ||
           !/^[1-9A-HJ-NP-Za-km-z]{95}$/.test(payout) || context.length>208 || context.length<81 || archive.length>limit || archive.length<100) throw Error('Invalid funding recovery record.');
@@ -99,7 +99,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
       const auxLength=new Uint8Array(2);
       new DataView(auxLength.buffer).setUint16(0,context.length);
       // The ordinary wallet is bound to the Bitcoin/Monero mainnet profile.
-      const request=concatBytes(Uint8Array.of(5),hexToBytes(fp),hexToBytes(id),key,Uint8Array.of(0),hexToBytes(refundScript),length,hexToBytes(wire),Uint8Array.of(payout.length),new TextEncoder().encode(payout),auxLength,context,archive);
+      const request=concatBytes(Uint8Array.of(5),hexToBytes(fp),hexToBytes(id),key,Uint8Array.of(network),hexToBytes(refundScript),length,hexToBytes(wire),Uint8Array.of(payout.length),new TextEncoder().encode(payout),auxLength,context,archive);
       key.fill(0);
       try {
         const result=await call(request) as {swap_id?:string;txid?:string}|null;
@@ -138,6 +138,31 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
         return inputs.reduce((total, input) => total + BigInt(input.amount), 0n).toString();
       } finally { await admission.close(); }
     },
+    async isolatedSetupTerms(id:string,signal:AbortSignal) {
+      check();
+      const btc=chainProviders.utxo('btc'),xmr=chainProviders.lws('xmr');
+      const generation=api.getBackendGeneration();
+      const assertCurrent=()=>{
+        check();
+        if(signal.aborted || generation!==api.getBackendGeneration() || chainProviders.utxo('btc')!==btc || chainProviders.lws('xmr')!==xmr)
+          throw Error('The wallet chain selection changed.');
+      };
+      const options={signal,assertCurrent,timeoutMs:10000,maxResponseBytes:16384};
+      const anchor=await api.getBitcoinHeader(0,options);
+      assertCurrent();
+      if(anchor.status!==200 || anchor.data?.height!==0 || !/^[0-9a-f]{160}$/.test(anchor.data.header) ||
+        bytesToHex(sha256(sha256(hexToBytes(anchor.data.header))).reverse())!=='0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206')
+        throw Error('The selected Bitcoin backend must serve the disposable regtest chain.');
+      const [height,monero,fee]=await Promise.all([btc.getHeight(options),xmr.getHeight(options),btc.estimateFee()]);
+      assertCurrent();
+      const tipHeight=height.data?.height,restoreHeight=monero.data?.height;
+      if(height.status!==200 || monero.status!==200 || fee.status!==200 || !tipHeight || !restoreHeight ||
+        !Number.isSafeInteger(tipHeight) || !Number.isSafeInteger(restoreHeight) || fee.data?.model!=='rate-estimate' ||
+        !fee.data.normal || !Number.isFinite(fee.data.normal) || fee.data.normal<=0) throw Error('The selected wallet nodes have incomplete chain or fee data.');
+      const pub=deriveBip84KeyAt(wallet.keys.btc!.accountXpub!,0,0).publicKey;
+      return {fingerprint:fp,id,checkpointKey:recoveryKey(id),refund:privateChainBitcoinAddress(bytesToHex(pub)),payout:wallet.addresses.xmr,
+        returnPath:bip84MasterPath('btc',0,0),tipHeight,restoreHeight,ratePerKvb:Math.ceil(1000*fee.data.normal),assertCurrent};
+    },
     async availableBitcoinFunding() {
       check();
       const lease = await owner.beginUtxoSpend(wallet,'btc');
@@ -173,6 +198,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
         ownershipProofs(): {publicKey:string;signature:string}[];
         commit(expectedTxid:string, finishSetup:(wire:string,txid:string)=>Promise<{archive:Uint8Array;context:Uint8Array}>):Promise<{ok:boolean;txid:string;error?:string}>;
       })=>Promise<T>,
+      network:0|2=0,
     ) {
       check();
       const lease=await owner.beginUtxoSpend(wallet,'btc',signal);
@@ -198,7 +224,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
               const {archive,context}=await finishSetup(wire,txid);
               try {
                 check();lease.assertCurrent();
-                await persistFundingRecovery(terms.swapId,wire,txid,active.plan.eigenLock!.returnScript,reviewedPayout,context,archive);
+                await persistFundingRecovery(terms.swapId,wire,txid,active.plan.eigenLock!.returnScript,reviewedPayout,context,archive,network);
                 await recordRelay(terms.swapId,txid,6);
               } finally {archive.fill(0);context.fill(0);}
             });

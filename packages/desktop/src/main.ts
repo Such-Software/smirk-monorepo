@@ -41,6 +41,8 @@ import type { BrowserStatusController } from '../../extension/src/popup/browser-
 import { installDesktopHttp } from './native-http';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { installEigenOrder, type EigenOrderReport, type OrderInvoke } from '../../extension/src/popup/eigenswap-regtest-panel';
+import { getIdentifier } from '@tauri-apps/api/app';
+import { installEigenSetup } from '../../extension/src/popup/eigenswap-setup';
 import { installEigenQuoteReader, type EigenQuote } from '../../extension/src/popup/eigenswap-quote-panel';
 import { installEigenCheckpointReader } from '../../extension/src/popup/eigenswap-checkpoint';
 import { api } from '@smirk/core';
@@ -147,6 +149,20 @@ async function boot(): Promise<void> {
     await installBrowserController();
     await installDesktopLocalSwaps();
     if (transport !== 'absent') {
+      if(await getIdentifier()==='cash.smirk.wallet.eigen-regtest') installEigenSetup(async(order,handle)=>{
+        type Request=Parameters<typeof handle>[0];
+        const signer=new Channel<{nonce:string;request:Request}>();
+        signer.onmessage=async({nonce,request})=>{
+          let sent=false;
+          const reply=async(value:unknown)=>{
+            if(sent)throw Error('The setup response was already sent.');
+            sent=true;await invoke('plugin:private-transport|eigen_setup_reply',{nonce,value});
+          };
+          try {await handle(request,reply);}
+          catch {if(!sent)await reply(null).catch(()=>{});}
+        };
+        return invoke('plugin:private-transport|eigen_setup',{order,signer});
+      });
       installEigenQuoteReader((address, peer) =>
         invoke<EigenQuote>('plugin:private-transport|eigen_quote', { address, peer }));
     }

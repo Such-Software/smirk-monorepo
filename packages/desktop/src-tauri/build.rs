@@ -76,6 +76,8 @@ fn main() {
                     "set_routes",
                     "fetch",
                     "eigen_quote",
+                    "eigen_setup",
+                    "eigen_setup_reply",
                     "ws_open",
                     "ws_send",
                     "ws_close",

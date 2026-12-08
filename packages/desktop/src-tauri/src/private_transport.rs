@@ -686,6 +686,8 @@ async fn fetch(
     })
 }
 
+mod eigen_setup;
+
 #[derive(Default)]
 struct EigenQuoteInFlight(Mutex<()>);
 
@@ -750,6 +752,7 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
         .setup(|app, _| {
             app.manage(Owner::default());
             app.manage(EigenQuoteInFlight::default());
+            app.manage(eigen_setup::Orders::default());
             app.manage(ws::Sockets::default());
             Ok(())
         })
@@ -762,6 +765,8 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
             set_routes,
             fetch,
             eigen_quote,
+            eigen_setup::eigen_setup,
+            eigen_setup::eigen_setup_reply,
             ws::ws_open,
             ws::ws_send,
             ws::ws_close
