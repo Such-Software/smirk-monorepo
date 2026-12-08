@@ -204,6 +204,10 @@ export function EigenRegtestPanel({recovery,savedId}: {recovery?: EigenCheckpoin
   </details>{!savedId && <EigenMakerPanel call={call} recovery={recovery} />}</>;
 }
 
+export function EigenPrivateMakerPanel({recovery}: {recovery: EigenCheckpointReader}) {
+  return nativeOrder ? <EigenMakerPanel call={nativeOrder} recovery={recovery} /> : null;
+}
+
 function EigenMakerPanel({call,recovery}: {call: OrderInvoke; recovery?: EigenCheckpointReader | undefined}) {
   const [bitcoinAddress, setBitcoinAddress] = useState('');
   const [ordinary, setOrdinary] = useState(Boolean(recovery));

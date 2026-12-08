@@ -22,7 +22,7 @@ import { sameNativeDraftScope, type NativeSwapDraftScope, type NativeSwapDraftPa
 import { atomicToText, parseAmount } from '../format';
 import { makerSettlementContext, makerSweepFeeCap } from '../native-maker-settlement-policy';
 
-import { EigenRegtestPanel } from '../eigenswap-regtest-panel';
+import { EigenPrivateMakerPanel, EigenRegtestPanel } from '../eigenswap-regtest-panel';
 import { EigenMakerInventory, EigenQuotePanel } from '../eigenswap-quote-panel';
 import { EigenRecoveryPanel } from '../eigenswap-recovery-panel';
 import type { EigenCheckpointReader } from '../eigenswap-checkpoint';
@@ -434,7 +434,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   {section!=='saved'&&pairQualified&&<p role="note" data-testid="native-pair-beta" class="native-swap-card"><strong>Beta.</strong> Start small and keep your recovery file.</p>}
   {section!=='saved'&&tradeFixed&&<p data-testid="native-trade-summary" class="native-swap-card">You pay <strong>{fixedPay}</strong> · You receive <strong>{fixedReceive}</strong></p>}
   {section==='my-offers' && pair.id==='btc-xmr' && pays==='privacy' && !tradeFixed && !unlocking && props.eigenRecovery &&
-    <EigenMakerInventory key={props.eigenRecovery.walletId} read={props.eigenRecovery.availableMoneroFunding} />}
+    <Fragment key={props.eigenRecovery.walletId}><EigenMakerInventory read={props.eigenRecovery.availableMoneroFunding} /><EigenPrivateMakerPanel recovery={props.eigenRecovery} /></Fragment>}
   {section==='browse'&&pair.id==='btc-xmr'&&pays==='utxo'&&!tradeFixed&&!unlocking&&<><EigenQuotePanel key={props.eigenRecovery?.walletId ?? 'locked'} funding={props.eigenRecovery?.availableBitcoinFunding} /><EigenRegtestPanel key={props.eigenRecovery?.walletId ?? 'unbound'} recovery={props.eigenRecovery} /></>}
   {message && <p role="alert">{message}</p>}
   {view?.privateDepositObservation&&<textarea data-testid="native-p8-deposit-observation" readOnly value={JSON.stringify(view.privateDepositObservation)} rows={5}/>}

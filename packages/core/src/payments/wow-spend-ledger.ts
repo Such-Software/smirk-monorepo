@@ -1472,6 +1472,17 @@ export class WalletWowSpendGate {
         return fail('original_operation_route');
       const attempt = row.signed.attempts.at(-1);
       if (attempt?.state === 'submitted' || !submitted && attempt) return;
+      if (submitted && attempt?.state === 'unknown') {
+        const evidence = await observeOrdinaryInclusion(session, row);
+        session.current();
+        if (evidence) {
+          const observation = {kind:'confirmed-own' as const, transaction32:txid,
+            sourceAnchor32:evidence.sourceAnchor32, keyImages:row.plan.inputs.map(input => input.keyImage32)};
+          await persistOperationRow(session, {...row, observation}, 'reconcile');
+          session.confirmedOrdinary.add(row.id32);
+        }
+        return;
+      }
       if (submitted) {
         if (!attempt || attempt.state !== 'intent') return fail('attempt_binding');
         await persistOperationRow(session, settleWowBroadcastIntent(row, attempt.id32, 'submitted'), 'broadcast');
