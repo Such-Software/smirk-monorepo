@@ -1,4 +1,4 @@
-//! Encrypted execution journal for an ordinary wallet's private-chain order.
+//! Encrypted execution journal for an ordinary wallet's swap order.
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use eigenswap_core::{
@@ -7,10 +7,11 @@ use eigenswap_core::{
     machine::{Progress, State as Phase, SwapRecord},
     persist::encode_state,
 };
-use eigenswap_regtest::{
-    driver::{Journal, Position},
-    store::StoreError,
-};
+use eigenswap_core::driver::{Journal, Position};
+#[cfg(feature = "eigen-regtest")]
+use eigenswap_regtest::store::StoreError;
+#[cfg(not(feature = "eigen-regtest"))]
+pub(crate) type StoreError = String;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -25,7 +26,11 @@ pub(crate) struct Execution {
     state: Zeroizing<Vec<u8>>,
 }
 fn changed() -> StoreError {
-    StoreError::Unexpected("Saved EigenSwap execution changed. Reopen the wallet.".into())
+    let message = "Saved EigenSwap execution changed. Reopen the wallet.";
+    #[cfg(feature = "eigen-regtest")]
+    { StoreError::Unexpected(message.into()) }
+    #[cfg(not(feature = "eigen-regtest"))]
+    { message.into() }
 }
 impl Execution {
     pub fn open(
@@ -97,6 +102,7 @@ impl Execution {
     }
 }
 impl Journal for Execution {
+    type Error = StoreError;
     fn persist(
         &mut self,
         next: &Phase,

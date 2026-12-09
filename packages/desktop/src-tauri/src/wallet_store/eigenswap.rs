@@ -770,10 +770,10 @@ mod tests {
         let current = checkpoint_command(&reopened, &request(READ, &[])).unwrap();
         assert_eq!(current["stage"], "awaiting-maker-payment");
         assert_eq!(current["funding_recovery"]["payout"], payout);
-        #[cfg(all(unix, feature = "eigen-regtest", feature = "private-transport"))]
+        #[cfg(feature = "private-transport")]
         {
             use crate::wallet_store::eigen_execution::Execution;
-            use eigenswap_regtest::driver::Journal;
+            use eigenswap_core::driver::Journal;
             let store = reopened;
             let (mut first, current) =
                 Execution::open(store.clone(), *wallet, id, key.clone()).unwrap();

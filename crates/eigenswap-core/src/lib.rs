@@ -19,6 +19,7 @@
 pub mod bitcoin;
 pub mod checkpoint;
 pub mod crypto;
+pub mod driver;
 pub mod keys;
 pub mod machine;
 pub mod monero;
