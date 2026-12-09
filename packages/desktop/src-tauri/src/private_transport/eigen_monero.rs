@@ -104,31 +104,43 @@ impl WalletNodes<'_> {
     }
     pub async fn publish_sweep(&self, bytes: &[u8]) -> Result<()> {
         let hash = sweep::transaction_hash(bytes).ok_or_else(bad)?;
-        let response: Value = self
+        if self.sweep_observed(hash, bytes).await? {
+            return Ok(());
+        }
+        let relay: Result<Value> = self
             .post(
                 "wallet/eigenswap/monero_sweep",
                 &json!({"tx_hex":hex::encode(bytes)}),
                 4096,
             )
-            .await?;
-        if response["accepted"] != true {
-            return Err(fail("eigen-monero-relay-unconfirmed"));
+            .await;
+        if self.sweep_observed(hash, bytes).await? {
+            return Ok(());
         }
+        relay?;
+        Err(fail("eigen-monero-relay-unconfirmed"))
+    }
+    async fn sweep_observed(&self, hash: [u8; 32], bytes: &[u8]) -> Result<bool> {
         let reply = self
             .monero(
                 json!({"operation":"transaction","txid":hex::encode(hash)}),
                 2_100_000,
             )
             .await?;
-        let observed = reply["txs"]
-            .as_array()
-            .and_then(|v| v.first())
-            .and_then(|v| v["as_hex"].as_str())
-            .ok_or_else(bad)?;
+        let entries = reply["txs"].as_array();
+        let Some(entry) = entries.and_then(|items| items.first()) else {
+            let missed = reply["missed_tx"].as_array().is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item.as_str() == Some(hex::encode(hash).as_str()))
+            });
+            return if missed { Ok(false) } else { Err(bad()) };
+        };
+        let observed = entry["as_hex"].as_str().ok_or_else(bad)?;
         if hex::decode(observed).map_err(|_| bad())? != bytes {
             return Err(bad());
         }
-        Ok(())
+        Ok(true)
     }
     pub async fn build_sweep(
         &self,
