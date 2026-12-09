@@ -276,7 +276,7 @@ import { ensureWasmInit } from './wasm-init';
 import { setGrinJournalScope, clearGrinJournal } from './grin-tx-journal';
 import { setSendJournalScope, clearSendJournal, recordSend, journalKeyFor } from './send-journal';
 import { checkMemoDeposit } from './thorchain';
-import { openPayLinkInSend, openSendOnDraft } from './send-handoff';
+import { assetSendId, otherUnverifiedPayment, openAssetPayment, openPayLinkInSend, openSendOnDraft } from './send-handoff';
 import { clearPendingPremium } from './premium-pending';
 import { ApprovalApp } from './routes/approval';
 import { AssetDetailRoute } from './routes/asset-detail';
@@ -3338,11 +3338,16 @@ function HomeRouter({
     if (!actionDialog.isCurrent()) throw new Error('The wallet or screen changed while confirmation was open.');
     assertOperationSession(wallet);
   };
-  const openAssetSend = (assetId: string, fresh = false) => {
-    const assetEntry = fresh ? undefined : assetId;
-    void openSendOnDraft(store, { step: 1, startedAt: Date.now(), fields: { fromAssetId: assetId } },
-      `a new ${assetId.toUpperCase()} payment`, question => confirmAction(question, actionDialog.signal), assertDialogCurrent, assetEntry)
-      .then(result => { if (result.refusal) return showMessage(result.refusal, actionDialog.signal); })
+  const paymentScope = { wallet: wallet.fingerprint, server: api.getBaseUrl(), apiStyle: api.getWalletApiStyle() };
+  const openAssetSend = (assetId: string) => {
+    if (assetId === 'grin') {
+      void openSendOnDraft(store, {step: 1, startedAt: Date.now(), fields: {fromAssetId: assetId}},
+        'a new Grin payment', question => confirmAction(question, actionDialog.signal), assertDialogCurrent, assetId)
+        .then(result => { if (result.refusal) return showMessage(result.refusal, actionDialog.signal); })
+        .catch(() => { if (actionDialog.isCurrent()) void showMessage('Could not open the Grin payment.', actionDialog.signal); });
+      return;
+    }
+    void openAssetPayment(store, assetId, paymentScope, assertDialogCurrent)
       .catch(() => { if (actionDialog.isCurrent()) void showMessage('Could not open Send. Check your saved payment before trying again.', actionDialog.signal); });
   };
   const toggleBalancesHidden = () => {
@@ -3386,18 +3391,22 @@ function HomeRouter({
     const sendPreselectedAssetId = route.current.startsWith('home/send/asset/')
       ? route.current.substring('home/send/asset/'.length)
       : undefined;
-    const activeSendAsset = sessionState.wizards.send?.fields.fromAssetId;
-    if (sendPreselectedAssetId && activeSendAsset && activeSendAsset !== sendPreselectedAssetId) {
-      return <div><p>A different payment is saved in Send.</p>
-        <Button onClick={() => openAssetSend(sendPreselectedAssetId)}>Open {sendPreselectedAssetId.toUpperCase()} Send</Button>
-        <Button variant="secondary" onClick={() => void navigate('home/send')}>Review saved payment</Button></div>;
+    const wizardId = sendPreselectedAssetId && sendPreselectedAssetId !== 'grin' ? assetSendId(sessionState.wizards, sendPreselectedAssetId, paymentScope) : 'send';
+    const activeDraft = sessionState.wizards[wizardId];
+    if (!activitySlateId && activeDraft?.fields.paymentScope && canonicalJson(activeDraft.fields.paymentScope) !== canonicalJson(paymentScope)) {
+      return <div><p>This payment belongs to a different wallet or server.</p>
+        <Button onClick={() => void navigate('home')}>Back to wallet</Button></div>;
     }
+    const activeSendAsset = activeDraft?.fields.fromAssetId;
     return (
       <>
       {!activitySlateId && (activeSendAsset === 'wow' || activeSendAsset === 'xmr') &&
         <WowPaymentRecoveryPanel key={activeSendAsset} wallet={wallet} asset={activeSendAsset} />}
       <SendWizard
-        key={activitySlateId ?? sendPreselectedAssetId ?? 'send'}
+        key={activitySlateId ?? wizardId}
+        wizardId={wizardId}
+        paymentScope={paymentScope}
+        canCheckpoint={(asset, wizards) => !otherUnverifiedPayment(wizards, asset, paymentScope.wallet, wizardId)}
         {...(activitySlateId ? { savedGrin: { slateId: activitySlateId, wizardId: activityWizardId(activitySlateId) } } : {})}
         {...(sendPreselectedAssetId ? { initialAssetId: sendPreselectedAssetId } : {})}
         // Filter to assets that are both (a) sendable per registry AND
@@ -3510,6 +3519,10 @@ function HomeRouter({
           return BigInt(parsed.data);
         }}
         onSubmit={async (fields) => {
+          const ownedWizards = (await store.load()).wizards;
+          if (otherUnverifiedPayment(ownedWizards, fields.fromAssetId, paymentScope.wallet, wizardId)) {
+            return { ok: false, error: `Check the unverified ${fields.fromAssetId.toUpperCase()} payment on its original wallet server before sending again.` };
+          }
           if (restoreContext) assertRestoreAssetReady(restoreContext, api, fields.fromAssetId);
           // Build the exclude-set from existing pendingOutgoing
           // entries for this asset so the handler doesn't pick an
@@ -3521,7 +3534,7 @@ function HomeRouter({
           // A THORChain deposit must carry its memo, and must still be the
           // quoted deposit to a live vault. Decide that BEFORE signing: a
           // vault payment without its memo is not a swap and cannot be undone.
-          const preSend = (await store.load()).wizards.send?.fields as
+          const preSend = (await store.load()).wizards[wizardId]?.fields as
             | {
                 pendingContext?: import('@smirk/core').PendingOutgoingContext;
                 pendingContextSeed?: { fromAssetId?: string; toAddress?: string };
@@ -3616,7 +3629,7 @@ function HomeRouter({
             // pendingOutgoing entry would mis-tag a vanilla send
             // as "Swap deposit → XMR (trade …)" and deep-link to
             // the wrong swap. Verify match; drop ctx on mismatch.
-            const sendFields = (await store.load()).wizards.send?.fields as
+            const sendFields = (await store.load()).wizards[wizardId]?.fields as
               | {
                   pendingContext?: import('@smirk/core').PendingOutgoingContext;
                   pendingContextSeed?: { fromAssetId?: string; toAddress?: string };
@@ -3777,14 +3790,14 @@ function HomeRouter({
         }}
         onOpenBackend={(draftId) => {
           void store.update(state => {
-            if (state.wizards.send?.fields.draftId !== draftId || state.wizards.send.step !== 3) return;
-            state.route = { current: 'settings/backend', params: { sendDraft: draftId, sendWallet: wallet.fingerprint,
+            if (state.wizards[wizardId]?.fields.draftId !== draftId || state.wizards[wizardId].step !== 3) return;
+            state.route = { current: 'settings/backend', params: { sendWizard: wizardId, sendAsset: sendPreselectedAssetId ?? null, sendDraft: draftId, sendWallet: wallet.fingerprint,
               sendServer: api.getBaseUrl(), sendApiStyle: api.getWalletApiStyle() } };
           });
         }}
         onCheckActivity={(assetId, startedAt, draftFields) => {
           void store.update((state) => {
-            const draft = state.wizards.send;
+            const draft = state.wizards[wizardId];
             if (draft?.startedAt !== startedAt || draft.fields.fromAssetId !== assetId ||
                 !sendSubmissionUnverified(draft) || canonicalJson(draft.fields) !== draftFields) return;
             state.route = { current: `home/asset/${assetId}`, params: { checkPayment: true } };
@@ -3892,9 +3905,18 @@ function HomeRouter({
 
   if (route.current.startsWith('home/asset/')) {
     const drilldownAssetId = route.current.substring('home/asset/'.length);
+    const recoveryId = assetSendId(sessionState.wizards, drilldownAssetId, paymentScope);
+    const receipt = sessionState.wizards[recoveryId];
+    const unverified = !!receipt && sendSubmissionUnverified(receipt);
+    const otherPayment = otherUnverifiedPayment(sessionState.wizards, drilldownAssetId, paymentScope.wallet, recoveryId);
+    const otherServer = (otherPayment?.fields.paymentScope as { server?: string } | undefined)?.server;
     return (<>
+      {otherServer && otherServer !== paymentScope.server && <p>An unverified {drilldownAssetId.toUpperCase()} payment was started on {otherServer}. Switch to that server in Settings to review it.</p>}
+      {unverified && <div><p>A {drilldownAssetId.toUpperCase()} payment has an unverified outcome.</p>
+        {receipt.fields.paymentScope ? <p>Wallet server: {paymentScope.server}</p> : <p>This older receipt did not record its wallet or server. Check the wallet and server you used for the payment.</p>}
+        <Button onClick={() => openAssetSend(drilldownAssetId)}>Review unverified {drilldownAssetId.toUpperCase()} payment</Button></div>}
       {drilldownAssetId === 'grin' && <Button data-testid="grin-saved-exchanges" onClick={() => { void navigate('home/grin-exchanges'); }}>Saved Slatepack exchanges</Button>}
-      {route.params?.checkPayment === true && (drilldownAssetId === 'xmr' || drilldownAssetId === 'wow') && <WowPaymentRecoveryPanel wallet={wallet} asset={drilldownAssetId} />}
+      {(unverified || route.params?.checkPayment === true) && (drilldownAssetId === 'xmr' || drilldownAssetId === 'wow') && <WowPaymentRecoveryPanel wallet={wallet} asset={drilldownAssetId} />}
       <AssetDetailRoute
         assetId={drilldownAssetId}
         wallet={wallet}
@@ -3902,7 +3924,7 @@ function HomeRouter({
         onRefresh={onRefresh}
         onBack={() => void navigate('home')}
         onSend={() => {
-          openAssetSend(drilldownAssetId, route.params?.checkPayment === true);
+          openAssetSend(drilldownAssetId);
         }}
         onReceive={() => void navigate(`home/receive/asset/${drilldownAssetId}`)}
         {...(drilldownAssetId === 'grin' ? { onOpenGrinSend: async (slateId: string, amount: bigint, signal: AbortSignal) => {

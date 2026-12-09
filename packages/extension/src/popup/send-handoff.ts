@@ -18,6 +18,48 @@ import { SEND_WIZARD_ID, sendShowsReceipt, sendSubmissionUnverified } from '@smi
 /** The route Send renders on. */
 export const SEND_ROUTE = 'home/send';
 
+export interface SendScope { wallet: string; server: string; apiStyle: string }
+
+export function scopedSendId(asset: string, scope: SendScope): string {
+  return 'send-asset:' + JSON.stringify([scope.wallet, scope.server, scope.apiStyle, asset]);
+}
+
+function matchesScope(draft: WizardState, scope: SendScope): boolean {
+  const saved = draft.fields.paymentScope;
+  // Older drafts have no provenance. Keep them in their original shared slot.
+  return saved === undefined || canonicalJson(saved) === canonicalJson(scope);
+}
+
+export function assetSendId(wizards: Record<string, WizardState>, asset: string, scope: SendScope): string {
+  const scoped = scopedSendId(asset, scope);
+  const shared = wizards[SEND_WIZARD_ID];
+  if (shared?.fields.fromAssetId === asset && matchesScope(shared, scope) && !sendShowsReceipt(shared) &&
+      (sendSubmissionUnverified(shared) || !wizards[scoped])) return SEND_WIZARD_ID;
+  return scoped;
+}
+
+export function otherUnverifiedPayment(wizards: Record<string, WizardState>, asset: string, wallet: string, activeId: string): WizardState | undefined {
+  for (const [id, draft] of Object.entries(wizards)) {
+    if (id === activeId || (id !== SEND_WIZARD_ID && !id.startsWith('send-asset:')) ||
+        draft.fields.fromAssetId !== asset || !sendSubmissionUnverified(draft)) continue;
+    const scope = draft.fields.paymentScope as Partial<SendScope> | undefined;
+    if (scope?.wallet === wallet || (!scope && id === SEND_WIZARD_ID)) return draft;
+  }
+  return undefined;
+}
+
+export async function openAssetPayment(store: SessionStateStore, asset: string, scope: SendScope, assertCurrent: () => void): Promise<void> {
+  await store.update(state => {
+    assertCurrent();
+    const id = assetSendId(state.wizards, asset, scope);
+    const current = state.wizards[id];
+    if (!current || sendShowsReceipt(current)) state.wizards[id] = {
+      step: 1, startedAt: Date.now(), fields: { fromAssetId: asset, paymentScope: scope },
+    };
+    state.route = { current: `${SEND_ROUTE}/asset/${asset}` };
+  });
+}
+
 /**
  * True when Send holds something the user typed or chose: a recipient, an
  * amount, or a coin past the chooser. An empty chooser left from an earlier

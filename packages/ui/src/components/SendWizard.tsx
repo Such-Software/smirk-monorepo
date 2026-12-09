@@ -1,4 +1,4 @@
-import type { GrinSessionRef, GrinSessionSummary } from '@smirk/core';
+import type { GrinSessionRef, GrinSessionSummary, WizardState } from '@smirk/core';
 /**
  * SendWizard: Send flow with a Compose step (amount / fee tier / Max
  * sweep) and a separate Review step.
@@ -62,6 +62,7 @@ export interface SendFields extends Record<string, unknown> {
   lastTxid?: string;
   submissionUnverified?: boolean;
   signedTxid?: string;
+  receiptAmount?: string;
   submissionId?: string;
   draftId?: string;
   relayWarning?: string;
@@ -166,6 +167,9 @@ export interface FeeTiers {
 }
 
 export interface SendWizardProps {
+  wizardId?: string;
+  canCheckpoint?: (asset: string, wizards: Readonly<Record<string, WizardState>>) => boolean;
+  paymentScope?: { wallet: string; server: string; apiStyle: string };
   /**
    * Coin to start on, when Send was reached from that coin's detail screen.
    * Ignored if a draft is already in progress, so resuming never retargets.
@@ -336,7 +340,7 @@ const TOTAL_STEPS = SEND_RECEIPT_STEP; // 0=asset 1=address 2=compose 3=review (
 const AUTO_DISMISS_SECS = 12;
 
 export function SendWizard(props: SendWizardProps) {
-  const wizard = useWizard<SendFields>(props.savedGrin?.wizardId ?? WIZARD_ID, {});
+  const wizard = useWizard<SendFields>(props.savedGrin?.wizardId ?? props.wizardId ?? WIZARD_ID, {});
   const fields = wizard.fields;
 
   const [grinLoaded, setGrinLoaded] = useState(false);
@@ -398,6 +402,7 @@ export function SendWizard(props: SendWizardProps) {
     }
     return (
       <DoneStep
+        {...(fields.receiptAmount || (!fields.sweep && fields.amountText) ? { amount: fields.receiptAmount ?? fields.amountText! } : {})}
         {...(!unverified && fields.lastTxid ? { txid: fields.lastTxid } : {})}
         {...(unverified && assetId && startedAt !== undefined && props.onCheckActivity
           ? { onCheckActivity: () => props.onCheckActivity?.(assetId, startedAt, canonicalJson(fields)) } : {})}
@@ -528,8 +533,8 @@ export function SendWizard(props: SendWizardProps) {
                     checkpointed = await wizard.goToStep(TOTAL_STEPS, {
                       fromStep: step,
                       startedAt,
-                      matches: matchesDraft,
-                      patch: { submissionId, submissionUnverified: true, signedTxid, lastTxid: '', relayWarning: '' },
+                      matches: (current, wizards) => matchesDraft(current) && (props.canCheckpoint?.(fields.fromAssetId!, wizards) ?? true),
+                      patch: { ...(props.paymentScope ? {paymentScope:props.paymentScope} : {}), submissionId, submissionUnverified: true, signedTxid, lastTxid: '', relayWarning: '' },
                     });
                     if (!checkpointed) throw new Error('The Send draft changed. Review the payment again.');
                   },
@@ -540,7 +545,9 @@ export function SendWizard(props: SendWizardProps) {
                     startedAt,
                     matches: checkpointed ? (current) => current.submissionId === submissionId : matchesDraft,
                     patch: {
+                      ...(props.paymentScope ? {paymentScope:props.paymentScope} : {}),
                       submissionUnverified: !result.ok,
+                      ...(result.ok && result.amountAtomic !== undefined && fields.fromAssetId ? {receiptAmount: formatAmount(result.amountAtomic, fields.fromAssetId)} : {}),
                       lastTxid: result.ok ? result.txid : '',
                       relayWarning: result.ok ? '' : result.relayWarning ?? '',
                     },
@@ -1727,7 +1734,7 @@ function Review({
         <PrimaryButton testid="send-review-open-backend" onClick={onOpenBackend}>Choose wallet server</PrimaryButton>
       ) : (
         <PrimaryButton testid="send-review-submit" disabled={submitting || !canSend} onClick={handleSubmit}>
-          {submitting ? `Processing ${sweep ? 'your available balance in' : amountText} ${asset.ticker}…` : sweep ? 'Send Max 🔓' : 'Send 🔓'}
+          {submitting ? `Preparing ${sweep ? 'your available balance in' : amountText} ${asset.ticker}…` : sweep ? 'Send Max 🔓' : 'Send 🔓'}
         </PrimaryButton>
       )}
     </div>
@@ -2130,6 +2137,7 @@ function GrinExchange(props: GrinExchangeProps) {
 
 export function DoneStep({
   txid: reportedTxid,
+  amount,
   relayWarning,
   signedTxid,
   assetId,
@@ -2137,6 +2145,7 @@ export function DoneStep({
   onCheckActivity,
 }: {
   txid?: string;
+  amount?: string;
   relayWarning?: string;
   signedTxid?: string;
   assetId?: string;
@@ -2199,6 +2208,7 @@ export function DoneStep({
     <div style={{ textAlign: 'center', padding: '24px 16px' }}>
       {txid && <div style={{ fontSize: 40 }}>✓</div>}
       <div style={{ fontSize: 16, fontWeight: 600, marginTop: 8 }}>{headline}</div>
+      {assetId && <div>{amount ? amount + ' ' : ''}{assetId.toUpperCase()}</div>}
       {sublabel && (
         <div
           style={{
@@ -2319,7 +2329,7 @@ export function DoneStep({
         </div>
       )}
       <PrimaryButton testid={onCheckActivity ? "send-check-activity" : "send-done-close"} onClick={onCheckActivity ?? onClose}>
-        {onCheckActivity ? 'Check Activity' : autoDismiss && secondsLeft > 0 ? `Done (${secondsLeft})` : 'Done'}
+        {onCheckActivity ? 'Check payment status' : autoDismiss && secondsLeft > 0 ? `Done (${secondsLeft})` : 'Done'}
       </PrimaryButton>
       {autoDismiss && secondsLeft > 0 && (
         <button

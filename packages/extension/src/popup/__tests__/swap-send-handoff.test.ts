@@ -29,7 +29,7 @@ import { parseAmount } from '../format';
 import {
   SEND_ROUTE,
   openPayLinkInSend,
-  openSendOnDraft,
+  assetSendId, openAssetPayment, otherUnverifiedPayment, scopedSendId,
   sendDraftInProgress,
   sendGrinExchangeInFlight,
 } from '../send-handoff';
@@ -618,24 +618,48 @@ test('handoff refusal waits for its asynchronous in-app message',async()=>{
  await shown.promise;assert.equal(done,false);message.resolve();assert.equal(await opening,false);
 });
 
-test('asset-detail XMR Send replaces a failed WOW review only after consent and preserves uncertain payments', async () => {
-  const old = { step: 3, startedAt: 10, fields: { fromAssetId: 'wow', toAddress: 'fixture', amountText: '13.37' } };
-  const next = { step: 1, startedAt: 20, fields: { fromAssetId: 'xmr' } };
-  const store = new SessionStateStore(new ChromeLikeStorage());
-  await store.update(s => { s.wizards.send = old; s.route = { current: 'home/asset/xmr' }; });
-  const open = (agree: boolean) => openSendOnDraft(store, next, 'a new XMR payment', () => agree, () => {}, 'xmr');
-  assert.equal((await open(false)).opened, false);
-  assert.deepEqual((await store.load()).wizards.send, old);
-  assert.equal((await open(true)).opened, true);
-  assert.deepEqual((await store.load()).wizards.send, next);
-  assert.equal((await store.load()).route.current, 'home/send/asset/xmr');
-  await store.update(s => { s.wizards.send = { ...old, step: 4, fields: { ...old.fields, submissionUnverified: true } }; });
-  const before = (await store.load()).wizards.send;
-  assert.match((await open(true)).refusal ?? '', /unverified WOW payment/);
-  assert.deepEqual((await store.load()).wizards.send, before);
-  await store.update(s => { s.wizards.send = { ...old, fields: { ...old.fields, fromAssetId: 'xmr' } }; });
-  const same = (await store.load()).wizards.send;
-  assert.equal((await open(false)).opened, true);
-  assert.deepEqual((await store.load()).wizards.send, same);
-  store.destroy();
+test('asset sends keep different-coin drafts and unverified receipts across concurrent windows and reopen', async () => {
+  const storage = new ChromeLikeStorage();
+  const store = new SessionStateStore(storage);
+  const other = await secondWindow(storage);
+  const scope = { wallet: 'wallet-a', server: 'https://server-a.test', apiStyle: 'namespaced' };
+  const old = { step: 4, startedAt: 10, fields: { fromAssetId: 'wow', signedTxid: 'ab'.repeat(32), submissionUnverified: true } };
+  for (const prior of [old, { ...old, fields: { ...old.fields, paymentScope: scope } }]) {
+    await store.update(s => { s.wizards = { send: prior }; });
+    await Promise.all([openAssetPayment(store, 'xmr', scope, () => {}), openAssetPayment(other, 'btc', scope, () => {})]);
+    const reopened = new SessionStateStore(storage);
+    const { wizards } = await reopened.load();
+    assert.deepEqual(wizards.send, prior);
+    assert.equal(assetSendId(wizards, 'wow', scope), 'send');
+    assert.equal(wizards[scopedSendId('btc', scope)]?.step, 1);
+    assert.deepEqual(wizards[scopedSendId('xmr', scope)]?.fields, { fromAssetId:'xmr', paymentScope: scope });
+    if ('paymentScope' in prior.fields) {
+      for (const different of [{ ...scope, wallet: 'wallet-b' }, { ...scope, server: 'https://server-b.test' }]) {
+        assert.notEqual(assetSendId(wizards, 'wow', different), 'send');
+        assert.equal(Boolean(otherUnverifiedPayment(wizards, 'wow', different.wallet, scopedSendId('wow', different))), different.wallet === scope.wallet);
+        assert.equal(otherUnverifiedPayment(wizards, 'xmr', different.wallet, scopedSendId('xmr', different)), undefined);
+      }
+    }
+    await openAssetPayment(reopened, 'wow', scope, () => {});
+    assert.deepEqual((await reopened.load()).wizards.send, prior);
+    reopened.destroy();
+  }
+  other.destroy(); store.destroy();
+});
+
+test('two windows cannot checkpoint different drafts for the same wallet and coin at once', async () => {
+  const storage = new ChromeLikeStorage();
+  const first = new SessionStateStore(storage), second = await secondWindow(storage);
+  const scope = { wallet: 'wallet-a', server: 'https://server-a.test', apiStyle: 'namespaced' };
+  const scopedId = scopedSendId('xmr', scope);
+  await first.update(state => {
+    for (const id of ['send', scopedId]) state.wizards[id] = { step: 3, startedAt: 15, fields: { fromAssetId: 'xmr', paymentScope: scope } };
+  });
+  const checkpoint = (store: SessionStateStore, id: string) => new Wizard(store, id, {}).goToStep(4, {
+    fromStep: 3, startedAt: 15, patch: { submissionUnverified: true },
+    matches: (_fields, wizards) => !otherUnverifiedPayment(wizards, 'xmr', scope.wallet, id),
+  });
+  const outcomes = await Promise.all([checkpoint(first, 'send'), checkpoint(second, scopedId)]);
+  assert.deepEqual(outcomes.sort(), [false, true]);
+  first.destroy(); second.destroy();
 });

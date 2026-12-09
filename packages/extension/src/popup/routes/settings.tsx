@@ -445,10 +445,12 @@ export function SettingsRouter({
           void store.update(state => {
             if (state.route.current !== 'settings/backend') return;
             const params = state.route.params;
-            const sameDraft = typeof params?.sendDraft === 'string' && params.sendDraft === state.wizards.send?.fields.draftId &&
-              state.wizards.send.step === 3 && params.sendWallet === wallet.fingerprint &&
+            const id = typeof params?.sendWizard === 'string' ? params.sendWizard : 'send';
+            const saved = state.wizards[id];
+            const sameDraft = typeof params?.sendDraft === 'string' && params.sendDraft === saved?.fields.draftId &&
+              saved?.step === 3 && params.sendWallet === wallet.fingerprint &&
               params.sendServer === api.getBaseUrl() && params.sendApiStyle === api.getWalletApiStyle();
-            state.route = { current: sameDraft ? 'home/send' : 'settings', params: {} };
+            state.route = { current: sameDraft ? (typeof params?.sendAsset === 'string' ? `home/send/asset/${params.sendAsset}` : 'home/send') : 'settings', params: {} };
           });
         }}
       />

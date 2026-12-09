@@ -747,7 +747,7 @@ test('a pending XMR send names the amount and coin and rejects repeated clicks',
   click(button); click(button); await settle();
   assert.equal(m.submits.length, 1);
   assert.ok(isDisabled(sendButton(m)));
-  assert.match(m.root.textContent, /Processing 0.013 XMR/);
+  assert.match(m.root.textContent, /Preparing 0.013 XMR/);
   pending.resolve({ ok: false, error: 'No XMR was sent.' }); await settle();
   assert.match(m.root.textContent, /No XMR was sent/);
 });
@@ -823,7 +823,7 @@ test('an uncertain broadcast retires the open send draft with an unverified rece
   assert.equal(m.submits.length, 1);
   assert.equal(shown(m.root, 'send-review-submit'), false);
   assert.match(m.root.textContent, /Payment status unknown/);
-  assert.match(m.root.textContent, /Check Activity/);
+  assert.match(m.root.textContent, /Check payment status/);
   assert.match(m.root.textContent, /did not return a transaction ID/);
   assert.doesNotMatch(m.root.textContent, /relay reported a warning/);
   assert.doesNotMatch(m.root.textContent, /Open in Explorer/);
