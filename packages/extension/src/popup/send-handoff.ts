@@ -71,13 +71,19 @@ export async function openSendOnDraft(
   what: string,
   confirmReplace: (question: string) => boolean | Promise<boolean>,
   assertCurrent: () => void = () => {},
+  assetEntry?: string,
 ): Promise<SendHandoff> {
   assertCurrent();
   const before = (await store.load()).wizards[SEND_WIZARD_ID];
   assertCurrent();
   const snapshot = canonicalJson(before ?? null);
-  if (sendGrinExchangeInFlight(before)) return { opened: false, refusal: grinExchangeRefusal(what) };
-  const asked = sendDraftInProgress(before);
+  const resume = !!assetEntry && before?.fields.fromAssetId === assetEntry && !sendShowsReceipt(before);
+  if (assetEntry && !resume && before && sendSubmissionUnverified(before)) {
+    const coin = String(before.fields.fromAssetId).toUpperCase();
+    return { opened: false, refusal: `Check the unverified ${coin} payment in Send before starting a ${assetEntry.toUpperCase()} payment.` };
+  }
+  if (!resume && sendGrinExchangeInFlight(before)) return { opened: false, refusal: grinExchangeRefusal(what) };
+  const asked = !resume && sendDraftInProgress(before);
   const question = before && sendSubmissionUnverified(before)
     ? `The previous submission is unverified. Replace its Send screen with ${what}?`
     : `You have a Send draft in progress. Replace it with ${what}?`;
@@ -89,12 +95,12 @@ export async function openSendOnDraft(
     await store.update((s) => {
       assertCurrent();
       const now = s.wizards[SEND_WIZARD_ID];
-      if (sendGrinExchangeInFlight(now)) throw new SendChanged(grinExchangeRefusal(what));
+      if (!resume && sendGrinExchangeInFlight(now)) throw new SendChanged(grinExchangeRefusal(what));
       if (canonicalJson(now ?? null) !== snapshot) {
         throw new SendChanged(`Send changed while ${what} was opening. Nothing was replaced; try again.`);
       }
-      s.wizards[SEND_WIZARD_ID] = draft;
-      s.route = { current: SEND_ROUTE };
+      if (!resume) s.wizards[SEND_WIZARD_ID] = draft;
+      s.route = { current: assetEntry ? `${SEND_ROUTE}/asset/${assetEntry}` : SEND_ROUTE };
     });
   } catch (e) {
     if (e instanceof SendChanged) return { opened: false, refusal: e.message };

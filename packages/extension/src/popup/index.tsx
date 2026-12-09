@@ -206,7 +206,7 @@ import { readPendingUtxoHistory } from './pending-utxo-history';
 import { send } from './send-handler';
 import { WowPaymentRecoveryPanel } from './wow-payment-recovery-panel';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
-import { confirmAction, useActionDialogScope } from './action-dialog';
+import { confirmAction, showMessage, useActionDialogScope } from './action-dialog';
 import { bootstrapAuthInExtension } from './jobs/bootstrap-in-extension';
 import { canHostOnboarding, onboardingUrl, openOnboardingTab } from './onboarding-surface';
 import { isActionPopup } from './surface';
@@ -3338,6 +3338,13 @@ function HomeRouter({
     if (!actionDialog.isCurrent()) throw new Error('The wallet or screen changed while confirmation was open.');
     assertOperationSession(wallet);
   };
+  const openAssetSend = (assetId: string, fresh = false) => {
+    const assetEntry = fresh ? undefined : assetId;
+    void openSendOnDraft(store, { step: 1, startedAt: Date.now(), fields: { fromAssetId: assetId } },
+      `a new ${assetId.toUpperCase()} payment`, question => confirmAction(question, actionDialog.signal), assertDialogCurrent, assetEntry)
+      .then(result => { if (result.refusal) return showMessage(result.refusal, actionDialog.signal); })
+      .catch(() => { if (actionDialog.isCurrent()) void showMessage('Could not open Send. Check your saved payment before trying again.', actionDialog.signal); });
+  };
   const toggleBalancesHidden = () => {
     void store.update((s) => {
       s.ui.balanceHidden = !s.ui.balanceHidden;
@@ -3379,12 +3386,18 @@ function HomeRouter({
     const sendPreselectedAssetId = route.current.startsWith('home/send/asset/')
       ? route.current.substring('home/send/asset/'.length)
       : undefined;
+    const activeSendAsset = sessionState.wizards.send?.fields.fromAssetId;
+    if (sendPreselectedAssetId && activeSendAsset && activeSendAsset !== sendPreselectedAssetId) {
+      return <div><p>A different payment is saved in Send.</p>
+        <Button onClick={() => openAssetSend(sendPreselectedAssetId)}>Open {sendPreselectedAssetId.toUpperCase()} Send</Button>
+        <Button variant="secondary" onClick={() => void navigate('home/send')}>Review saved payment</Button></div>;
+    }
     return (
       <>
-      <WowPaymentRecoveryPanel wallet={wallet} />
-      <WowPaymentRecoveryPanel wallet={wallet} asset="xmr" />
+      {!activitySlateId && (activeSendAsset === 'wow' || activeSendAsset === 'xmr') &&
+        <WowPaymentRecoveryPanel key={activeSendAsset} wallet={wallet} asset={activeSendAsset} />}
       <SendWizard
-        key={activitySlateId ?? 'send'}
+        key={activitySlateId ?? sendPreselectedAssetId ?? 'send'}
         {...(activitySlateId ? { savedGrin: { slateId: activitySlateId, wizardId: activityWizardId(activitySlateId) } } : {})}
         {...(sendPreselectedAssetId ? { initialAssetId: sendPreselectedAssetId } : {})}
         // Filter to assets that are both (a) sendable per registry AND
@@ -3889,9 +3902,7 @@ function HomeRouter({
         onRefresh={onRefresh}
         onBack={() => void navigate('home')}
         onSend={() => {
-          if (route.params?.checkPayment !== true) { void navigate(`home/send/asset/${drilldownAssetId}`); return; }
-          void openSendOnDraft(store, { step: 1, startedAt: Date.now(), fields: { fromAssetId: drilldownAssetId } },
-            'a new draft', (question) => confirmAction(question, actionDialog.signal), assertDialogCurrent);
+          openAssetSend(drilldownAssetId, route.params?.checkPayment === true);
         }}
         onReceive={() => void navigate(`home/receive/asset/${drilldownAssetId}`)}
         {...(drilldownAssetId === 'grin' ? { onOpenGrinSend: async (slateId: string, amount: bigint, signal: AbortSignal) => {

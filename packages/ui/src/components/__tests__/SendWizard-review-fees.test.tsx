@@ -738,6 +738,20 @@ test('Review: two clicks dispatched in the same task submit once', async () => {
   assert.equal(m.submits.length, 2, 'a later press after the first one finished is allowed');
 });
 
+test('a pending XMR send names the amount and coin and rejects repeated clicks', async () => {
+  const pending = deferred<SendSubmitResult>();
+  const m = await mount(3, { fromAssetId: 'xmr', toAddress: DESTINATION, amountText: '0.013', feeTier: 'normal' },
+    undefined, undefined, undefined, () => pending.promise);
+  m.estimates.calls[0]!.resolve(3000n); await settle();
+  const button = sendButton(m);
+  click(button); click(button); await settle();
+  assert.equal(m.submits.length, 1);
+  assert.ok(isDisabled(sendButton(m)));
+  assert.match(m.root.textContent, /Processing 0.013 XMR/);
+  pending.resolve({ ok: false, error: 'No XMR was sent.' }); await settle();
+  assert.match(m.root.textContent, /No XMR was sent/);
+});
+
 test('legacy recipients reach Compose and Review, including Max with recipient-aware sizing', async () => {
   const { estimateP2wpkhVsize, utxoRecipientOutputBytes } = await import('@smirk/core');
   for (const destination of ['1BoatSLRHtKNngkdXEeobR76b53LETtpyT', '3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy']) {
@@ -841,7 +855,7 @@ test('closing during a broadcast leaves an unverified checkpoint before its repl
     return reply.promise;
   });
   click(sendButton(m)); await settle();
-  assert.match(m.root.textContent, /Submitting payment/);
+  assert.match(m.root.textContent, /Submitting 0\.0001 BTC/);
   assert.deepEqual(m.submits, [applyRelayFloor(TIERS.normal!)]);
   const saved = (await m.store.load()).wizards.send!;
   assert.equal(saved.step, 4);

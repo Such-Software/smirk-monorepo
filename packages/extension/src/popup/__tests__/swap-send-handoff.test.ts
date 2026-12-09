@@ -29,6 +29,7 @@ import { parseAmount } from '../format';
 import {
   SEND_ROUTE,
   openPayLinkInSend,
+  openSendOnDraft,
   sendDraftInProgress,
   sendGrinExchangeInFlight,
 } from '../send-handoff';
@@ -615,4 +616,26 @@ test('handoff refusal waits for its asynchronous in-app message',async()=>{
  const message=deferred<void>(),shown=deferred<void>();let done=false;
  const opening=swapOpenSendHandler(store,{confirm:async()=>true,alert:()=>{shown.resolve();return message.promise;}})(TROCADOR_DEPOSIT).then(value=>{done=true;return value;});
  await shown.promise;assert.equal(done,false);message.resolve();assert.equal(await opening,false);
+});
+
+test('asset-detail XMR Send replaces a failed WOW review only after consent and preserves uncertain payments', async () => {
+  const old = { step: 3, startedAt: 10, fields: { fromAssetId: 'wow', toAddress: 'fixture', amountText: '13.37' } };
+  const next = { step: 1, startedAt: 20, fields: { fromAssetId: 'xmr' } };
+  const store = new SessionStateStore(new ChromeLikeStorage());
+  await store.update(s => { s.wizards.send = old; s.route = { current: 'home/asset/xmr' }; });
+  const open = (agree: boolean) => openSendOnDraft(store, next, 'a new XMR payment', () => agree, () => {}, 'xmr');
+  assert.equal((await open(false)).opened, false);
+  assert.deepEqual((await store.load()).wizards.send, old);
+  assert.equal((await open(true)).opened, true);
+  assert.deepEqual((await store.load()).wizards.send, next);
+  assert.equal((await store.load()).route.current, 'home/send/asset/xmr');
+  await store.update(s => { s.wizards.send = { ...old, step: 4, fields: { ...old.fields, submissionUnverified: true } }; });
+  const before = (await store.load()).wizards.send;
+  assert.match((await open(true)).refusal ?? '', /unverified WOW payment/);
+  assert.deepEqual((await store.load()).wizards.send, before);
+  await store.update(s => { s.wizards.send = { ...old, fields: { ...old.fields, fromAssetId: 'xmr' } }; });
+  const same = (await store.load()).wizards.send;
+  assert.equal((await open(false)).opened, true);
+  assert.deepEqual((await store.load()).wizards.send, same);
+  store.destroy();
 });

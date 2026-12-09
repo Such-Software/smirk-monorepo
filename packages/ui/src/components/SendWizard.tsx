@@ -392,7 +392,10 @@ export function SendWizard(props: SendWizardProps) {
     const unverified = sendSubmissionUnverified({ step, fields, startedAt: wizard.startedAt ?? 0 });
     const assetId = fields.fromAssetId;
     const { startedAt } = wizard;
-    if (unverified && submitting) return <FullPageStatus>Submitting payment…</FullPageStatus>;
+    if (unverified && submitting && assetId) {
+      const amount = fields.sweep ? 'up to your available balance in' : fields.amountText ?? '';
+      return <FullPageStatus>Submitting {amount} {assetId.toUpperCase()}…</FullPageStatus>;
+    }
     return (
       <DoneStep
         {...(!unverified && fields.lastTxid ? { txid: fields.lastTxid } : {})}
@@ -1724,7 +1727,7 @@ function Review({
         <PrimaryButton testid="send-review-open-backend" onClick={onOpenBackend}>Choose wallet server</PrimaryButton>
       ) : (
         <PrimaryButton testid="send-review-submit" disabled={submitting || !canSend} onClick={handleSubmit}>
-          {submitting ? 'Sending…' : sweep ? 'Send Max 🔓' : 'Send 🔓'}
+          {submitting ? `Processing ${sweep ? 'your available balance in' : amountText} ${asset.ticker}…` : sweep ? 'Send Max 🔓' : 'Send 🔓'}
         </PrimaryButton>
       )}
     </div>

@@ -630,7 +630,7 @@ async function sendXmrWow(
     const walletSignal = walletKeystore.captureSessionSignal(wallet);
     const signal = feeScope.signal ? AbortSignal.any([walletSignal, feeScope.signal]) : walletSignal;
     if (!await prefetchPublicXmrDecoys(api, signal, feeScope.current)) {
-      return { ok: false, error: 'Could not fetch Monero decoys. Try again in a moment.' };
+      return { ok: false, error: 'No XMR was sent. Your wallet server couldn’t load the payment data. Wait a moment and try again.' };
     }
   }
   let admission = await enterOrdinaryPrivacySpend(wallet, asset, feeScope.signal).catch(error => {
@@ -1181,7 +1181,8 @@ export async function send(
       ? `Saved ${symbol} payment history has reached its limit. New payments are unavailable; unfinished saved payments can still be reviewed.`
       : error instanceof WowLedgerRefusal && error.cause === 'enrollment_password_unlock_required'
       ? `Lock Smirk, then unlock it with your password and try the ${symbol} payment again.`
-      : error instanceof WowLedgerRefusal ? error.message : `${symbol} payment unavailable: unlock the wallet and check its saved payment records.` };}
+      : error instanceof WowLedgerRefusal && error.cause === 'ordinary_query_unavailable' ? error.message
+      : `${symbol} payment unavailable. Check Activity before trying again.` };}
     if (fields.fromAssetId !== 'ltc'&&fields.fromAssetId!=='btc') throw error;
     if (error instanceof LtcLedgerRefusal && error.cause === 'enrollment_password_unlock_required')
       return { ok: false, error: 'Unlock the wallet with its password to set up payment protection for this asset.' };
