@@ -1,4 +1,4 @@
-import {canSetup, submitIsolatedEigenSetup, type EigenFinalReview} from './eigenswap-setup';
+import {canSetup, submitEigenSetup, type EigenFinalReview} from './eigenswap-setup';
 import type {EigenCheckpointReader} from './eigenswap-checkpoint';
 import { useEffect,useRef,useState } from 'preact/hooks';
 import { atomicToText } from './format';
@@ -63,7 +63,7 @@ export function EigenQuotePanel({funding,reader}: {funding?: (()=>Promise<string
       event.preventDefault();
       void requestQuote();
     }}>
-      <p>Enter the address and peer ID from your maker listing. Quote inspection uses Tor and cannot start a trade.</p>
+      <p>Enter the address and peer ID from your maker listing. Quotes and order negotiation use Tor. Review the maker and fees before confirming the Bitcoin lock.</p>
       <label>Maker multiaddress<input value={address} maxLength={512} disabled={busy}
         onInput={event => { setAddress(event.currentTarget.value); setQuote(null); setError(''); }} required /></label>
       <label>Maker peer ID<input value={peer} maxLength={128} disabled={busy}
@@ -84,16 +84,16 @@ export function EigenQuotePanel({funding,reader}: {funding?: (()=>Promise<string
             const signal=abort.signal;
             try {
               if(!/^[1-9][0-9]*$/.test(amount)||!/^[1-9][0-9]*$/.test(fee))throw Error('Enter whole satoshi for the amount and fee.');
-              const result=await submitIsolatedEigenSetup(reader,address.trim(),peer.trim(),quote,Number(amount),Number(fee),signal,terms=>
+              const result=await submitEigenSetup(reader,address.trim(),peer.trim(),quote,Number(amount),Number(fee),signal,terms=>
                 new Promise(resolve=>{const cancel=()=>resolve(false);signal.addEventListener('abort',cancel,{once:true});
                   setDecision({terms,resolve:yes=>{signal.removeEventListener('abort',cancel);resolve(yes);}});}));
               setStage('Bitcoin lock submitted · '+result.txid+' · Saved swap '+result.id);
               // Run a bounded first pass. Further progress continues when this swap is reopened.
               try {const current=await reader.resumeOrdinary(result.id);setStage(current.stage.replaceAll('-',' ')+' · Saved swap '+result.id);}
               catch {setStage('Bitcoin lock submitted. Open saved swap '+result.id+' to continue settlement.');}
-            }catch(cause){setStage('');setError(cause instanceof Error?cause.message:'The isolated order could not complete.');}
+            }catch(cause){setStage('');setError(cause instanceof Error?cause.message:'The order could not complete. Open Saved eigenswaps to check its state.');}
             finally{clearTimeout(timeout);controller.current=null;setDecision(null);setBusy(false);}
-          }}>Review isolated swap</button>
+          }}>Review swap</button>
           {stage && <p role="status">{stage}</p>}
           {decision && <div><p>Lock {decision.terms.principal} sat for {atomicToText(decision.terms.xmr,'xmr')} XMR. Lock fee {decision.terms.fee} sat. Deposit {decision.terms.deposit} sat.</p>
             <p>Bitcoin path fees (sat) · redeem {decision.terms.redeemFee}, refund {decision.terms.refundFee}, early refund {decision.terms.earlyRefundFee}, punish {decision.terms.punishFee}.</p>

@@ -629,6 +629,7 @@ impl<'a> CheckpointJournal<'a> {
 }
 
 impl crate::driver::Journal for CheckpointJournal<'_> {
+    type Error = StoreError;
     fn funding_script(&self) -> Option<&[u8]> {
         Some(&self.funding_script)
     }
