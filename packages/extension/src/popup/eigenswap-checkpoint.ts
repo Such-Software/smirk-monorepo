@@ -129,6 +129,16 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
       const {approvePrivateMaker} = await import('./eigenswap-maker-funding');
       return approvePrivateMaker(owner, wallet, terms);
     },
+    async approveMakerOffer(id: string, amount: string, bitcoinSat: string) {
+      if (!idPattern.test(id)) throw Error('Invalid maker offer ID.');
+      check();
+      const terms = {amount, bitcoinSat, payout: wallet.addresses.btc, walletAddress: wallet.addresses.xmr};
+      const {approveWalletMaker} = await import('./eigenswap-maker-funding');
+      const sign = await approveWalletMaker(owner, wallet, terms);
+      const domain = new TextEncoder().encode('Smirk/eigenswap/maker-custody/v1\0');
+      const custodyKey = hkdf(sha256, check(), hexToBytes(fp), concatBytes(domain, hexToBytes(id)), 32);
+      return {terms, sign, custodyKey};
+    },
     async availableMoneroFunding() {
       check();
       const {store} = await import('./singletons');

@@ -1,3 +1,4 @@
+import './_chrome-stub';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -56,4 +57,14 @@ test('the desktop reader opens the Rust fixture with a wallet- and swap-specific
   await assert.rejects(reader.folder!('choose'), /locked/);
   await assert.rejects(checked.restore(), /locked/);
   assert.equal(calls, 4);
+});
+
+test('maker approval requires the unlocked wallet payout and a positive amount before authorizing', async () => {
+  const {approveWalletMaker} = await import('../eigenswap-maker-funding');
+  const wallet = {addresses:{btc:'wallet-payout',xmr:'wallet-inventory'}} as UnlockedWallet;
+  const owner = {} as WalletKeystore;
+  const terms = {amount:'1000',bitcoinSat:'5',payout:wallet.addresses.btc,walletAddress:wallet.addresses.xmr};
+  await assert.rejects(approveWalletMaker(owner,wallet,{...terms,payout:'other-payout'}), /unlocked wallet/);
+  await assert.rejects(approveWalletMaker(owner,wallet,{...terms,walletAddress:'other-inventory'}), /unlocked Monero wallet/);
+  await assert.rejects(approveWalletMaker(owner,wallet,{...terms,amount:'0'}), /amounts/);
 });

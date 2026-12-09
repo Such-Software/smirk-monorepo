@@ -3,7 +3,6 @@ import { admitControlledSend, controlledFeePlanDigest, type DurableSendSink } fr
 import { concatBytes, hexToBytes } from '@noble/hashes/utils';
 import { enterOrdinaryPrivacySpend } from './ordinary-wow-enrollment';
 import { authorizeSwapSettlement } from './operation-auth';
-import { store } from './singletons';
 
 interface MakerOutput {
   globalIndex: number;
@@ -28,23 +27,34 @@ const maximumFee = 3_000_000_000n;
 const encoder = new TextEncoder();
 const positive = (field: string) => /^[1-9][0-9]{0,19}$/.test(field) && BigInt(field) <= 0xffff_ffff_ffff_ffffn;
 
-/** A test offer approves exactly one chain-verified shared-address payment. */
+/** Fixture entry point restricted to a local backend and regtest payout. */
 export async function approvePrivateMaker(owner: WalletKeystore, wallet: UnlockedWallet, terms: MakerTerms): Promise<MakerWalletSigner> {
-  const backend = api.getBaseUrl(), generation = api.getBackendGeneration();
-  const url = new URL(backend);
+  const url = new URL(api.getBaseUrl());
   if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || !['http:', 'https:'].includes(url.protocol) ||
-      url.username || url.password || !positive(terms.amount) || !positive(terms.bitcoinSat) ||
-      terms.walletAddress !== wallet.addresses.xmr || !terms.payout.startsWith('bcrt1'))
+      url.username || url.password || !terms.payout.startsWith('bcrt1'))
     throw Error('Select the loopback private-chain wallet server and review the offer again.');
+  return approveMaker(owner, wallet, terms, 'Regtest');
+}
+
+/** The release wallet receives Bitcoin only at its own payout address. */
+export async function approveWalletMaker(owner: WalletKeystore, wallet: UnlockedWallet, terms: MakerTerms): Promise<MakerWalletSigner> {
+  if (terms.payout !== wallet.addresses.btc) throw Error('Choose the unlocked wallet’s Bitcoin address.');
+  return approveMaker(owner, wallet, terms, 'Mainnet');
+}
+
+async function approveMaker(owner: WalletKeystore, wallet: UnlockedWallet, terms: MakerTerms, network: 'Mainnet' | 'Regtest'): Promise<MakerWalletSigner> {
+  if (!positive(terms.amount) || !positive(terms.bitcoinSat) || terms.walletAddress !== wallet.addresses.xmr)
+    throw Error('Review the amounts and the unlocked Monero wallet.');
+  const backend = api.getBaseUrl(), generation = api.getBackendGeneration();
   const signal = owner.captureSessionSignal(wallet);
   const current = () => {
     owner.assertUnlockedWallet(wallet);
     if (signal.aborted || backend !== api.getBaseUrl() || generation !== api.getBackendGeneration())
-      throw Error('The selected wallet or private-chain server changed.');
+      throw Error('The selected wallet or server changed.');
   };
   current();
   const amount = terms.amount, address = terms.walletAddress;
-  await authorizeSwapSettlement(wallet, `Offer ${amount} private-chain piconero for ${terms.bitcoinSat} regtest satoshis to ${terms.payout}. The Monero lock fee is capped at 0.003 XMR.`, signal);
+  await authorizeSwapSettlement(wallet, `Offer ${amount} piconero for ${terms.bitcoinSat} satoshis on ${network}. Bitcoin payout goes to ${terms.payout}. The Monero lock fee is capped at 0.003 XMR.`, signal);
   current();
   let orderId: string | undefined, lockAddress: string | undefined;
   return async request => {
@@ -63,6 +73,7 @@ export async function approvePrivateMaker(owner: WalletKeystore, wallet: Unlocke
         current();
         return hexToBytes(request.txid);
       }
+      const {store} = await import('./singletons');
       const pending = recentlySpentInputs((await store.load()).pendingOutgoing ?? [], 'xmr');
       if (request.kind === 'maker-inventory') {
         const outputs = await gate.inspectXmrMakerInventory(admission, pending, request.order ?? undefined);
@@ -87,11 +98,11 @@ export async function approvePrivateMaker(owner: WalletKeystore, wallet: Unlocke
               !plan.inputIds.every(image => certified.has(image))) throw Error('The Monero funding plan changed.');
           return {status:'authorized', admissionId:operationId, operationId, planSha256:controlledFeePlanDigest(plan)};
         },
-        async prepare() { throw Error('The private maker host owns the relay checkpoint.'); },
-        async recordOutcome() { throw Error('The private maker host owns relay reconciliation.'); },
+        async prepare() { throw Error('The maker host owns the relay checkpoint.'); },
+        async recordOutcome() { throw Error('The maker host owns relay reconciliation.'); },
       };
       const controlled = admitControlledSend({mode:'durable-required',review:{
-        caseId:'eigenswap-private-maker', reviewId:operationId, operationId, walletFingerprint:wallet.fingerprint,
+        caseId:network === 'Mainnet' ? 'eigenswap-maker' : 'eigenswap-private-maker', reviewId:operationId, operationId, walletFingerprint:wallet.fingerprint,
         backendUrl:backend, validUntil:Date.now()+90000},sink}, wallet.fingerprint, backend, current,
         {asset:'xmr',sourceAddress:address,destination:request.destination,requestedAmountAtomic:amount,sweep:false});
       await controlled.admit();
@@ -100,7 +111,7 @@ export async function approvePrivateMaker(owner: WalletKeystore, wallet: Unlocke
           const verified = certified.get(input.keyImage32);
           if (!verified || verified.publicKey32 !== input.publicKey32 || verified.commitment32 !== input.commitment32 ||
               String(verified.globalIndex) !== input.globalIndex || verified.amount !== input.amount)
-            throw Error('The reserved input differs from the private-chain evidence.');
+            throw Error('The reserved input differs from the verified chain evidence.');
         }
       });
       await gate.prepareAndSignExact(admission, reference);
