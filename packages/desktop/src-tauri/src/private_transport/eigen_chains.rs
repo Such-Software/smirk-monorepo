@@ -98,6 +98,15 @@ pub(super) async fn authenticate(
     Ok(source)
 }
 
+pub(super) fn wallet_network(identifier: &str) -> Result<SwapNetwork> {
+    match identifier {
+        "cash.smirk.wallet" => Ok(SwapNetwork::Mainnet),
+        #[cfg(feature = "eigen-regtest")]
+        "cash.smirk.wallet.eigen-regtest" => Ok(SwapNetwork::Regtest),
+        _ => Err(fail("eigen-unsupported-wallet")),
+    }
+}
+
 #[tauri::command]
 pub(super) async fn eigen_chain_profile(
     webview: tauri::Webview,
@@ -107,11 +116,11 @@ pub(super) async fn eigen_chain_profile(
 ) -> Result<&'static str> {
     let token = Zeroizing::new(token);
     caller(&webview)?;
-    let (network, name) = match webview.app_handle().config().identifier.as_str() {
-        "cash.smirk.wallet" => (SwapNetwork::Mainnet, "Mainnet"),
-        #[cfg(feature = "eigen-regtest")]
-        "cash.smirk.wallet.eigen-regtest" => (SwapNetwork::Regtest, "Regtest"),
-        _ => return Err(fail("eigen-unsupported-wallet")),
+    let network = wallet_network(&webview.app_handle().config().identifier)?;
+    let name = if network == SwapNetwork::Mainnet {
+        "Mainnet"
+    } else {
+        "Regtest"
     };
     authenticate(&state, &base, &token, network).await?;
     Ok(name)

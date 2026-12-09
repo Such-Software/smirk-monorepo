@@ -316,3 +316,58 @@ pub fn seal_funding(
     let context = seal_context(key, &archive, record.profile().monero, context, rng)?;
     Ok(FundingRecovery { archive, context })
 }
+
+/// Encrypt replay-sensitive ring selection data under the swap's dedicated key.
+pub fn seal_sweep_ring(
+    key: &[u8; 32],
+    scope: &[u8; 32],
+    ring: &[u8],
+    rng: &mut impl CryptoRngCore,
+) -> Result<Vec<u8>, CheckpointError> {
+    if ring.is_empty() || ring.len() > 16384 {
+        return Err(CheckpointError::Format);
+    }
+    let secret = sweep_ring_key(key, scope);
+    let mut nonce = [0; 24];
+    rng.try_fill_bytes(&mut nonce)
+        .map_err(|_| CheckpointError::Entropy)?;
+    let mut bytes = ring.to_vec();
+    XChaCha20Poly1305::new((&*secret).into())
+        .encrypt_in_place(&XNonce::from(nonce), scope, &mut bytes)
+        .map_err(|_| CheckpointError::Authentication)?;
+    let mut wire = nonce.to_vec();
+    wire.extend_from_slice(&bytes);
+    Ok(wire)
+}
+/// Authenticate the stored ring before using its decoys or real input position.
+pub fn open_sweep_ring(
+    key: &[u8; 32],
+    scope: &[u8; 32],
+    wire: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, CheckpointError> {
+    if !(41..=16384 + 40).contains(&wire.len()) {
+        return Err(CheckpointError::Format);
+    }
+    let secret = sweep_ring_key(key, scope);
+    let nonce: [u8; 24] = wire[..24].try_into().map_err(|_| CheckpointError::Format)?;
+    let mut bytes = Zeroizing::new(wire[24..].to_vec());
+    XChaCha20Poly1305::new((&*secret).into())
+        .decrypt_in_place(&XNonce::from(nonce), scope, &mut *bytes)
+        .map_err(|_| CheckpointError::Authentication)?;
+    Ok(bytes)
+}
+fn sweep_ring_key(key: &[u8; 32], scope: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+    let mut result = Zeroizing::new([0u8; 32]);
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(scope), key)
+        .expand(b"Smirk/eigenswap/wallet-sweep-ring/v1", result.as_mut())
+        .expect("fixed HKDF size");
+    result
+}
+/// Reuse the same selection stream for this output when a read is interrupted.
+pub fn sweep_selection_seed(key: &[u8; 32], scope: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+    let mut result = Zeroizing::new([0u8; 32]);
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(scope), key)
+        .expand(b"Smirk/eigenswap/wallet-ring-selection/v1", result.as_mut())
+        .expect("fixed HKDF size");
+    result
+}

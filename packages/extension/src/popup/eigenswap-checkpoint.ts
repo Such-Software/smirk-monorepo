@@ -142,7 +142,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
         return inputs.reduce((total, input) => total + BigInt(input.amount), 0n).toString();
       } finally { await admission.close(); }
     },
-    async isolatedSetupTerms(id:string,signal:AbortSignal) {
+    async walletSetupTerms(id:string,signal:AbortSignal,network:'Mainnet'|'Regtest') {
       check();
       const btc=chainProviders.utxo('btc'),xmr=chainProviders.lws('xmr');
       const generation=api.getBackendGeneration();
@@ -152,11 +152,12 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
           throw Error('The wallet chain selection changed.');
       };
       const options={signal,assertCurrent,timeoutMs:10000,maxResponseBytes:16384};
+      const genesis=network==='Mainnet'?'000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f':'0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206';
       const anchor=await api.getBitcoinHeader(0,options);
       assertCurrent();
       if(anchor.status!==200 || anchor.data?.height!==0 || !/^[0-9a-f]{160}$/.test(anchor.data.header) ||
-        bytesToHex(sha256(sha256(hexToBytes(anchor.data.header))).reverse())!=='0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206')
-        throw Error('The selected Bitcoin backend must serve the disposable regtest chain.');
+        bytesToHex(sha256(sha256(hexToBytes(anchor.data.header))).reverse())!==genesis)
+        throw Error('The selected Bitcoin backend serves a different chain from this wallet.');
       const [height,monero,fee]=await Promise.all([btc.getHeight(options),xmr.getHeight(options),btc.estimateFee()]);
       assertCurrent();
       const tipHeight=height.data?.height,restoreHeight=monero.data?.height;
@@ -164,7 +165,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
         !Number.isSafeInteger(tipHeight) || !Number.isSafeInteger(restoreHeight) || fee.data?.model!=='rate-estimate' ||
         !fee.data.normal || !Number.isFinite(fee.data.normal) || fee.data.normal<=0) throw Error('The selected wallet nodes have incomplete chain or fee data.');
       const pub=deriveBip84KeyAt(wallet.keys.btc!.accountXpub!,0,0).publicKey;
-      return {fingerprint:fp,id,checkpointKey:recoveryKey(id),refund:privateChainBitcoinAddress(bytesToHex(pub)),payout:wallet.addresses.xmr,
+      return {fingerprint:fp,id,checkpointKey:recoveryKey(id),refund:network==='Mainnet'?wallet.addresses.btc:privateChainBitcoinAddress(bytesToHex(pub)),payout:wallet.addresses.xmr,
         returnPath:bip84MasterPath('btc',0,0),tipHeight,restoreHeight,ratePerKvb:Math.ceil(1000*fee.data.normal),assertCurrent};
     },
     async availableBitcoinFunding() {

@@ -23,7 +23,7 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
         const current=await reader.resumeOrdinary(resumeId!);
         if(active){setTrade(current);setError('');if(!current.terminal)timer=setTimeout(poll,2000);}
       }catch{
-        if(active){setError('Waiting for the private chains and maker. Your swap is saved.');timer=setTimeout(poll,8000);}
+        if(active){setError('Waiting for the wallet nodes and maker. Your swap is saved.');timer=setTimeout(poll,8000);}
       }
     }
     void poll();

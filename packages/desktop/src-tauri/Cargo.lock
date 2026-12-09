@@ -5651,6 +5651,7 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-app-kit",
+ "rand_chacha 0.3.1",
  "rand_core 0.6.4",
  "reqwest 0.12.28",
  "rfd",
@@ -5673,6 +5674,7 @@ dependencies = [
  "webpki-roots",
  "windows-sys 0.61.2",
  "winreg",
+ "wownero-wallet",
  "zeroize",
 ]
 

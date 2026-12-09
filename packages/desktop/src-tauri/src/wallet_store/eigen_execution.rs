@@ -1,13 +1,13 @@
 //! Encrypted execution journal for an ordinary wallet's swap order.
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
+use eigenswap_core::driver::{Journal, Position};
 use eigenswap_core::{
     checkpoint,
     keys::SwapId,
     machine::{Progress, State as Phase, SwapRecord},
     persist::encode_state,
 };
-use eigenswap_core::driver::{Journal, Position};
 #[cfg(feature = "eigen-regtest")]
 use eigenswap_regtest::store::StoreError;
 #[cfg(not(feature = "eigen-regtest"))]
@@ -28,9 +28,13 @@ pub(crate) struct Execution {
 fn changed() -> StoreError {
     let message = "Saved EigenSwap execution changed. Reopen the wallet.";
     #[cfg(feature = "eigen-regtest")]
-    { StoreError::Unexpected(message.into()) }
+    {
+        StoreError::Unexpected(message.into())
+    }
     #[cfg(not(feature = "eigen-regtest"))]
-    { message.into() }
+    {
+        message.into()
+    }
 }
 impl Execution {
     pub fn open(
@@ -93,6 +97,58 @@ impl Execution {
                 progress,
             },
         ))
+    }
+    pub fn selection_seed(&self, output: &[u8; 32]) -> Zeroizing<[u8; 32]> {
+        checkpoint::sweep_selection_seed(&self.key, output)
+    }
+    pub fn sweep_ring(
+        &self,
+        output: &[u8; 32],
+        candidate: Option<&[u8]>,
+    ) -> std::result::Result<Option<Zeroizing<Vec<u8>>>, StoreError> {
+        let name = format!("{}.ring.{}", self.slot, hex::encode(output));
+        let mut state = self.store.locked().map_err(|_| changed())?;
+        state.current().map_err(|_| changed())?;
+        if state.values.get(&self.slot) != Some(&self.entry)
+            || state
+                .values
+                .get(HEADER_KEY)
+                .and_then(|v| v["fingerprint"].as_str())
+                != Some(hex::encode(self.wallet).as_str())
+        {
+            return Err(changed());
+        }
+        if let Some(value) = state.values.get(&name) {
+            let encoded = value
+                .as_str()
+                .filter(|v| v.len() < 24_000)
+                .ok_or_else(changed)?;
+            let wire = STANDARD.decode(encoded).map_err(|_| changed())?;
+            let opened =
+                checkpoint::open_sweep_ring(&self.key, output, &wire).map_err(|_| changed())?;
+            if candidate.is_some_and(|c| c != opened.as_slice()) {
+                return Err(changed());
+            }
+            return Ok(Some(opened));
+        }
+        let Some(bytes) = candidate else {
+            return Ok(None);
+        };
+        let wire = checkpoint::seal_sweep_ring(&self.key, output, bytes, &mut OsRng)
+            .map_err(|_| changed())?;
+        let entry = Value::String(STANDARD.encode(wire));
+        WalletStore::apply(
+            &mut state,
+            Mutation::Set {
+                items: Map::from_iter([(name.clone(), entry.clone())]),
+            },
+        )
+        .map_err(|_| changed())?;
+        state.current().map_err(|_| changed())?;
+        if state.values.get(&name) != Some(&entry) {
+            return Err(changed());
+        }
+        Ok(Some(Zeroizing::new(bytes.to_vec())))
     }
     pub fn runtime_context(&self) -> checkpoint::ExecutionContext {
         checkpoint::ExecutionContext {
