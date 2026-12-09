@@ -141,7 +141,12 @@ impl LiveMakerOrder {
 
     async fn bitcoin_depth(&self, env: &mut Environment) -> Result<u32, SettlementError> {
         let depth = self.confirmed_unspent_depth(env).await?;
-        if Environment::profile()
+        if self
+            .signed
+            .setup
+            .intake
+            .network
+            .profile()
             .cancel_timelock
             .checked_sub(depth)
             .is_none_or(|left| left < 12)
@@ -164,7 +169,7 @@ impl LiveMakerOrder {
         let bitcoin_depth = self.bitcoin_depth(env).await?;
         let (joint, _) = self.joint_keys()?;
         Ok(MoneroLockPlan {
-            address: joint.lock_address(Environment::profile().monero),
+            address: joint.lock_address(self.signed.setup.intake.network.profile().monero),
             piconero: self.signed.setup.intake.reservation.xmr_piconero,
             bitcoin_depth,
         })
@@ -408,7 +413,7 @@ impl LiveMakerOrder {
             .monero_effect_path(&id)
             .try_exists()
             .map_err(InventoryError::Io)?;
-        let deadline = Environment::profile().cancel_timelock;
+        let deadline = self.signed.setup.intake.network.profile().cancel_timelock;
         let redeem_pending = inventory
             .bitcoin_effect_path(&id)
             .try_exists()

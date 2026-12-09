@@ -105,7 +105,7 @@ impl MakerSetup {
         terms: MakerTerms,
         keys: MakerKeys,
     ) -> Result<Self, MakerSetupError> {
-        let profile = Environment::profile();
+        let profile = intake.network.profile();
         let redeem_script = ScriptPubkey::from_address(&terms.redeem_address, &profile)?;
         let punish_script = ScriptPubkey::from_address(&terms.punish_address, &profile)?;
         let refund_script = ScriptPubkey::from_address(&intake.message0.refund_address, &profile)?;
@@ -204,7 +204,7 @@ impl MakerSetup {
 
     fn graph(&self, outpoint: OutPoint) -> Result<TransactionGraph, GraphError> {
         TransactionGraph::build(&GraphParams {
-            profile: Environment::profile(),
+            profile: self.intake.network.profile(),
             maker_key: self.keys.bitcoin.public_key(),
             taker_key: self.intake.message0.b,
             lock_outpoint: outpoint,
@@ -284,6 +284,7 @@ impl SignedSetup {
         let id = intake.message0.swap_id;
         let lock_txid = self.outpoint.txid.to_string();
         let record = Record {
+            network: Some(intake.network.profile().bitcoin_wire_name.into()),
             bitcoin: *self.setup.keys.bitcoin.to_be_bytes(),
             spend: *self.setup.keys.spend.to_le_bytes(),
             view: *self.setup.keys.view.to_bytes(),
@@ -311,6 +312,20 @@ impl SignedSetup {
         id: &SwapId,
         key: &[u8; 32],
     ) -> Result<LiveMakerOrder, MakerSetupError> {
+        Self::restore_on_network(
+            inventory,
+            id,
+            key,
+            eigenswap_core::params::SwapNetwork::Regtest,
+        )
+    }
+
+    pub fn restore_on_network(
+        inventory: &mut Inventory,
+        id: &SwapId,
+        key: &[u8; 32],
+        network: eigenswap_core::params::SwapNetwork,
+    ) -> Result<LiveMakerOrder, MakerSetupError> {
         let invalid = ArchiveError::Format;
         let reservation = inventory.reservation(id)?.ok_or(ArchiveError::Format)?;
         if reservation.stage == ReservationStage::Aborted {
@@ -329,7 +344,8 @@ impl SignedSetup {
             return Err(invalid.into());
         };
         let hash = eigenswap_regtest::hex::encode(&Sha256::digest(&record.message0));
-        if message0.swap_id != *id
+        if record.network.as_deref().unwrap_or("Regtest") != network.profile().bitcoin_wire_name
+            || message0.swap_id != *id
             || reservation.message0_sha256 != hash
             || reservation.peer != record.peer
             || reservation.btc_sat != record.btc_sat
@@ -340,6 +356,7 @@ impl SignedSetup {
         }
         let setup = MakerSetup::with_keys(
             PreparedIntake {
+                network,
                 message0,
                 message0_bytes: Zeroizing::new(std::mem::take(&mut record.message0)),
                 reservation,
@@ -433,6 +450,7 @@ mod tests {
         let peer = Keypair::generate_ed25519().public().to_peer_id();
         let intake = PricedRequest::decode(
             PricePolicy {
+                network: eigenswap_core::params::SwapNetwork::Regtest,
                 sat_per_xmr: 1_000_000,
                 minimum_sat: 20_000,
                 maximum_sat: 10_000_000,
@@ -548,6 +566,13 @@ mod tests {
         let mut inventory = Inventory::open(dir.path(), &"a".repeat(64)).unwrap();
         assert!(inventory.abort_setup(&id, &peer).is_err());
         assert!(SignedSetup::restore_committed(&mut inventory, &id, &[0; 32]).is_err());
+        assert!(SignedSetup::restore_on_network(
+            &mut inventory,
+            &id,
+            &key,
+            eigenswap_core::params::SwapNetwork::Mainnet,
+        )
+        .is_err());
         let restored = SignedSetup::restore_committed(&mut inventory, &id, &key).unwrap();
         assert_eq!(restored.taker_signatures(), &fourth);
         assert_eq!(restored.lock_outpoint(), signed.outpoint);

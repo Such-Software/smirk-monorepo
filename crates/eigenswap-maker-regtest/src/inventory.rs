@@ -8,7 +8,7 @@ use std::{
 use eigenswap_core::{
     bitcoin::lock::CheckedLock,
     keys::SwapId,
-    params::MAX_LOCK_INPUTS,
+    params::{SwapNetwork, MAX_LOCK_INPUTS},
     wire::setup::{NetworkPair, SpotPriceError, SpotPriceRequest},
 };
 use eigenswap_regtest::store::{self, DataDirLock, StoreError};
@@ -22,6 +22,7 @@ const PICONERO_PER_XMR: u128 = 1_000_000_000_000;
 
 #[derive(Clone, Copy, Debug)]
 pub struct PricePolicy {
+    pub network: SwapNetwork,
     pub sat_per_xmr: u64,
     pub minimum_sat: u64,
     pub maximum_sat: u64,
@@ -30,8 +31,8 @@ pub struct PricePolicy {
 impl PricePolicy {
     pub fn price(self, request: &SpotPriceRequest) -> Result<u64, SpotPriceError> {
         let network = NetworkPair {
-            bitcoin: "Regtest".into(),
-            monero: "Mainnet".into(),
+            bitcoin: self.network.profile().bitcoin_wire_name.into(),
+            monero: self.network.profile().monero.wire_name().into(),
         };
         if request.blockchain_network != network {
             return Err(SpotPriceError::BlockchainNetworkMismatch {
