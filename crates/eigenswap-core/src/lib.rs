@@ -26,6 +26,7 @@ pub mod monero;
 pub mod params;
 pub mod persist;
 pub mod setup;
+pub mod sweep;
 pub mod trade_view;
 pub mod wire;
 
