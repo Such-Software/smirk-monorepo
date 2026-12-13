@@ -258,6 +258,8 @@ export interface SendWizardProps {
     sweep: boolean;
     beforeBroadcast: (txid: string) => Promise<void>;
   }) => Promise<SendSubmitResult>;
+  onReviewSavedPayment?: () => void;
+  releaseRevision?: number;
   onUnlockAgain?: () => void;
   onOpenBackend?: (draftId: string) => void;
   onCheckActivity?: (assetId: string, startedAt: number, draftFields: string) => void;
@@ -502,6 +504,8 @@ export function SendWizard(props: SendWizardProps) {
         fields.feeTier &&
         mustGetAsset(fields.fromAssetId).family.family !== 'mimblewimble' && (
           <Review
+            releaseRevision={props.releaseRevision ?? 0}
+            {...(props.onReviewSavedPayment ? {onReviewSavedPayment: props.onReviewSavedPayment} : {})}
             {...(props.onUnlockAgain ? { onUnlockAgain: props.onUnlockAgain } : {})}
             {...(props.onOpenBackend && fields.draftId ? { onOpenBackend: () => props.onOpenBackend!(fields.draftId!) } : {})}
             assetId={fields.fromAssetId}
@@ -1529,6 +1533,8 @@ function Review({
   formatEquivalent,
   resolveUsdPrice,
   resolveSendFeeEstimate,
+  onReviewSavedPayment,
+  releaseRevision,
   onUnlockAgain,
   onOpenBackend,
   onSubmit,
@@ -1548,6 +1554,8 @@ function Review({
     assetId: string,
     options?: { sweep?: boolean },
   ) => Promise<bigint | null>;
+  onReviewSavedPayment?: () => void;
+  releaseRevision?: number;
   onUnlockAgain?: () => void;
   onOpenBackend?: () => void;
   onSubmit: (args: { amountAtomic: bigint; feeRateSatPerVb: number }) => Promise<SendSubmitResult>;
@@ -1556,6 +1564,9 @@ function Review({
   const usesFeePicker = asset.family.family === 'utxo';
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<Extract<SendSubmitResult, {ok: false}> | null>(null);
+  useEffect(() => {
+    setError(previous => previous?.refusalCode === 'ordinary_operation_unresolved' ? null : previous);
+  }, [releaseRevision]);
   // Re-fetch tiers on mount: rates may have shifted since Compose loaded
   // them. Cheap insurance against signing a stale fee. (Skipped for custom
   // tier: user explicitly set their rate; and for non-picker assets: their
@@ -1745,7 +1756,9 @@ function Review({
       )}
       {!recipientValid && <FieldError>Recipient address is invalid. Go back and enter a valid address.</FieldError>}
       {error && <FieldError>{error.error}</FieldError>}
-      {error?.refusalCode === 'enrollment_password_unlock_required' && onUnlockAgain ? (
+      {error?.refusalCode === 'ordinary_operation_unresolved' && onReviewSavedPayment ? (
+        <PrimaryButton testid="send-review-saved" onClick={() => { setError(null); onReviewSavedPayment(); }}>Review saved {asset.ticker} payments</PrimaryButton>
+      ) : error?.refusalCode === 'enrollment_password_unlock_required' && onUnlockAgain ? (
         <PrimaryButton testid="send-review-unlock" onClick={onUnlockAgain}>Lock and unlock again</PrimaryButton>
       ) : error?.refusalCode === 'backend_selection_required' && onOpenBackend ? (
         <PrimaryButton testid="send-review-open-backend" onClick={onOpenBackend}>Choose wallet server</PrimaryButton>

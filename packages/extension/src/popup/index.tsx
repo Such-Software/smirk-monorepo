@@ -3333,6 +3333,8 @@ function HomeRouter({
     if (!actionDialog.isCurrent()) throw new Error('The wallet or screen changed while confirmation was open.');
     assertOperationSession(wallet);
   };
+  const recoveryPanel = useRef<HTMLDetailsElement>(null);
+  const [releaseRevision, setReleaseRevision] = useState(0);
   const paymentScope = { wallet: wallet.fingerprint, server: api.getBaseUrl(), apiStyle: api.getWalletApiStyle() };
   const openAssetSend = (assetId: string) => {
     if (assetId === 'grin') {
@@ -3402,11 +3404,20 @@ function HomeRouter({
     return (
       <>
       {!activitySlateId && (activeSendAsset === 'wow' || activeSendAsset === 'xmr') &&
-        <WowPaymentRecoveryPanel key={activeSendAsset} wallet={wallet} asset={activeSendAsset} />}
+        <WowPaymentRecoveryPanel key={activeSendAsset} wallet={wallet} asset={activeSendAsset}
+          panelRef={recoveryPanel} onReleased={() => setReleaseRevision(n => n + 1)} />}
       <SendWizard
         key={activitySlateId ?? wizardId}
         wizardId={wizardId}
         paymentScope={paymentScope}
+        releaseRevision={releaseRevision}
+        onReviewSavedPayment={() => {
+          const panel = recoveryPanel.current;
+          if (!panel) return;
+          panel.open = true;
+          panel.querySelector('summary')?.focus();
+          panel.scrollIntoView({block:'start'});
+        }}
         canCheckpoint={(asset, wizards) => !otherUnverifiedPayment(wizards, asset, paymentScope.wallet, wizardId)}
         {...(activitySlateId ? { savedGrin: { slateId: activitySlateId, wizardId: activityWizardId(activitySlateId) } } : {})}
         {...(sendPreselectedAssetId ? { initialAssetId: sendPreselectedAssetId } : {})}

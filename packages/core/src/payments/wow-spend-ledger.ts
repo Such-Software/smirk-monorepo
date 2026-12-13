@@ -1321,6 +1321,27 @@ export class WalletWowSpendGate {
         transaction32: row.signed?.txid ?? null, attempt: row.retry?.state ?? row.signed?.attempts.at(-1)?.state ?? 'none' }));
     session.current(); return Object.freeze(rows);
   }
+  /** Retire only an interrupted ordinary reservation. This produces no spend
+   * reference and grants no authority to prepare, sign or submit. Reselecting
+   * the same endpoint changes chosenAt, so do not resume its old authority. */
+  releaseUnsignedOrdinary(admission: WowSpendAdmission, expected: WowOrdinaryRecoverySummary): Promise<void> {
+    const session = this.operationSession(admission);
+    const { operation32, planDigest32, phase, kind } = expected;
+    return queueOperation(session, async () => {
+      const row = session.snapshot.operations.find(item => item.id32 === operation32);
+      if (!row || row.planDigest32 !== planDigest32 || row.phase !== phase || row.kind !== kind)
+        return fail('ledger_snapshot_changed');
+      if (row.kind !== privacySpendKind(this.asset, 'Ordinary') || row.plan.asset !== this.asset ||
+          (phase !== 'Reserved' && phase !== 'PreparingStarted') || row.preparation !== null || row.signed !== null)
+        return fail('release_after_preparation');
+      const origin = row.authorityHistory.at(-1)!;
+      const current = session.authority(session.snapshot.revision + 1);
+      if (origin.url !== current.url || origin.dialect !== current.dialect) return fail('original_operation_route');
+      await rotateOperationFence(session);
+      const released = phase === 'Reserved' ? 'ReleasedBeforePreparation' : 'ReleasedBeforeSigning';
+      await persistOperationRow(session, transitionWowSpendRecord(row, released));
+    });
+  }
   resumeOrdinary(admission: WowSpendAdmission, operationId32: string): Promise<WowSpendOperationRef> {
     const session = this.operationSession(admission);
     if (typeof operationId32 !== 'string' || !/^[0-9a-f]{64}$/.test(operationId32)) return fail('operation_identity');

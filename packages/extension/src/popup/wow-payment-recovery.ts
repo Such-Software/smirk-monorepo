@@ -42,15 +42,16 @@ export async function actOnWowRecovery(wallet: UnlockedWallet, expected: WowReco
   try {
     assertOperationSession(wallet);assertPrivacySpendAdmission(admission,wallet,asset);const row=gate.listOrdinaryRecovery(admission, 0, expected.operation32).find(value=>value.operation32===expected.operation32);
     if(!row||JSON.stringify(row)!==JSON.stringify(expected))throw Error('This payment changed. Review it again.');
-    const reference=await gate.resumeOrdinary(admission,row.operation32);assertOperationSession(wallet);
-    if(action==='release'){
-      if(row.phase==='Reserved')await gate.releaseBeforePreparation(admission,reference);
-      else await gate.releaseInterruptedPreparation(admission,reference);
+    if (action === 'release') {
+      await gate.releaseUnsignedOrdinary(admission, row);
+    } else {
+      const reference = await gate.resumeOrdinary(admission, row.operation32);
+      assertOperationSession(wallet);
+      if (action === 'prepare-sign') await gate.prepareAndSignExact(admission, reference);
+      else if (action === 'broadcast') result = (await gate.broadcastSignedOnce(admission, reference)).state === 'submitted' ? 'submitted' : 'unknown';
+      else if (action === 'retry') result = (await gate.retryOrdinarySigned(admission, reference)).state === 'submitted' ? 'submitted' : 'unknown';
+      else result = (await gate.observeOrdinarySigned(admission, reference)).state;
     }
-    else if(action==='prepare-sign')await gate.prepareAndSignExact(admission,reference);
-    else if(action==='broadcast')result=(await gate.broadcastSignedOnce(admission,reference)).state==='submitted'?'submitted':'unknown';
-    else if(action==='retry')result=(await gate.retryOrdinarySigned(admission,reference)).state==='submitted'?'submitted':'unknown';
-    else result=(await gate.observeOrdinarySigned(admission,reference)).state;
     assertOperationSession(wallet);
   } finally { await admission.close(); }
   assertOperationSession(wallet);if(signal.aborted)throw Error('Payment recovery was canceled.');return result;

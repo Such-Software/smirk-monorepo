@@ -130,3 +130,30 @@ test('late WOW read cannot replace the current XMR snapshot',async()=>{
  act(()=>render(h(Panel,{wallet,asset:'xmr'}),root as unknown as Element));await flush();assert.equal(oldSignal?.aborted,true);
  click(byTestId(root,'xmr-recovery-read')!);await flush();finish([row]);await flush();assert.ok(root.textContent.includes('selected XMR'));assert.ok(!root.textContent.includes('to WW'));
 });
+
+for (const asset of ['xmr','wow'] as const) {
+  test(asset + ' reports release only after the exact interrupted record disappears', async () => {
+    const interrupted = {...row,kind:asset==='xmr'?'OrdinaryXmr':'OrdinaryWow',phase:'PreparingStarted',
+      feeAtomic:null,transaction32:null};
+    let saved = [interrupted], released = 0;
+    const Panel = await panel(async()=>saved, async (_wallet:unknown, item:unknown, action:string)=>{
+      assert.equal(item,interrupted);
+      assert.equal(action,'release');
+      return null;
+    });
+    act(()=>render(h(Panel,{wallet:{},asset,onReleased:()=>released++}),root as unknown as Element));
+    await flush();
+    click(byTestId(root,asset+'-recovery-read')!);
+    await flush();
+    click(byTestId(root,asset+'-recovery-release')!);
+    await flush();
+    assert.match(root.textContent,/Release could not be verified/);
+    assert.equal(released,0);
+    saved = [];
+    click(byTestId(root,asset+'-recovery-release')!);
+    await flush();
+    assert.match(root.textContent,/payment released. Nothing was sent/);
+    assert.equal(released,1);
+    assert.equal(byTestId(root,asset+'-recovery-release'),null);
+  });
+}

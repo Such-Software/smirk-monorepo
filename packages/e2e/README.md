@@ -10,6 +10,27 @@ below. It excludes the ordinary backend-dependent browser suite, packaged-wallet
 release suite and live financial lanes. Historical GitHub E2E workflows are not
 evidence that the current release passed integration.
 
+## Interrupted XMR and WOW payments
+
+Run `npm run test:privacy-release -w @smirk/e2e` against a built Chrome
+extension. Set `EXTENSION_DIST` to the unpacked release directory to test that
+candidate. For local builds use `make wasm WASM_WOW_SPEND_PREPARATION=1`
+followed by `npm run build:ext -w @smirk/e2e`. The combined `e2e` script
+runs this regression before the backend suite.
+
+Each case uses a fresh Chromium profile and fictional outputs. A test bundle
+on an inert page writes a real encrypted reservation, stops at a specific
+checkpoint and checks that another send is blocked. After restarting Chromium,
+the packaged popup handles unlock, review, Cancel and Continue. Another restart
+must show an empty recovery list and reach fee review without submission.
+A signed control must remain protected and offer no release button.
+
+The test covers both coins with a normal reservation, an interruption before
+signing after reselecting the same endpoint, and a signed payment. It checks
+that a different endpoint and a stale plan cannot release the reservation.
+It does not need a live backend, a funded wallet or an existing profile.
+A successful click or a duplicate refusal alone is insufficient evidence.
+
 ## Native startup privacy
 
 The [manual macOS lane](NATIVE_STARTUP_PRIVACY.md) uses an isolated, unfunded

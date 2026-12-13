@@ -141,6 +141,7 @@ function Host({ assetId, balance, fees, estimates, counts, submits, submitResult
       if (submit) return submit(f.beforeBroadcast);
       return submitResult ?? { ok: false, error: 'stub: nothing is broadcast in this test' };
     },
+    onReviewSavedPayment: () => { activity.push('saved'); },
     onOpenBackend: id => { activity.push('backend/' + id); },
     onCheckActivity: (id) => { activity.push(id); },
     onExit: () => undefined,
@@ -891,3 +892,21 @@ test('a fee approval cannot checkpoint an identical replacement draft with the s
   assert.equal(saved.fields.amountText, BTC_DRAFT.amountText);
   assert.equal(saved.fields.submissionUnverified, undefined);
 });
+
+for (const asset of ['wow', 'xmr']) {
+  test(`Review opens saved ${asset} payments instead of resubmitting a blocked draft`, async () => {
+    const m = await mount(3, { fromAssetId: asset, toAddress: DESTINATION, amountText: '0.01', feeTier: 'normal' },
+      undefined, undefined, { ok: false, refusalCode: 'ordinary_operation_unresolved', error: 'Already open' });
+    m.estimates.calls[0]!.resolve(3000n);
+    await settle();
+    const draft = (await m.store.load()).wizards.send;
+    click(sendButton(m));
+    await settle();
+    assert.equal(shown(m.root, 'send-review-submit'), false);
+    click(byTestId(m.root, 'send-review-saved')!);
+    await settle();
+    assert.deepEqual(m.activity, ['saved']);
+    assert.equal(m.submits.length, 1);
+    assert.deepEqual((await m.store.load()).wizards.send, draft);
+  });
+}

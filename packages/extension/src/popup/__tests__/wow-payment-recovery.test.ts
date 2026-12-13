@@ -11,7 +11,7 @@ async function fixture(asset:'wow'|'xmr'='wow'){
  let current=true,row:any={operation32:'1'.repeat(64),planDigest32:'2'.repeat(64),kind:asset==='wow'?'OrdinaryWow':'OrdinaryXmr',phase:'Reserved',recipient:'WW',amountAtomic:'42',maxFeeAtomic:'10',feeAtomic:null,transaction32:null,attempt:'none'};
  const gate={async enter(value:unknown){assert.equal(value,wallet);events.push('enter');return admission;},listOrdinaryRecovery(_admission:unknown,page=0,id?:string){assert.ok(Number.isSafeInteger(page)&&page>=0);if(id!==undefined)assert.equal(id,row.operation32);events.push('read');return [Object.freeze({...row})];},
   async resumeOrdinary(_admission:unknown,id:string){assert.equal(id,row.operation32);events.push('resume');return reference;},
-  async releaseBeforePreparation(){events.push('release');},async releaseInterruptedPreparation(){events.push('release-interrupted');},async prepareAndSignExact(){events.push('sign');},
+  async releaseUnsignedOrdinary(owner:unknown,expected:unknown){assert.equal(owner,admission);assert.deepEqual(expected,row);events.push('release');},async prepareAndSignExact(){events.push('sign');},
   async broadcastSignedOnce(){events.push('broadcast');return {state:'submitted'};},async retryOrdinarySigned(){events.push('retry');return {state:'unknown'};},async observeOrdinarySigned(){events.push('check');return {state:'confirmed'};}};
  const api=new Function('WalletKeystore','assertOperationSession','ensureWasmInit','authorizeOperation','assertPrivacySpendAdmission',code)(
   {privacySpendGateFor:(value:unknown,selected:string)=>{assert.equal(value,wallet);assert.equal(selected,asset);return gate;}},(value:unknown)=>{if(!current||value!==wallet)throw Error('wallet changed');},
@@ -30,7 +30,7 @@ test('each recovery gesture authorizes and re-reads the same exact current walle
  const foreign=await fixture();await assert.rejects(foreign.api.actOnWowRecovery({},foreign.row,'prepare-sign',foreign.signal));assert.deepEqual(foreign.events,[]);
 });
 test('release, broadcast and selected-server check are separate and reject unsuitable rows',async()=>{
- for(const [phase,attempt,action,event] of [['PreparingStarted','none','release','release-interrupted'],['Signed','none','broadcast','broadcast'],['Signed','unknown','check','check'],['Signed','submitted','check','check'],['Signed','unknown','retry','retry'],['Signed','intent','retry','retry']] as const){
+ for(const [phase,attempt,action,event] of [['PreparingStarted','none','release','release'],['Signed','none','broadcast','broadcast'],['Signed','unknown','check','check'],['Signed','submitted','check','check'],['Signed','unknown','retry','retry'],['Signed','intent','retry','retry']] as const){
   const f=await fixture();f.setRow({...f.row,phase,attempt});await f.api.actOnWowRecovery(f.wallet,f.row,action,f.signal);
   assert.ok(f.events.includes(event));assert.ok(!f.events.includes('sign'));if(action!=='broadcast')assert.ok(!f.events.includes('broadcast'));if(action!=='retry')assert.ok(!f.events.includes('retry'));
  }
@@ -63,3 +63,25 @@ for(const asset of ['wow','xmr'] as const)test(`${asset} recovery binds admissio
  await assert.rejects(canceled.api.readWowRecovery(canceled.wallet,canceled.signal,0,asset));
  await assert.rejects(canceled.api.actOnWowRecovery(canceled.wallet,canceled.row,'prepare-sign',canceled.signal,asset));assert.deepEqual(canceled.events,[]);
 });
+
+for (const asset of ['xmr', 'wow'] as const) {
+  test(asset + ' release checks the exact authorized reservation without resuming spend authority', async () => {
+    for (const phase of ['Reserved', 'PreparingStarted']) {
+      const f = await fixture(asset);
+      f.setRow({...f.row,phase});
+      await f.api.actOnWowRecovery(f.wallet,f.row,'release',f.signal,asset);
+      assert.deepEqual(f.events,['authorize','wasm','enter','read','release','close']);
+    }
+    for (const phase of ['Prepared','SigningStarted','Signed']) {
+      const f = await fixture(asset);
+      f.setRow({...f.row,phase});
+      await assert.rejects(f.api.actOnWowRecovery(f.wallet,f.row,'release',f.signal,asset));
+      assert.deepEqual(f.events,[]);
+    }
+    const f = await fixture(asset);
+    const stale = f.row;
+    f.setRow({...stale,phase:'SigningStarted'});
+    await assert.rejects(f.api.actOnWowRecovery(f.wallet,stale,'release',f.signal,asset));
+    assert.deepEqual(f.events,['authorize','wasm','enter','read','close']);
+  });
+}

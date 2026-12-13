@@ -156,7 +156,9 @@ test('privacy spend errors describe the selected coin and how to check its payme
   for (const asset of ['xmr', 'wow']) {
     const failed = await send({}, {fromAssetId:asset,amountAtomic:1n,toAddress:'recipient',feeRateSatPerVb:1,sweep:false});
     assert.equal(failed.ok, false);
-    assert.match(failed.error, new RegExp('Lock Smirk, then unlock it with your password and try the ' + asset.toUpperCase() + ' payment again'));
+    assert.equal(failed.refusalCode, refusal);
+    assert.match(failed.error, /Unlock with your wallet password/);
+    assert.match(failed.error, /Review your draft/);
   }
   for (const cause of ['ordinary_inputs_unavailable', 'ordinary_fee_unavailable']) {
     refusal = cause;
