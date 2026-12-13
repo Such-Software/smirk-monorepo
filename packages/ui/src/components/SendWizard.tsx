@@ -195,9 +195,10 @@ export interface SendWizardProps {
    * Read the wallet's current confirmed balance for `assetId` in atomic
    * units. Synchronous: popup-side pulls from session state.
    */
-  resolveBalance: (assetId: string) => bigint;
+  resolveBalance: (assetId: string) => bigint | null;
 
-  /** Latest available USD price. Missing prices remain unavailable, never zero. */
+  /** Display-only. Null hides an estimate when disabled or unavailable. */
+  formatEquivalent?: (id: string, amount: bigint) => string | null;
   resolveUsdPrice?: (assetId: string) => number | null;
 
   /**
@@ -257,6 +258,7 @@ export interface SendWizardProps {
     sweep: boolean;
     beforeBroadcast: (txid: string) => Promise<void>;
   }) => Promise<SendSubmitResult>;
+  onUnlockAgain?: () => void;
   onOpenBackend?: (draftId: string) => void;
   onCheckActivity?: (assetId: string, startedAt: number, draftFields: string) => void;
 
@@ -461,6 +463,7 @@ export function SendWizard(props: SendWizardProps) {
           parseAmount={props.parseAmount}
           resolveBalance={props.resolveBalance}
           resolveFeeRates={props.resolveFeeRates}
+          {...(props.formatEquivalent ? { formatEquivalent: props.formatEquivalent } : {})}
           {...(props.resolveUsdPrice ? { resolveUsdPrice: props.resolveUsdPrice } : {})}
           {...(props.resolveSendFeeEstimate
             ? { resolveSendFeeEstimate: props.resolveSendFeeEstimate }
@@ -499,6 +502,7 @@ export function SendWizard(props: SendWizardProps) {
         fields.feeTier &&
         mustGetAsset(fields.fromAssetId).family.family !== 'mimblewimble' && (
           <Review
+            {...(props.onUnlockAgain ? { onUnlockAgain: props.onUnlockAgain } : {})}
             {...(props.onOpenBackend && fields.draftId ? { onOpenBackend: () => props.onOpenBackend!(fields.draftId!) } : {})}
             assetId={fields.fromAssetId}
             amountText={fields.amountText}
@@ -509,6 +513,7 @@ export function SendWizard(props: SendWizardProps) {
             {...(fields.previewAmountAtomic ? { previewAmountAtomic: fields.previewAmountAtomic } : {})}
             parseAmount={props.parseAmount}
             resolveFeeRates={props.resolveFeeRates}
+            {...(props.formatEquivalent ? { formatEquivalent: props.formatEquivalent } : {})}
             {...(props.resolveUsdPrice ? { resolveUsdPrice: props.resolveUsdPrice } : {})}
             {...(props.resolveSendFeeEstimate
               ? { resolveSendFeeEstimate: props.resolveSendFeeEstimate }
@@ -593,6 +598,7 @@ export function SendWizard(props: SendWizardProps) {
             toAddress={fields.toAddress}
             amountText={fields.amountText}
             parseAmount={props.parseAmount}
+            {...(props.formatEquivalent ? { formatEquivalent: props.formatEquivalent } : {})}
             {...(props.resolveUsdPrice ? { resolveUsdPrice: props.resolveUsdPrice } : {})}
             {...(fields.grinArmoredOutgoing ? { armoredOutgoing: fields.grinArmoredOutgoing } : {})}
             {...(fields.grinSlateId ? { slateId: fields.grinSlateId } : {})}
@@ -899,6 +905,7 @@ function Compose({
   initialSweep,
   parseAmount,
   resolveBalance,
+  formatEquivalent,
   resolveUsdPrice,
   resolveFeeRates,
   resolveSendFeeEstimate,
@@ -913,7 +920,8 @@ function Compose({
   initialCustomRate: number | undefined;
   initialSweep: boolean;
   parseAmount: (assetId: string, text: string) => bigint | null;
-  resolveBalance: (assetId: string) => bigint;
+  resolveBalance: (assetId: string) => bigint | null;
+  formatEquivalent?: (id: string, amount: bigint) => string | null;
   resolveUsdPrice?: (assetId: string) => number | null;
   resolveFeeRates: (assetId: string) => Promise<FeeTiers>;
   resolveSendFeeEstimate?: (
@@ -942,7 +950,8 @@ function Compose({
   }) => void;
 }) {
   const asset = mustGetAsset(assetId);
-  const balanceAtomic = resolveBalance(assetId);
+  const observedBalance = resolveBalance(assetId);
+  const balanceAtomic = observedBalance ?? 0n;
   // UTXO chains (BTC/LTC) let the user pick a fee tier; CryptoNote
   // (XMR/WOW) and Mimblewimble (Grin) take the fee from the network /
   // wallet logic and don't surface a picker.
@@ -1138,7 +1147,9 @@ function Compose({
 
   // Validation: insufficient funds if amount + fee > balance.
   let validationError: string | null = null;
-  if (effectiveAtomic === null && !sweep && amountText.trim() !== '') {
+  if (observedBalance === null) {
+    validationError = 'Waiting for a current balance. Refresh the wallet to continue.';
+  } else if (effectiveAtomic === null && !sweep && amountText.trim() !== '') {
     validationError = 'Invalid amount';
   } else if (effectiveAtomic !== null && effectiveAtomic <= 0n) {
     validationError = sweep
@@ -1189,9 +1200,9 @@ function Compose({
 
       {usesFeePicker && recipientBytes === null && <FieldError>Recipient address is invalid. Go back and enter a valid address.</FieldError>}
       {/* Balance line */}
-      <div style={{ fontSize: 11, color: 'var(--smirk-fg-muted)' }}>
+      {observedBalance !== null && <div style={{ fontSize: 14, color: 'var(--smirk-fg-muted)' }}>
         Balance: <strong>{formatAmount(balanceAtomic, assetId, 8)}</strong> {asset.ticker}
-      </div>
+      </div>}
 
       {/* Amount field + Max. Max only renders for UTXO chains: for
           CryptoNote/Mimblewimble we don't know the fee at compose
@@ -1235,7 +1246,7 @@ function Compose({
         )}
       </div>
 
-      <UsdEstimate amount={effectiveAtomic} assetId={assetId} price={resolveUsdPrice?.(assetId)} testid="send-amount-usd" />
+      <UsdEstimate amount={effectiveAtomic} assetId={assetId} formatEquivalent={formatEquivalent} price={resolveUsdPrice?.(assetId)} testid="send-amount-usd" />
       {validationError && <FieldError>{validationError}</FieldError>}
 
       {/* Sweep with an unknown input count: the number above is priced for a
@@ -1515,8 +1526,10 @@ function Review({
   previewAmountAtomic,
   parseAmount,
   resolveFeeRates,
+  formatEquivalent,
   resolveUsdPrice,
   resolveSendFeeEstimate,
+  onUnlockAgain,
   onOpenBackend,
   onSubmit,
 }: {
@@ -1529,11 +1542,13 @@ function Review({
   previewAmountAtomic?: string;
   parseAmount: (assetId: string, text: string) => bigint | null;
   resolveFeeRates: (assetId: string) => Promise<FeeTiers>;
+  formatEquivalent?: (id: string, amount: bigint) => string | null;
   resolveUsdPrice?: (assetId: string) => number | null;
   resolveSendFeeEstimate?: (
     assetId: string,
     options?: { sweep?: boolean },
   ) => Promise<bigint | null>;
+  onUnlockAgain?: () => void;
   onOpenBackend?: () => void;
   onSubmit: (args: { amountAtomic: bigint; feeRateSatPerVb: number }) => Promise<SendSubmitResult>;
 }) {
@@ -1694,7 +1709,7 @@ function Review({
         value={toAddress || '— slatepack only —'}
         mono
       />
-      <UsdEstimate amount={displayedAmount} assetId={assetId} price={resolveUsdPrice?.(assetId)} testid="send-review-usd" />
+      <UsdEstimate amount={displayedAmount} assetId={assetId} formatEquivalent={formatEquivalent} price={resolveUsdPrice?.(assetId)} testid="send-review-usd" />
       {sweep && displayedAmount !== null && <div style={{ fontSize: 11, color: 'var(--smirk-fg-muted)' }}>Max estimate; the final network fee may change.</div>}
       {usesFeePicker ? (
         <ReviewRow
@@ -1730,7 +1745,9 @@ function Review({
       )}
       {!recipientValid && <FieldError>Recipient address is invalid. Go back and enter a valid address.</FieldError>}
       {error && <FieldError>{error.error}</FieldError>}
-      {error?.refusalCode === 'backend_selection_required' && onOpenBackend ? (
+      {error?.refusalCode === 'enrollment_password_unlock_required' && onUnlockAgain ? (
+        <PrimaryButton testid="send-review-unlock" onClick={onUnlockAgain}>Lock and unlock again</PrimaryButton>
+      ) : error?.refusalCode === 'backend_selection_required' && onOpenBackend ? (
         <PrimaryButton testid="send-review-open-backend" onClick={onOpenBackend}>Choose wallet server</PrimaryButton>
       ) : (
         <PrimaryButton testid="send-review-submit" disabled={submitting || !canSend} onClick={handleSubmit}>
@@ -1764,6 +1781,7 @@ interface GrinExchangeProps {
   toAddress: string;
   amountText: string;
   parseAmount: (assetId: string, text: string) => bigint | null;
+  formatEquivalent?: (id: string, amount: bigint) => string | null;
   resolveUsdPrice?: (assetId: string) => number | null;
 
   armoredOutgoing?: string;
@@ -1934,7 +1952,7 @@ function GrinExchange(props: GrinExchangeProps) {
   return (
     <div>
       <StepTitle>Share slatepack</StepTitle>
-      <UsdEstimate amount={parsedAmount} assetId={props.assetId} price={props.resolveUsdPrice?.(props.assetId)} testid="send-review-usd" />
+      <UsdEstimate amount={parsedAmount} assetId={props.assetId} formatEquivalent={props.formatEquivalent} price={props.resolveUsdPrice?.(props.assetId)} testid="send-review-usd" />
 
       {/* Fee/total summary: read-only confirmation that the built
           S1 matches what the user intended. Renders only once we
@@ -2550,7 +2568,9 @@ const iconButtonStyle = {
   border: 'none',
   color: 'inherit',
   cursor: 'pointer',
-  fontSize: 12,
+  minHeight: 44,
+  minWidth: 44,
+  fontSize: 14,
   padding: '4px 8px',
 } as const;
 
@@ -2574,7 +2594,9 @@ const maxButtonStyle = {
   border: '1px solid var(--smirk-border)',
   borderRadius: 'var(--smirk-radius, 8px)',
   fontFamily: 'inherit',
-  fontSize: 12,
+  minHeight: 44,
+  minWidth: 44,
+  fontSize: 14,
   fontWeight: 600,
   letterSpacing: '0.05em',
   cursor: 'pointer',

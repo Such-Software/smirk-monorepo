@@ -218,7 +218,7 @@ export const HEADER_WORDMARK_MIN_PX = 460;
 
 const HEADER_STYLES = `
 .smirk-shell-header { container-type: inline-size; container-name: smirk-shell-header; }
-.smirk-shell-actions > button { box-sizing: border-box; width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.smirk-shell-actions > button { box-sizing: border-box; width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .smirk-brand-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 @container smirk-shell-header (max-width: ${HEADER_WORDMARK_MIN_PX - 1}px) {
   .smirk-brand-mark[data-has-icon="true"] .smirk-brand-label { display: none; }

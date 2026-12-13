@@ -71,9 +71,11 @@ export function BalanceCard({
   const displayCap = asset.displayDecimals ?? asset.decimals;
   // Balance list: trim zeros for compactness (`0.008` not `0.00800000`;
   // the latter only made sense back when we showed full precision).
-  const formatted = unavailableLabel ?? (hidden
+  const lastKnown = unavailableLabel === 'Last known';
+  const formatted = hidden
     ? HIDDEN_PLACEHOLDER
-    : formatAmountWithAsset(balanceAtomic, asset, displayCap));
+    : unavailableLabel && !lastKnown ? unavailableLabel
+    : formatAmountWithAsset(balanceAtomic, asset, displayCap);
   // Progressive disclosure: only render extra rows when they're non-zero.
   // Most users at most times have nothing pending/locked, so the default
   // row stays tight (one-line right column) even on pixel themes.
@@ -98,7 +100,7 @@ export function BalanceCard({
       class={['smirk-balance-card', className].filter(Boolean).join(' ')}
       data-testid={`asset-row-${assetId}`}
       data-balance-atoms={!hidden&&!loading&&!unavailableLabel&&(typeof balanceAtomic==='bigint'||Number.isSafeInteger(balanceAtomic))?String(balanceAtomic):undefined}
-      data-balance-readiness={hidden?'hidden':loading?'loading':unavailableLabel?'unknown':'observed'}
+      data-balance-readiness={hidden?'hidden':loading?'loading':lastKnown?'stale':unavailableLabel?'unknown':'observed'}
       onClick={onClick}
       style={{
         // Outer is a column so the main row keeps its tight icon-
@@ -142,15 +144,16 @@ export function BalanceCard({
           </div>
         </div>
 
-        <div style={{ textAlign: 'right' }}>
+        <div style={{ textAlign: 'right', maxWidth: '60%', overflowWrap: 'anywhere' }}>
           <div
             data-testid={`asset-row-${assetId}-balance`}
             style={{ fontSize: 14, fontFamily: 'var(--smirk-font-family-mono, monospace)' }}
           >
             {loading ? '—' : formatted}
           </div>
+          {lastKnown && !hidden && <div style={{ fontSize: 14 }}>Last known</div>}
           {!unavailableLabel && !hidden && fiatDisplay && (
-            <div style={{ fontSize: 12, color: 'var(--smirk-fg-muted)' }}>{fiatDisplay}</div>
+            <div style={{ fontSize: 14, color: 'var(--smirk-fg-muted)' }}>{fiatDisplay}</div>
           )}
         </div>
       </div>

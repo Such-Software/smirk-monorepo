@@ -72,11 +72,24 @@ function LinkScreen({ link }: { link: DesktopLink }) {
       }
     }).catch(reason => {
       if (action==='readSwapOffer' || action==='reviewSwapOffer') setOffer(null);
-      if (!request.signal.aborted) setError(reason instanceof Error ? reason.message : 'Desktop request failed.');
+      if (!request.signal.aborted) {
+        const message = reason instanceof Error ? reason.message : 'Desktop request failed.';
+        setError(action === 'openBtcPaymentDraft'
+          ? message + ' Check for an open draft in Desktop before trying again.'
+          : message);
+      }
     }).finally(() => { if (!request.signal.aborted) { current.current = null; setBusy(false); } });
   }
   return <main class="linked-wallet" data-testid="keyless-desktop-screen">
     <h1>{link.stage === 'pending' ? 'Pair with Desktop' : 'Desktop wallet'}</h1>
+    {link.stage === 'paired' && <section aria-label="Desktop connection">
+      <p>{link.requireTor ? 'Paired · Tor required' : 'Paired · Desktop network'}</p>
+      <p>Keys stay in Desktop. Review and approve payments there.</p>
+      {canHostOnboarding() && <Button variant="secondary" disabled={busy} onClick={() => run('status')}>Check connection</Button>}
+    </section>}
+    {busy && <p role="status">Waiting for Desktop…</p>}
+    {status && <p role="status" style={{whiteSpace:'pre-line', overflowWrap:'anywhere'}}>{status}</p>}
+    {error && <p role="alert">{error}</p>}
     {link.stage === 'pending' && <><p>In Desktop, open Connections and choose Enable pairing. Approve only if the codes match.</p>
       {code && <p>Pairing code <strong data-testid="desktop-link-code">{code}</strong></p>}</>}
     {canHostOnboarding() ? <>
@@ -115,13 +128,10 @@ function LinkScreen({ link }: { link: DesktopLink }) {
         <Button variant="secondary" disabled={busy} onClick={() => run('readTorFeed')}>Public relay notes</Button>
       </details>}
     </> : <Button onClick={() => { void openOnboardingTab().catch(() => setError('Open the wallet in a browser tab to continue.')); }}>Open link in a tab</Button>}
-    {busy && <p role="status">Waiting for Desktop…</p>}
-    {status && <p role="status" style={{whiteSpace:'pre-line'}}>{status}</p>}
-    {error && <p role="alert">{error}</p>}
     {link.stage === 'revoking' && <p>Revocation is pending. Open Desktop and retry.</p>}
     <details class="linked-wallet-management" open={link.stage === 'revoking' || undefined}>
       <summary>Manage desktop link</summary>
-      {canHostOnboarding() && link.stage !== 'revoking' && <Button variant="secondary" disabled={busy} onClick={() => run('status')}>Reconnect to Desktop</Button>}
+      {canHostOnboarding() && link.stage === 'pending' && <Button variant="secondary" disabled={busy} onClick={() => run('status')}>Reconnect to Desktop</Button>}
       {canHostOnboarding() && link.stage === 'paired' && <Button variant="secondary" disabled={busy} onClick={() => run('signProof')}>Verify desktop BTC address</Button>}
     <Button variant="secondary" disabled={busy} onClick={() => run('revoke')}>
       {link.stage === 'revoking' ? 'Retry desktop revocation' : 'Revoke desktop link'}

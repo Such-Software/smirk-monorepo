@@ -13,6 +13,7 @@ import type { OriginPermission } from '@such-software/smirk-dapp-api';
 import { store, walletKeystore } from '../singletons';
 import { APP_VERSION, buildIdentity } from '../build-info';
 import { bytesToHex, feedTimeAgo } from '../format';
+import { displayUnit, units } from '../equivalents';
 import { settingsInputStyle } from '../ui-shared';
 import { writeSessionCache } from '../session-cache';
 import { clearCachedActiveNostrKey } from '../nostr-vault';
@@ -1132,6 +1133,17 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
   return (
     <div>
       <h2 style={{ fontSize: 16, marginTop: 0 }}>Settings</h2>
+      <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 16 }}>
+        Balance equivalent
+        <select data-testid="balance-unit" style={{ ...settingsInputStyle, width: 'auto', minHeight: 48, fontSize: 16 }}
+          value={displayUnit(sessionState.ui.denomination)}
+          onChange={e => {
+            const next = displayUnit(e.currentTarget.value);
+            void store.update(s => { s.ui.denomination = next; });
+          }}>
+          {units.map(value => <option key={value} value={value}>{value}</option>)}
+        </select>
+      </label>
 
       <section style={{ marginTop: 16 }}>
         {IS_DESKTOP ? (

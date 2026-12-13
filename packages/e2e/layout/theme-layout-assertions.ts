@@ -9,10 +9,14 @@ import { homedir } from 'node:os';
 export async function expectNoHorizontalOverflow(page: Page) {
   const width = page.viewportSize()!.width;
   const geometry = await page.evaluate(() => ({
+    // Firefox letterboxing can make the document viewport wider than
+    // the popup. Measure document overflow against its own client area
+    // while still checking the actual wallet body against physical bounds.
     document: document.documentElement.scrollWidth,
+    viewport: document.documentElement.clientWidth,
     body: document.body.scrollWidth,
   }));
-  expect(geometry.document, 'document content fits the physical viewport').toBeLessThanOrEqual(width + 1);
+  expect(geometry.document, 'document has no horizontal overflow').toBeLessThanOrEqual(geometry.viewport + 1);
   expect(geometry.body, 'body content fits the physical viewport').toBeLessThanOrEqual(width + 1);
 }
 
@@ -48,10 +52,19 @@ export async function expectReadable(text: Locator) {
       const match = /^rgba?\(([^)]+)\)$/.exec(value);
       if (!match) {
         if (!CSS.supports('color',value)) throw Error('Unsupported computed color');
-        const canvas=document.createElement('canvas'); canvas.width=canvas.height=1;
-        const context=canvas.getContext('2d')!; context.fillStyle=value; context.fillRect(0,0,1,1);
-        const bytes=context.getImageData(0,0,1,1).data;
-        return [bytes[0]!,bytes[1]!,bytes[2]!,bytes[3]!/255];
+        // Privacy-mode canvas readback deliberately changes pixels. Convert
+        // through the CSS engine instead and preserve alpha for compositing.
+        const probe = document.createElement('span');
+        probe.style.color = `color(from ${value} srgb r g b / alpha)`;
+        if (!probe.style.color) throw Error('Unsupported color conversion: ' + value);
+        document.body.appendChild(probe);
+        const srgb = getComputedStyle(probe).color;
+        probe.remove();
+        const match = /^color\(srgb (.+)\)$/.exec(srgb);
+        if (!match) throw Error('Unsupported computed sRGB color: ' + srgb);
+        const channels = match[1]!.split(/[\s/]+/).filter(Boolean).map(Number);
+        const channel = (n: number) => Math.max(0, Math.min(1, channels[n]!)) * 255;
+        return [channel(0), channel(1), channel(2), channels[3] ?? 1];
       }
       const values = match[1]!.split(/[,\s/]+/).filter(Boolean).map(Number);
       return [values[0]!, values[1]!, values[2]!, values[3] ?? 1];

@@ -49,7 +49,6 @@ import {
   fetchPrices,
   generateMnemonicPhrase,
   isValidMnemonic,
-  totalFiat,
   pendingOutgoingTotalWithFee,
   inFlightInputsTotal,
   expectedLockedChange,
@@ -114,7 +113,9 @@ import {
 } from '@smirk/core';
 import { PAYMENT_PENDING_SENTINEL } from '../background/jobs/types';
 import { setPendingRegistrationInvoice } from './pending-registration-invoice';
-import { formatUsd, parseAmount, bytesToHex, hexToBytes } from './format';
+import { EthereumAccount } from './routes/ethereum-account';
+import { available, displayUnit, equivalent, units } from './equivalents';
+import { parseAmount, bytesToHex, hexToBytes } from './format';
 import { verifyKeyImage } from './key-image';
 import {
   validateSendRecipient,
@@ -198,7 +199,7 @@ import {
   type ImportRestorePolicy,
   copyText,
 } from '@smirk/ui';
-import { listAssets, mustGetAsset } from '@smirk/assets';
+import { listAssets } from '@smirk/assets';
 import { resolveTipRecipient, shortNpubFromHex } from './tip-recipient';
 import { receiveAllocationPolicy } from './receive-coordination';
 import { currentUtxoReceiveAddress, issueUtxoReceiveAddress, readUtxoScan, utxoReceiveLimit } from './receive-utxo';
@@ -1488,11 +1489,9 @@ function App() {
         error: null,
         refreshing: true,
         refreshedAt: new Date(snap.cachedAt),
-        // The snapshot was written on a past success, so anchor the freshness
-        // clock to it and open with no failure: the imminent refresh escalates
-        // only if it actually fails.
+        // Reopening or failing a refresh must never move the observation clock.
         lastSuccessAt: snap.cachedAt,
-        lastRefreshFailed: false,
+        lastRefreshFailed: Object.values(snap.balances).some(b => b.stale),
       });
     } else {
       // No snapshot (first unlock ever, or chrome.storage.session was wiped by an
@@ -1511,14 +1510,8 @@ function App() {
       const pricesPromise = fetchPrices(api).catch(
         () => null as Prices | null,
       );
-      // Seed prices into the session the moment they resolve, decoupled from the
-      // balance fetch below. `fetchAllBalances` is bound to the SLOWEST chain
-      // (e.g. a firewalled-Fulcrum LTC can take ~10s), but prices land in ~500ms.
-      // Committing them early lets the USD total render from the balances already
-      // streamed in via onAssetBalance, instead of blanking to "…" (the
-      // totalDisplay gate needs both balances AND prices) until the whole
-      // Promise.all clears. Guarded on prev so we never resurrect a torn-down
-      // session; the final setSession below still commits the authoritative view.
+      // Stream per-coin estimates as quotes arrive. The total waits for
+      // every visible balance, including the slowest chain.
       void pricesPromise.then((p) => {
         if (!p || !scope.current()) return;
         setSession((prev) => (prev ? { ...prev, prices: p } : prev));
@@ -1608,11 +1601,11 @@ function App() {
           setSession((prev) => {
             if (!prev) return prev;
             const base = prev.balances ?? {
-              btc: { confirmed: 0n, pending: 0n },
-              ltc: { confirmed: 0n, pending: 0n },
-              xmr: { confirmed: 0n, pending: 0n },
-              wow: { confirmed: 0n, pending: 0n },
-              grin: { confirmed: 0n, pending: 0n },
+              btc: { confirmed: 0n, pending: 0n, error: 'Waiting for balance' },
+              ltc: { confirmed: 0n, pending: 0n, error: 'Waiting for balance' },
+              xmr: { confirmed: 0n, pending: 0n, error: 'Waiting for balance' },
+              wow: { confirmed: 0n, pending: 0n, error: 'Waiting for balance' },
+              grin: { confirmed: 0n, pending: 0n, error: 'Waiting for balance' },
             };
             // Keep the last-known value (flagged stale) if this fetch errored and
             // we already had a good number; don't flash the row to 0.
@@ -3330,7 +3323,8 @@ function HomeRouter({
 }) {
   const { route, navigate, switchTab } = useRoute();
   const sessionState = useSessionState();
-  const showFiat = capAllowsPrices(caps);
+  const unit = capAllowsPrices(caps) ? displayUnit(sessionState.ui.denomination) : 'Off';
+  const estimate = (id: string, amount: bigint) => equivalent(unit, session?.prices, [[id, amount]]);
   const showTip = capHasTips(caps);
   const balancesHidden = sessionState.ui.balanceHidden;
   const actionDialog = useActionDialogScope(wallet, route.current, api.getBaseUrl());
@@ -3418,15 +3412,10 @@ function HomeRouter({
           .map((a) => a.id)}
         validateAddress={validateSendRecipient}
         parseAmount={parseAmount}
-        resolveUsdPrice={(assetId) => capAllowsPrices(caps)
-          ? (session?.prices as Record<string, number | null> | null | undefined)?.[assetId] ?? null
-          : null}
-        resolveBalance={(assetId) => {
-          // Read confirmed balance from current session. Returns 0n if
-          // not yet loaded; Compose surfaces this as "Insufficient
-          // funds" if user tries to send before balances arrive.
-          const b = (session?.balances as Record<string, { confirmed: bigint } | undefined> | undefined)?.[assetId];
-          return b?.confirmed ?? 0n;
+        formatEquivalent={estimate}
+        resolveBalance={(id) => {
+          const b = session?.balances?.[id as keyof Balances];
+          return available(b) && !session?.error ? b.confirmed : null;
         }}
         resolveFeeRates={async (assetId) => {
           if (assetId !== 'btc' && assetId !== 'ltc') {
@@ -3519,6 +3508,9 @@ function HomeRouter({
           return BigInt(parsed.data);
         }}
         onSubmit={async (fields) => {
+          if (!available(session?.balances?.[fields.fromAssetId as keyof Balances]) || session?.error) {
+            return { ok: false, error: 'Refresh your balance before sending. Your draft is saved.' };
+          }
           const ownedWizards = (await store.load()).wizards;
           if (otherUnverifiedPayment(ownedWizards, fields.fromAssetId, paymentScope.wallet, wizardId)) {
             return { ok: false, error: `Check the unverified ${fields.fromAssetId.toUpperCase()} payment on its original wallet server before sending again.` };
@@ -3788,6 +3780,7 @@ function HomeRouter({
         onGrinCancel={async ({ sessionRef }) => {
           assertGrinSession(); await (await getGrinController()).cancelBeforeExposure(sessionRef);
         }}
+        onUnlockAgain={() => void onLock()}
         onOpenBackend={(draftId) => {
           void store.update(state => {
             if (state.wizards[wizardId]?.fields.draftId !== draftId || state.wizards[wizardId].step !== 3) return;
@@ -4344,12 +4337,7 @@ function HomeRouter({
         // Passed by reference: an inline arrow is a new function on every
         // render, and each balance poll re-ran the lookup.
         resolveRecipient={resolveTipRecipient}
-        formatUsd={(assetId, amountAtomic) => {
-          const price = (session?.prices as Record<string, number | null> | null | undefined)?.[assetId];
-          if (!price) return null;
-          const decimals = mustGetAsset(assetId).decimals;
-          return formatUsd((Number(amountAtomic) / 10 ** decimals) * price);
-        }}
+        formatUsd={estimate}
         onSubmit={async (fields) => {
           if (restoreContext) assertRestoreAssetReady(restoreContext, api, fields.assetId);
           await ensureWasmInit();
@@ -4474,35 +4462,19 @@ function HomeRouter({
 
   const balances = session?.balances;
   const prices = session?.prices;
-  const decimalsByAsset: Record<string, number> = (() => {
-    const m: Record<string, number> = {};
-    for (const a of listAssets()) m[a.id] = a.decimals;
-    return m;
-  })();
+  const visible = visibleAssetIds(sessionState, listAssets(), caps);
   const totalDisplay = (() => {
-    // Opt-in: no price feed on this backend → no fiat headline (avoids a
-    // misleading "$0.00" when quotes are all null).
-    if (!showFiat) return null;
-    if (session?.error) return '—';
-    if (!balances || !prices) return null;
-    // Headline shows total wealth on chain (confirmed + pending +
-    // locked). We deliberately do NOT subtract pendingOutgoing here:
-    // doing so would double-count for the ~2 min window between LWS
-    // picking up the spend and the entry aging out: legacy commit
-    // 839e001's exact failure mode. The user instead sees the in-flight
-    // amount in the `sending` subtitle and on each asset row, while
-    // the headline reflects the natural LWS state.
-    const usd = totalFiat(balances, prices, decimalsByAsset);
-    return formatUsd(usd);
+    if (unit === 'Off') return 'Native balances';
+    if (!balances || session?.error) return null;
+    const amounts: [string, bigint][] = [];
+    for (const { id } of visible) {
+      const b = balances[id as keyof Balances];
+      if (skippedAsset(id)) continue;
+      if (!available(b)) return null;
+      amounts.push([id, b.confirmed + b.pending + (b.locked ?? 0n)]);
+    }
+    return equivalent(unit, prices, amounts, false);
   })();
-  // Note: the headline used to surface aggregated pending/locked/
-  // sending here as a fiat subtitle (`+ $X pending · 🔒 $Y locked`).
-  // Pulled in 2026-05-13: the per-asset rows already show which
-  // coin has what state, which is strictly more useful than the
-  // wallet-wide aggregate. Removing it also cures a popup scrollbar
-  // that appeared when the subtitle pushed the headline card past
-  // the popup's natural height. `pendingFiat` / `lockedFiat` remain
-  // in `@smirk/core` for shells (mobile, desktop) that want them.
 
   // Collect any asset that LWS reports as still catching up. These
   // are the wallets where the displayed balance is provisional until
@@ -4518,20 +4490,22 @@ function HomeRouter({
     <HomeTab
       balance={{
         totalDisplay,
-        denominationLabel: showFiat && balances ? 'USD' : '',
+        denominationLabel: unit === 'Off' ? 'Equivalents off' : totalDisplay ? unit :
+          session?.refreshing ? 'Updating ' + unit : unit + ' total unavailable',
         hidden: balancesHidden,
         onToggleHidden: toggleBalancesHidden,
-        // onCycleDenomination intentionally omitted: UnifiedBalance
-        // suppresses the pointer cursor when the handler is absent so
-        // users don't get a misleading "click me" affordance. Wire
-        // this when denomination cycling lands (tracked for v0.3.x).
+        ...(!balancesHidden && capAllowsPrices(caps) ? {
+          onCycleDenomination: () => void store.update(s => {
+            s.ui.denomination = units[(units.indexOf(displayUnit(s.ui.denomination)) + 1) % units.length]!;
+          }),
+        } : {}),
         loading: session?.refreshing ?? false,
         // Escalating freshness cue: subtle "updating" dot on a live refresh,
         // amber warning after 30s of failed refreshes, red error after 60s.
         // Time-since-last-success based, so a single blip stays quiet.
         freshness: {
           refreshing: session?.refreshing ?? false,
-          lastSuccessAt: session?.lastSuccessAt ?? session?.refreshedAt?.getTime() ?? null,
+          lastSuccessAt: session?.lastSuccessAt ?? null,
           lastAttemptFailed: session?.lastRefreshFailed ?? false,
         },
       }}
@@ -4543,8 +4517,8 @@ function HomeRouter({
         onReceive: () => void navigate('home/receive'),
         onSwap: () => void switchTab('swap'),
       }}
-      assets={visibleAssetIds(sessionState, listAssets(), caps).map((a) => {
-        const b = (balances as Record<string, { confirmed: bigint; pending: bigint; locked?: bigint } | undefined> | undefined)?.[a.id];
+      assets={visible.map((a) => {
+        const b = balances?.[a.id as keyof Balances];
         const hasLockedConcept =
           a.id === 'xmr' || a.id === 'wow' || a.id === 'grin';
         // Defense-in-depth: for chains with a `locked` concept, once
@@ -4587,10 +4561,17 @@ function HomeRouter({
             ? 0n
             : rawConfirmed - availableDeduction;
         const displayedLocked = rawLocked + expectedLocked;
+        const rowEstimate = !balancesHidden && available(b) && !session?.error &&
+          !skippedAsset(a.id) && unit !== a.ticker && displayedConfirmed !== 0n
+          ? estimate(a.id, displayedConfirmed) : null;
         return {
           assetId: a.id,
           balanceAtomic: displayedConfirmed,
-          ...(skippedAsset(a.id) ? { unavailableLabel: 'Not restored' } : {}),
+          ...(rowEstimate ? { fiatDisplay: '≈ ' + rowEstimate } : {}),
+          ...(skippedAsset(a.id) ? { unavailableLabel: 'Not restored' }
+            : !b || b.error || !b.observedAt ? { unavailableLabel: session?.refreshing ? 'Updating' : 'Unavailable' }
+            : b.scanProgress ? { unavailableLabel: 'Scanning' }
+            : !available(b) || session?.error ? { unavailableLabel: 'Last known' } : {}),
           ...(b && b.pending > 0n ? { pendingAtomic: b.pending } : {}),
           ...(displayedLocked > 0n ? { lockedAtomic: displayedLocked } : {}),
           ...(sendingAmount > 0n ? { sendingAtomic: sendingAmount } : {}),
@@ -4720,8 +4701,10 @@ function HomeRouter({
           ) : null}
         </>
       }
-      footer={
-        session?.error ? (
+      footer={<>
+        {caps?.features.eth_account === true &&
+          <EthereumAccount key={wallet.fingerprint + api.getBackendGeneration()} wallet={wallet} hidden={balancesHidden} />}
+        {session?.error ? (
           <div
             style={{
               fontSize: 11,
@@ -4759,14 +4742,13 @@ function HomeRouter({
               </div>
             ) : null}
           </div>
-        ) : null
-      }
+        ) : null}
+      </>}
     />
   );
 }
 
 
-/** Format a USD amount with thousands separators and 2-decimal precision. */
 // ----- Stubbed wallet ops (replaced incrementally) -----
 //
 // The v0.2-era stub wallet ops (stubValidateAddress / stubSubmit /

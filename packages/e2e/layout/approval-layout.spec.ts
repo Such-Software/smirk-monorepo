@@ -1,4 +1,5 @@
-import { test, expect, type Page } from '@playwright/test';
+import { atViewport } from './at-viewport';
+import { test, expect, type Page, type Frame } from '@playwright/test';
 import { build } from 'esbuild';
 import type { ApprovalApproval } from '../../ui/src/components/ApprovalScreen';
 import { createServer, type Server } from 'node:http';
@@ -21,6 +22,7 @@ test.beforeAll(async () => {
   server = createServer((request, response) => {
     const path = new URL(request.url!, 'http://localhost').pathname;
     const assets: Record<string, [string, () => string | Buffer]> = {
+      '/viewport': ['text/html', () => '<!doctype html><body style="margin:0">'],
       '/': ['text/html', () => html],
       '/harness.js': ['text/javascript', () => readFileSync(join(out, 'harness.js'))],
       '/popup.css': ['text/css', () => readFileSync(join(out, 'popup.css'))],
@@ -45,31 +47,53 @@ async function open(page: Page, font: 'bundled' | 'fallback', options = '') {
   });
   const broken: string[] = [];
   page.on('request', request => { if (new URL(request.url()).pathname === '/broken-favicon.svg') broken.push('requested'); });
-  await page.goto(`${origin}/?font=${font}${options}`);
-  await expect(page.locator('.smirk-approval-screen')).toBeVisible();
+  const url = `${origin}/?font=${font}${options}`;
+  const {width, height} = page.viewportSize()!;
+  let surface = page.mainFrame();
+  // Letterboxed Firefox imposes a 500 CSS px minimum on top-level pages.
+  // Constrain the real approval document to the requested window dimensions.
+  if (test.info().project.name === 'firefox-rfp') {
+    await page.goto(origin + '/viewport');
+    await page.evaluate(({width, height, url}) => {
+      const frame = document.createElement('iframe');
+      frame.width = String(width);
+      frame.height = String(height);
+      frame.style.cssText = 'position:fixed;inset:0;border:none';
+      frame.src = url;
+      document.body.replaceChildren(frame);
+    }, {width, height, url});
+    const child = await page.locator('iframe').elementHandle();
+    surface = (await child!.contentFrame())!;
+    await surface.waitForURL(url);
+  } else {
+    await page.goto(url);
+  }
+  expect(await surface.evaluate(() => innerWidth)).toBe(width);
+  await expect(surface.locator('.smirk-approval-screen')).toBeVisible();
   if (font === 'bundled') {
-    expect(await page.evaluate(async () => {
+    expect(await surface.evaluate(async () => {
       await document.fonts.load('14px "Press Start 2P"');
       await document.fonts.ready;
       return Array.from(document.fonts).some(face => face.family.replace(/['"]/g, '') === 'Press Start 2P' && face.status === 'loaded');
     }), 'the bundled pixel font actually loaded').toBe(true);
   } else {
-    await page.evaluate(() => document.fonts.ready);
-    expect(await page.locator('.smirk-approval-screen').evaluate(element => getComputedStyle(element).fontFamily)).toBe('monospace');
+    await surface.evaluate(() => document.fonts.ready);
+    expect(await surface.locator('.smirk-approval-screen').evaluate(element => getComputedStyle(element).fontFamily)).toBe('monospace');
   }
-  await expect(page.locator('.smirk-approval-origin-placeholder svg')).toBeVisible();
-  await expect(page.locator('.smirk-approval-origin img')).toHaveCount(0);
+  await expect(surface.locator('.smirk-approval-origin-placeholder svg')).toBeVisible();
+  await expect(surface.locator('.smirk-approval-origin img')).toHaveCount(0);
   expect(broken, 'the real local image error triggered the fallback').toEqual(['requested']);
   expect(external, 'no site, icon or font uses an external service').toEqual([]);
+  return surface;
 }
 
-async function buttonsAreReachable(page: Page, decision: ApprovalApproval) {
+async function buttonsAreReachable(surface: Frame, decision: ApprovalApproval) {
   for (const name of ['Deny', 'Approve']) {
-    const button = page.getByRole('button', { name, exact: true });
+    const button = surface.getByRole('button', { name, exact: true });
     await button.scrollIntoViewIfNeeded();
     const box = await button.boundingBox();
     expect(box).not.toBeNull();
-    const viewport = page.viewportSize()!;
+    const viewport = surface.page().viewportSize()!;
     expect(box!.x).toBeGreaterThanOrEqual(0);
     expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width + 0.5);
     expect(box!.y).toBeGreaterThanOrEqual(0);
@@ -81,27 +105,25 @@ async function buttonsAreReachable(page: Page, decision: ApprovalApproval) {
     expect(hit, `${name} is unobstructed`).toBe(true);
     await button.click();
   }
-  expect(await page.evaluate(() => window.__approvalClicks)).toEqual(['deny', 'approve']);
-  expect(await page.evaluate(() => window.__approvalDecisions)).toEqual([decision]);
+  expect(await surface.evaluate(() => window.__approvalClicks)).toEqual(['deny', 'approve']);
+  expect(await surface.evaluate(() => window.__approvalDecisions)).toEqual([decision]);
 }
 
 for (const font of ['bundled', 'fallback'] as const) {
-  for (const width of [380, 420]) test(`GameBoy approval fits ${width}px with ${font} font`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 640 });
-    await open(page, font, width === 380 ? '&long' : '');
-    expect(await page.evaluate(() => document.body.getBoundingClientRect().width)).toBe(width);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.body.scrollWidth <= innerWidth)).toBe(true);
+  for (const width of [380, 420]) atViewport({ width, height: 640 }, `GameBoy approval fits ${width}px with ${font} font`, async ({ page }) => {
+    const surface = await open(page, font, width === 380 ? '&long' : '');
+    expect(await surface.evaluate(() => document.body.getBoundingClientRect().width)).toBe(width);
+    expect(await surface.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.body.scrollWidth <= innerWidth)).toBe(true);
     if (width === 380) {
-      await expect(page.locator('.smirk-approval-origin')).toContainText('<b>inert text</b>');
-      await expect(page.locator('.smirk-approval-origin b')).toHaveCount(0);
+      await expect(surface.locator('.smirk-approval-origin')).toContainText('<b>inert text</b>');
+      await expect(surface.locator('.smirk-approval-origin b')).toHaveCount(0);
     }
-    await buttonsAreReachable(page, { kind: 'connect', approvedAssets: ['wow'] });
+    await buttonsAreReachable(surface, { kind: 'connect', approvedAssets: ['wow'] });
   });
-  test(`GameBoy approval modal scrolls at 150% zoom-equivalent size with ${font} font`, async ({ page }) => {
+  atViewport({ width: 280, height: 427 }, `GameBoy approval modal scrolls at 150% zoom-equivalent size with ${font} font`, async ({ page }) => {
     // Browser zoom reduces CSS viewport space; use that bounded space directly.
-    await page.setViewportSize({ width: 280, height: 427 });
-    await open(page, font, '&modal&long&longMessage');
-    expect(await page.locator('.approval-modal-body').evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
-    await buttonsAreReachable(page, { kind: 'signIn' });
+    const surface = await open(page, font, '&modal&long&longMessage');
+    expect(await surface.locator('.approval-modal-body').evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
+    await buttonsAreReachable(surface, { kind: 'signIn' });
   });
 }

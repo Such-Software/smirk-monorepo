@@ -1,3 +1,4 @@
+import { atViewport } from './at-viewport';
 import { test, expect } from '@playwright/test';
 import { build } from 'esbuild';
 import ts from 'typescript';
@@ -64,8 +65,7 @@ test.afterAll(() => {
   }
 });
 
-test('mounted theme switching updates the actual draft card without replacing it', async ({page}) => {
-  await page.setViewportSize({width:380,height:600});
+atViewport({width:380,height:600}, 'mounted theme switching updates the actual draft card without replacing it', async ({page}) => {
   const contacts:string[]=[];
   await page.route(/^https?:/,async route=>{contacts.push(route.request().method());await route.abort();});
   await page.goto(pathToFileURL(pageFile).href+'?theme=grin&view=draft&pair=btc-xmr&popup=1');
@@ -84,8 +84,7 @@ test('mounted theme switching updates the actual draft card without replacing it
 });
 
 for (const theme of listThemes()) for (const viewport of viewports) {
-  test(`registered theme ${theme.id}: native forms, consent and saved recovery at ${viewport.width}px`, async ({page}) => {
-    await page.setViewportSize(viewport);
+  atViewport(viewport, `registered theme ${theme.id}: native forms, consent and saved recovery at ${viewport.width}px`, async ({page}) => {
     const contacts: string[] = [];
     await page.route(/^https?:/, async route => { contacts.push(route.request().method()); await route.abort(); });
     const errors: string[] = [];

@@ -9,6 +9,8 @@ import { defaultTheme, getTheme } from '../../ui/src/themes/registry';
 declare global { interface Window { __restoreIntents: OnboardingIntent[] } }
 window.__restoreIntents = [];
 const params = new URLSearchParams(location.search);
+// Use the same context marker as the toolbar popup even on letterboxed Firefox.
+if (params.has('popup')) document.documentElement.dataset.surface = 'popup';
 applyTheme(getTheme(params.get('theme') ?? '') ?? defaultTheme);
 const legacy = params.has('legacy');
 const policy: ImportRestorePolicy = {

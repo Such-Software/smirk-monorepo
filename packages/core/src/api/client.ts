@@ -269,23 +269,24 @@ export class ApiClient {
 
     const url = `${this.baseUrl}${endpoint}`;
 
+    // Cover the response body too. A native bridge may ignore AbortSignal.
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (options.signal?.aborted) return { error: 'Request cancelled' };
+    options.signal?.addEventListener('abort', abort, { once: true });
+    const timeoutId = setTimeout(abort, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const cancelled = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener('abort', () => {
+        reject(new DOMException('Request aborted', 'AbortError'));
+      }, { once: true });
+    });
+    const bounded = <V>(read: Promise<V>) => Promise.race([read, cancelled]);
     try {
-      const controller = new AbortController();
-      // Per-request timeout override. Most calls use DEFAULT_TIMEOUT_MS; the
-      // XMR/WOW decoy fetch (random_outs) can take far longer when the backend's
-      // monero-lws is cold (it re-pulls the full RCT output distribution, ~15-42s
-      // at idle), so that call passes a larger timeoutMs to avoid aborting a
-      // valid-but-slow send. See wallet-lws.ts getRandomOuts.
-      const timeoutId = setTimeout(
-        () => controller.abort(),
-        options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      );
-
-      const response = await this.send(url, {
+      const response = await bounded(this.send(url, {
         ...options,
         headers,
         signal: controller.signal,
-      }).finally(() => clearTimeout(timeoutId));
+      }));
 
       // Record the refusal against the token this request carried. A refusal
       // that lands after a re-bootstrap installed a new token names the old
@@ -313,8 +314,9 @@ export class ApiClient {
         // that fails, use the text directly as the error message.
         let bodyText = '';
         try {
-          bodyText = await response.text();
-        } catch {
+          bodyText = await bounded(response.text());
+        } catch (error) {
+          if (controller.signal.aborted) throw error;
           /* empty body or read failure: leave bodyText '' */
         }
         let bodyJson: { error?: string; code?: string } = {};
@@ -337,16 +339,19 @@ export class ApiClient {
         };
       }
 
-      const data = await response.json();
+      const data = await bounded(response.json());
       return { data, status: response.status };
     } catch (err) {
       const message =
         err instanceof Error
           ? err.name === 'AbortError'
-            ? 'Request timed out'
+            ? (options.signal?.aborted ? 'Request cancelled' : 'Request timed out')
             : err.message
           : 'Network error';
       return { error: message };
+    } finally {
+      clearTimeout(timeoutId);
+      options.signal?.removeEventListener('abort', abort);
     }
   }
 

@@ -10,7 +10,7 @@ import type { Balances, Prices } from '@smirk/core';
 
 import { sessionStorage } from './singletons';
 
-const BALANCE_SNAPSHOT_KEY = 'smirk_balance_snapshot_v2';
+const BALANCE_SNAPSHOT_KEY = 'smirk_balance_snapshot_v3';
 const BALANCE_SNAPSHOT_TTL_MS = 10 * 60 * 1000;
 
 interface SerializedAssetBalance {
@@ -18,6 +18,8 @@ interface SerializedAssetBalance {
   pending: string;
   locked?: string;
   error?: string;
+  stale?: boolean;
+  observedAt?: number;
   scanProgress?: NonNullable<Balances[keyof Balances]['scanProgress']>;
   verifiedSpentInputs?: string[];
 }
@@ -43,6 +45,9 @@ function serializeAssetBalance(b: Balances[keyof Balances]): SerializedAssetBala
     pending: b.pending.toString(),
   };
   if (b.locked !== undefined) out.locked = b.locked.toString();
+  if (!b.observedAt && !b.error) out.error = 'Not observed';
+  if (b.stale) out.stale = true;
+  if (b.observedAt !== undefined) out.observedAt = b.observedAt;
   if (b.error !== undefined) out.error = b.error;
   if (b.scanProgress !== undefined) out.scanProgress = b.scanProgress;
   if (b.verifiedSpentInputs !== undefined) out.verifiedSpentInputs = b.verifiedSpentInputs;
@@ -55,6 +60,8 @@ function deserializeAssetBalance(s: SerializedAssetBalance): Balances[keyof Bala
     pending: BigInt(s.pending),
   };
   if (s.locked !== undefined) out.locked = BigInt(s.locked);
+  if (s.stale) out.stale = true;
+  if (s.observedAt !== undefined) out.observedAt = s.observedAt;
   if (s.error !== undefined) out.error = s.error;
   if (s.scanProgress !== undefined) {
     out.scanProgress = s.scanProgress.grin
@@ -77,7 +84,7 @@ export async function readBalanceSnapshot(
     // Reject a snapshot fetched against a different backend: the same wallet on a
     // new instance must NOT paint the previous backend's balances.
     if (entry.backendUrl !== backendUrl) return null;
-    if (Date.now() - entry.cachedAt > BALANCE_SNAPSHOT_TTL_MS) return null;
+    if (!Number.isFinite(entry.cachedAt) || entry.cachedAt > Date.now() || Date.now() - entry.cachedAt > BALANCE_SNAPSHOT_TTL_MS) return null;
     if (!entry.balances) return null;
     const balances = {
       btc: deserializeAssetBalance(entry.balances.btc),
@@ -86,6 +93,18 @@ export async function readBalanceSnapshot(
       wow: deserializeAssetBalance(entry.balances.wow),
       grin: deserializeAssetBalance(entry.balances.grin),
     };
+    for (const b of Object.values(balances)) {
+      if (!b.error && (!b.observedAt || b.observedAt > Date.now() || Date.now() - b.observedAt > BALANCE_SNAPSHOT_TTL_MS)) {
+        // One expired coin must not hide other current observations.
+        b.error = 'Balance expired';
+        b.confirmed = b.pending = 0n;
+        delete b.observedAt;
+        delete b.locked;
+        delete b.scanProgress;
+        delete b.verifiedSpentInputs;
+      }
+    }
+    if (!Object.values(balances).some(b => !b.error && b.observedAt)) return null;
     return {
       balances,
       prices: entry.prices,
@@ -114,7 +133,8 @@ export async function writeBalanceSnapshot(
       grin: serializeAssetBalance(balances.grin),
     },
     prices,
-    cachedAt: Date.now(),
+    // Skipped rows have no observation. Never extend a cached value on retry.
+    cachedAt: Math.max(0, ...Object.values(balances).map(b => b.observedAt ?? 0)),
   };
   try {
     await sessionStorage.set(BALANCE_SNAPSHOT_KEY, entry);

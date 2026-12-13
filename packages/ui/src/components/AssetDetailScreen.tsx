@@ -203,6 +203,7 @@ export interface AssetDetailScreenProps {
   /** On-chain but pre-maturity. Optional. */
   lockedAtomic?: bigint;
   /** USD fiat value as a pre-formatted string ("$12.34"). */
+  unavailableLabel?: string;
   fiatDisplay?: string;
   /** 2-week downsampled price series from /api/v1/prices/sparkline/:asset. */
   sparkline?: SparklinePoint;
@@ -265,6 +266,7 @@ export function AssetDetailScreen({
   balanceAtomic,
   pendingAtomic,
   lockedAtomic,
+  unavailableLabel,
   fiatDisplay,
   sparkline,
   history,
@@ -348,6 +350,7 @@ export function AssetDetailScreen({
       <AssetDetailBalance
         assetId={assetId}
         balanceAtomic={balanceAtomic}
+        {...(unavailableLabel ? { unavailableLabel } : {})}
         {...(pendingAtomic !== undefined ? { pendingAtomic } : {})}
         {...(lockedAtomic !== undefined ? { lockedAtomic } : {})}
         {...(fiatDisplay ? { fiatDisplay } : {})}
@@ -424,8 +427,9 @@ export function AssetDetailScreen({
                 onClick={onRetryHistory}
                 style={{
                   alignSelf: 'center',
+                  minHeight: 44,
                   padding: '4px 10px',
-                  fontSize: 11,
+                  fontSize: 14,
                   background: 'transparent',
                   color: 'inherit',
                   border: '1px solid var(--smirk-border)',
@@ -643,6 +647,7 @@ function AssetDetailBalance({
   balanceAtomic,
   pendingAtomic,
   lockedAtomic,
+  unavailableLabel,
   fiatDisplay,
   hidden,
 }: {
@@ -650,6 +655,7 @@ function AssetDetailBalance({
   balanceAtomic: bigint;
   pendingAtomic?: bigint;
   lockedAtomic?: bigint;
+  unavailableLabel?: string;
   fiatDisplay?: string;
   hidden?: boolean;
 }) {
@@ -659,6 +665,7 @@ function AssetDetailBalance({
   // ("0.1 XMR") read cleanly instead of "0.10000000".
   const formatted = hidden
     ? '••••'
+    : unavailableLabel && unavailableLabel !== 'Last known' ? unavailableLabel
     : formatAmountWithAsset(balanceAtomic, asset, 8, { trimZeros: true });
   const extras: Array<{ label: string; value: bigint; color?: string }> = [];
   if (pendingAtomic && pendingAtomic > 0n) {
@@ -710,6 +717,7 @@ function AssetDetailBalance({
           {asset.ticker}
         </span>
       </div>
+      {unavailableLabel === 'Last known' && !hidden && <span>Last known balance</span>}
       {fiatDisplay && !hidden && (
         <div
           style={{
@@ -721,7 +729,7 @@ function AssetDetailBalance({
           {fiatDisplay}
         </div>
       )}
-      {extras.length > 0 && !hidden && (
+      {extras.length > 0 && !unavailableLabel && !hidden && (
         <div
           style={{
             display: 'flex',

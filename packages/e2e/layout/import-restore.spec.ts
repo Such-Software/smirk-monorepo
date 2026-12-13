@@ -1,3 +1,4 @@
+import { atViewport } from './at-viewport';
 import { listThemes } from '../../ui/src/themes/registry';
 import { expectNoHorizontalOverflow, expectControlReachable, expectReadable, captureLayoutSurface, bundledThemeFonts, expectBundledFontsReady } from './theme-layout-assertions';
 import { test, expect } from '@playwright/test';
@@ -23,9 +24,8 @@ test.beforeEach(async ({ page }) => {
   await page.route(/^https?:/, route => { throw new Error(`Restore UI attempted unsolicited ${route.request().method()} contact`); });
 });
 
-for (const width of [380, 1018]) test(`per-asset policy controls stay local at ${width}px`, async ({ page }) => {
-  await page.setViewportSize({ width, height: width === 380 ? 600 : 723 });
-  await page.goto(pathToFileURL(pageFile).href);
+for (const width of [380, 1018]) atViewport({ width, height: width === 380 ? 600 : 723 }, `per-asset policy controls stay local at ${width}px`, async ({ page }) => {
+  await page.goto(pathToFileURL(pageFile).href + (width === 380 ? '?popup' : ''));
   await expect(page.getByTestId('restore-mode-xmr')).toHaveValue('resume');
   await expect(page.getByTestId('restore-mode-xmr').locator('option[value="height"]')).toBeDisabled();
   await page.getByText('About scan history', { exact: true }).click();
@@ -115,10 +115,9 @@ test('pending wallet setup keeps choices locked for retry', async ({ page }) => 
 // Theme coverage uses the shipped registry, so adding a theme cannot silently
 // omit the restore warnings or the locked pending form from the matrix.
 for (const theme of listThemes()) for (const width of [380, 1018, 1600]) {
-  test(`registered theme ${theme.id}: restore warnings and pending form at ${width}px`, async ({page}) => {
-    await page.setViewportSize({width,height:width===380?600:800});
+  atViewport({width,height:width===380?600:800}, `registered theme ${theme.id}: restore warnings and pending form at ${width}px`, async ({page}) => {
     for (const state of ['legacy','locked']) {
-      await page.goto(pathToFileURL(pageFile).href+`?theme=${theme.id}&${state}`);
+      await page.goto(pathToFileURL(pageFile).href+`?theme=${theme.id}&${state}${width === 380 ? '&popup' : ''}`);
       await expectBundledFontsReady(page);
       // Native select corners belong to browser/OS appearance. Check the usable control.
       for (const asset of ['xmr','wow','grin']) await expectControlReachable(page.getByTestId(`restore-mode-${asset}`));

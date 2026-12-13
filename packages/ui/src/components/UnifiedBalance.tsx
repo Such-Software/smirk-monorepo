@@ -153,12 +153,16 @@ export function UnifiedBalance({
             // in their theme font.
             fontFamily: 'inherit',
             cursor: onCycleDenomination ? 'pointer' : 'default',
-            fontSize: 36,
+            minHeight: 44,
+            minWidth: 0,
+            overflowWrap: 'anywhere',
+            fontSize: total.length > 12 ? 22 : total.length > 9 ? 26 : 36,
             fontWeight: 700,
             letterSpacing: '-0.02em',
             padding: 0,
             fontVariantNumeric: 'tabular-nums',
           }}
+          title={onCycleDenomination ? 'Change balance equivalent' : undefined}
           aria-live={loading ? 'polite' : 'off'}
         >
           {total}
@@ -173,6 +177,9 @@ export function UnifiedBalance({
             border: 'none',
             color: 'var(--smirk-fg-muted)',
             cursor: 'pointer',
+            minWidth: 44,
+            minHeight: 44,
+            justifyContent: 'center',
             padding: '4px 8px',
             lineHeight: 1,
             display: 'inline-flex',
@@ -186,7 +193,7 @@ export function UnifiedBalance({
       {!hidden && denominationLabel && (
         <div
           style={{
-            fontSize: 11,
+            fontSize: 14,
             color: 'var(--smirk-fg-muted)',
             textTransform: 'uppercase',
             letterSpacing: '0.06em',

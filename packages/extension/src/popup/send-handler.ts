@@ -1164,6 +1164,11 @@ export async function send(
       return { ok: false, refusalCode: error.cause,
         error: `Another ${symbol} payment is still open. Choose “Review saved ${symbol} payments” to check its status.` };
     }
+    if ((error instanceof WowLedgerRefusal || error instanceof LtcLedgerRefusal) &&
+        error.cause === 'enrollment_password_unlock_required') {
+      return { ok: false, refusalCode: error.cause,
+        error: 'Unlock with your wallet password to set up payment protection. Review your draft again before sending.' };
+    }
     if (error instanceof WowLedgerRefusal && error.cause === 'ordinary_fee_plan_changed')
       return { ok: false, error: 'The payment amount, fee, or selected funds changed while you reviewed. Review the updated payment before sending.' };
     if (error instanceof WowLedgerRefusal && error.cause === 'ordinary_fee_review_source_changed')
@@ -1179,13 +1184,9 @@ export async function send(
       ? 'Could not read your saved server selection. Check Settings > Backend and try again.'
       : error instanceof WowLedgerRefusal && error.cause === 'operation_capacity'
       ? `Saved ${symbol} payment history has reached its limit. New payments are unavailable; unfinished saved payments can still be reviewed.`
-      : error instanceof WowLedgerRefusal && error.cause === 'enrollment_password_unlock_required'
-      ? `Lock Smirk, then unlock it with your password and try the ${symbol} payment again.`
       : error instanceof WowLedgerRefusal && error.cause === 'ordinary_query_unavailable' ? error.message
       : `${symbol} payment unavailable. Check Activity before trying again.` };}
     if (fields.fromAssetId !== 'ltc'&&fields.fromAssetId!=='btc') throw error;
-    if (error instanceof LtcLedgerRefusal && error.cause === 'enrollment_password_unlock_required')
-      return { ok: false, error: 'Unlock the wallet with its password to set up payment protection for this asset.' };
     return { ok: false, error: error instanceof LtcLedgerRefusal ? error.message : `${fields.fromAssetId.toUpperCase()} payment unavailable: unlock the wallet and check its saved payment records.` };
   } finally { await lease?.close(); }
 }

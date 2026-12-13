@@ -1,3 +1,5 @@
+import { atViewport } from './at-viewport';
+import { expectNoHorizontalOverflow } from './theme-layout-assertions';
 import { test, expect, type Page } from '@playwright/test';
 import { pathToFileURL } from 'node:url';
 import { buildMessagesHarness, messagesPageFile } from './messages-harness-build';
@@ -12,6 +14,9 @@ test.beforeEach(async ({ page }) => {
   escapedRequests.set(page, escaped);
   await page.route(/^https?:/, route => { escaped.push(route.request().url()); return route.abort('blockedbyclient'); });
   await page.goto(pathToFileURL(messagesPageFile).href);
+  if (page.viewportSize()?.width === 380) {
+    await page.evaluate(() => document.documentElement.dataset.surface = 'popup');
+  }
   await expect.poll(() => page.evaluate(() => window.__messagesHarness?.active())).toBe(
     await page.evaluate(() => window.__messagesHarness.actors.primary.pubkeyHex));
   await expect(page.getByTestId('messages-identity-picker')).toBeVisible();
@@ -199,15 +204,14 @@ test('burst restriction is local, temporary and does not discard an over-burst d
 });
 
 for (const width of [380, 1018]) {
-  test(`reply keeps the composer reachable at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 600 });
+  atViewport({ width, height: 600 }, `reply keeps the composer reachable at ${width}px`, async ({ page }) => {
+
     const id = await aliceMessage(page, 'An incoming message with a long identifier: ' + 'x'.repeat(100));
     await item(page, id).getByRole('button', { name: 'Reply', exact: true }).click();
     const composer = page.getByTestId('dm-text-input');
     await expect(composer).toBeFocused();
     await expect(composer).toBeInViewport();
-    expect(await page.evaluate(() =>
-      Math.max(document.documentElement.scrollWidth, document.getElementById('root')!.scrollWidth)
-    )).toBeLessThanOrEqual(width + 1);
+    await expectNoHorizontalOverflow(page);
+    expect(await page.locator('#root').evaluate(root => root.scrollWidth)).toBeLessThanOrEqual(width + 1);
   });
 }

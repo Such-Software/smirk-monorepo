@@ -13,6 +13,8 @@ const recovery = <details style={{ marginTop: 4, padding: '10px 0', textAlign: '
   <summary>Swap recovery</summary>
   <a href="popup.html?followerRecovery=1" style={{ display: 'inline-block', marginTop: 6, color: 'var(--smirk-fg)' }}>Open a swap recovery file</a>
 </details>;
+// Desktop boot removes the startup placeholder before mounting the wallet.
+document.getElementById('desktop-startup')?.remove();
 render(<WalletGateLayout recovery={query.has('locked') ? recovery : undefined}>
   {query.has('locked') ? <LockScreen onUnlock={prohibited} /> : <OnboardingWizard
     generateMnemonic={prohibited} isValidMnemonic={() => false} onComplete={prohibited}

@@ -1,3 +1,4 @@
+import { atViewport } from './at-viewport';
 import { registerNativeThemeCases } from './native-theme-cases';
 import {registerWalletGateCases} from './wallet-gate-cases';
 import { test, expect, type Page, type Route } from '@playwright/test';
@@ -62,8 +63,7 @@ async function chooseCommunity(page: Page) {
 }
 
 for (const viewport of [{ width: 380, height: 600 }, { width: 1018, height: 723 }]) {
-  test(`server choices before Create and Import at ${viewport.width}px, community browsing is network-free`, async ({ page }) => {
-    await page.setViewportSize(viewport);
+  atViewport(viewport, `server choices before Create and Import at ${viewport.width}px, community browsing is network-free`, async ({ page }) => {
     const requests = await open(page);
     await expect(page.getByTestId('onboarding-selected-server')).toContainText(DEFAULT);
     await expect(page.getByTestId('onboarding-create-btn')).toBeInViewport();

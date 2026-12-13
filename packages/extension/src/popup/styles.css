@@ -29,31 +29,11 @@ body {
   background: var(--smirk-bg);
   color: var(--smirk-fg);
   font-family: var(--smirk-font-family);
-  /* Popup mode: 380×600 (Chrome's MV3 action popup ceiling). The
-     internal layout scrolls only the active tab's body — the chrome
-     (header + bottom nav) is fixed. Pop-out window resizes freely. */
-  width: 380px;
-  height: 600px;
+  /* Tabs and detached windows use their actual viewport, even at 320 dp.
+     Only the toolbar popup below is pinned to the extension dimensions. */
+  width: 100%;
+  height: 100vh;
   overflow: hidden;
-}
-
-/* When the surface is NOT Chrome's action popup, fill the viewport instead.
-   Two independent tells, because either one alone misses a real surface:
-
-   min-width 481px  catches the pop-out window (chrome.windows.create) and
-                    desktop, which are wider than the popup ceiling.
-   min-height 700px catches a PHONE. Chrome caps an action popup at 800x600,
-                    so no popup can ever be 700px tall, while every phone is.
-                    Without this the width test alone fails on mobile: a 390px
-                    wide viewport is under 481, so the app rendered as a 380x600
-                    box pinned to the top of an 844px screen with dead space
-                    below it. Found while capturing phone-shaped store frames. */
-@media (min-width: 481px), (min-height: 700px) {
-  html,
-  body {
-    width: 100%;
-    height: 100vh;
-  }
 }
 
 /* Approval windows use their viewport and scroll the prompt independently. */
@@ -78,12 +58,17 @@ html[data-surface='approval'] #root {
    action popup), never by measuring the viewport: hardened Firefox builds
    (resistFingerprinting, letterboxing) report a rounded-up viewport, which made
    the rule above widen html and body past the 380px popup and pushed the header
-   controls and the last tab out of sight. Higher specificity wins over the
-   media query. */
+   controls and the last tab out of sight. */
 html[data-surface='popup'],
 html[data-surface='popup'] body {
   width: 380px;
   height: 600px;
+}
+
+/* Fixed overlays must share the popup's bounds too. A normal fixed
+   container uses the (possibly letterboxed) browser viewport. */
+html[data-surface='popup'] body {
+  contain: layout;
 }
 
 #root {

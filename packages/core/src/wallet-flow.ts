@@ -317,6 +317,8 @@ export interface AssetBalance {
    * than flashing the row to 0. The UI shows a subtle "not fresh" affordance.
    */
   stale?: boolean;
+  /** Local time of this observation, preserved when a refresh fails. */
+  observedAt?: number;
   /**
    * LWS scan progress for this asset (XMR/WOW/Grin). The
    * displayed balance may be stale until the scanner catches up.
@@ -626,6 +628,7 @@ export async function fetchAllBalances(
     options.onAssetBalance
       ? p.then(
           (b) => {
+            if (b !== zero && !b.error && !b.stale) b = { ...b, observedAt: Date.now() };
             options.onAssetBalance!(id, b);
             return b;
           },
@@ -1125,7 +1128,8 @@ async function fetchGrinBalance(
  * USD prices keyed by asset id. `null` indicates the price feed
  * doesn't have a quote for that asset (e.g. WOW pre-listing).
  */
-export type Prices = Record<'btc' | 'ltc' | 'xmr' | 'wow' | 'grin', number | null>;
+export type Prices = Record<'btc' | 'ltc' | 'xmr' | 'wow' | 'grin', number | null> & { quotedAt?: number };
+export const QUOTE_TTL_MS = 10 * 60_000;
 
 /** Fetch current spot prices in USD. Best-effort: returns nulls on failure.
  *  Opt-in: a backend that advertises no price feed (`features.prices: false`) is
@@ -1144,10 +1148,17 @@ export async function fetchPrices(api: SmirkApi): Promise<Prices> {
   const data = result.data as Record<string, unknown> & {
     prices?: Record<string, unknown>;
   };
+  const now = Date.now();
+  if ((data.prices !== undefined || data.currency !== undefined) &&
+      (typeof data.currency !== 'string' || data.currency.toLowerCase() !== 'usd')) return empty;
+  // A missing observation time cannot establish freshness, even on legacy feeds.
+  const quotedAt = typeof data.updated_at === 'string' ? Date.parse(data.updated_at) : NaN;
+  if (!Number.isFinite(quotedAt) || quotedAt > now + 60_000 || now - quotedAt > QUOTE_TTL_MS) return empty;
   const src = data.prices ?? data;
   const num = (v: unknown): number | null =>
-    typeof v === 'number' && Number.isFinite(v) ? v : null;
+    typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
   return {
+    quotedAt,
     btc: num(src.btc),
     ltc: num(src.ltc),
     xmr: num(src.xmr),

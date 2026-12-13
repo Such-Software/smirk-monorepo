@@ -1,3 +1,4 @@
+import { available, displayUnit, equivalent } from '../equivalents';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   api,
@@ -13,7 +14,6 @@ import { backendScope } from '../backend-generation';
 import { createActivityRefresh } from '../asset-activity-refresh';
 import {
   AssetDetailScreen,
-  formatApproximateUsd,
   useRoute,
   useSessionState,
   type AssetDetailTxRow,
@@ -80,6 +80,9 @@ export function AssetDetailRoute({
   resolveIcon: (key: string) => string | undefined;
 }) {
   const sessionState = useSessionState();
+  const unit = displayUnit(sessionState.ui.denomination);
+  const showChart = useRef(false);
+  showChart.current = unit === 'USD' && !sessionState.ui.balanceHidden;
   const { navigate } = useRoute();
   const [reloadKey, setReloadKey] = useState(0);
   const sessionRef = useRef(session);
@@ -190,7 +193,7 @@ export function AssetDetailRoute({
             ? loadAssetTipRows(assetId, owner.assertCurrent)
             : Promise.resolve([] as AssetDetailTxRow[]),
           (async () => {
-            if (!capAllowsPrices(peekCapabilities())
+            if (!showChart.current || !capAllowsPrices(peekCapabilities())
                 || (sessionRef.current?.prices as Record<string, number | null> | null | undefined)?.[assetId] == null) return undefined;
             owner.assertCurrent();
             const r = await api.getSparkline(assetId);
@@ -246,21 +249,19 @@ export function AssetDetailRoute({
     if (refresh?.owner === owner.marker) refresh.request();
   }, [owner, session?.refreshedAt?.getTime(), reloadKey]);
 
-  // USD under the balance, the same total the Home row shows (confirmed plus
-  // pending plus locked). Hidden on a backend without prices, or while the
-  // asset has no quote, rather than showing a misleading $0.00.
-  const price = (session?.prices as Record<string, number | null> | null | undefined)?.[assetId];
-  const balanceTotal =
-    (balance?.confirmed ?? 0n) + (balance?.pending ?? 0n) + (balance?.locked ?? 0n);
-  const fiatDisplay = capAllowsPrices(peekCapabilities())
-    ? formatApproximateUsd(balanceTotal, assetId, price)
+  const current = available(balance) && !session?.error;
+  const fiatDisplay = current && capAllowsPrices(peekCapabilities())
+    ? equivalent(unit, session?.prices, [[assetId, balance.confirmed + balance.pending + (balance.locked ?? 0n)]])
     : null;
+  const unavailable = !balance?.observedAt || balance.error ? 'Unavailable'
+    : balance.scanProgress ? 'Scanning' : 'Last known';
 
   return (
     <AssetDetailScreen
       key={owner.id}
       assetId={assetId}
-      {...(fiatDisplay ? { fiatDisplay } : {})}
+      {...(fiatDisplay ? { fiatDisplay: '≈ ' + fiatDisplay } : {})}
+      {...(!current ? { unavailableLabel: unavailable } : {})}
       balanceAtomic={balance?.confirmed ?? 0n}
       {...(balance?.pending !== undefined && balance.pending > 0n
         ? { pendingAtomic: balance.pending }
@@ -268,7 +269,7 @@ export function AssetDetailRoute({
       {...(balance?.locked !== undefined && balance.locked > 0n
         ? { lockedAtomic: balance.locked }
         : {})}
-      {...(sparkline ? { sparkline } : {})}
+      {...(showChart.current && fiatDisplay && sparkline ? { sparkline } : {})}
       // Prepend in-flight outgoing rows so the user sees their just-
       // broadcast tx immediately; Home's `↑ X sending` subline and
       // this Activity row come from the same `pendingOutgoing` source.
