@@ -30,7 +30,7 @@ local-swap-enrollment = ["local-swap-native", "dep:core-foundation", "dep:securi
 # smirk-connector sidecar (crates/smirk-connector, its own process and lock) or
 # a Tor the user already runs. No default activation; at run time nothing
 # starts until the user turns it on.
-private-transport = ["dep:zeroize", "dep:eigenswap-net", "dep:reqwest", "tokio/net", "tokio/io-util", "dep:tokio-tungstenite", "dep:tokio-rustls", "dep:webpki-roots", "dep:futures"]
+private-transport = ["dep:monero-wallet", "dep:rand_chacha", "dep:zeroize", "dep:eigenswap-net", "dep:reqwest", "tokio/net", "tokio/io-util", "dep:tokio-tungstenite", "dep:tokio-rustls", "dep:webpki-roots", "dep:futures"]
 # Explicit operator mode in the same enrollment executable. No default activation.
 local-swap-operator = ["local-swap-engine", "local-swap-enrollment"]
 
@@ -49,6 +49,8 @@ tauri-build = { version = "2", features = [] }
 cc = { version = "1", optional = true }
 
 [dependencies]
+monero-wallet = { package = "wownero-wallet", path = "../../../crates/monero-oxide/monero-oxide/wallet", optional = true, default-features = false, features = ["std"] }
+rand_chacha = { version = "0.3", optional = true }
 eigenswap-core = { path = "../../../crates/eigenswap-core" }
 eigenswap-net = { path = "../../../crates/eigenswap-net", optional = true }
 # Tauri 2.x — stable feature set. We tried the `unstable` multi-

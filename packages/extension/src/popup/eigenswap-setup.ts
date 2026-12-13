@@ -7,7 +7,9 @@ interface Recovery {archive:string;context:string}
 type Reply=(value:unknown)=>Promise<void>;
 type SetupInvoke=(order:Record<string,unknown>,handle:(request:Fund|EigenFinalReview,reply:Reply)=>Promise<void>)=>Promise<Recovery>;
 let invokeSetup:SetupInvoke|undefined;
-export function installEigenSetup(invoke:SetupInvoke){invokeSetup=invoke;}
+type WalletNetwork = 'Mainnet' | 'Regtest';
+let walletNetwork:WalletNetwork='Mainnet';
+export function installEigenSetup(invoke:SetupInvoke,network:WalletNetwork='Mainnet'){invokeSetup=invoke;walletNetwork=network;}
 export function canSetup(){return Boolean(invokeSetup);}
 function deferred<T>() {
   let resolve!:(value:T)=>void,reject!:(error:unknown)=>void;
@@ -20,13 +22,13 @@ function decode(value:string,limit:number) {
   if(typeof value!=='string' || value.length>limit) throw Error('Invalid encrypted recovery reply.');
   return Uint8Array.from(atob(value),c=>c.charCodeAt(0));
 }
-export async function submitIsolatedEigenSetup(reader:EigenCheckpointReader,address:string,peer:string,quote:EigenQuote,
+export async function submitEigenSetup(reader:EigenCheckpointReader,address:string,peer:string,quote:EigenQuote,
   principal:number,fee:number,signal:AbortSignal,review:(terms:EigenFinalReview)=>Promise<boolean>){
   const invoke=invokeSetup;
   if(!invoke || !Number.isSafeInteger(principal) || !Number.isSafeInteger(fee) || fee<1 ||
      BigInt(principal)<BigInt(quote.minSat) || BigInt(principal)>BigInt(quote.maxSat)) throw Error('Check the trade amount and Bitcoin fee.');
   const id=crypto.randomUUID().replaceAll('-','');
-  const terms=await reader.isolatedSetupTerms(id,signal);
+  const terms=await reader.walletSetupTerms(id,signal,walletNetwork);
   const minimum=BigInt(principal)*1_000_000_000_000n/BigInt(quote.priceSatPerXmr);
   if(minimum<=0n || minimum>BigInt(Number.MAX_SAFE_INTEGER)) {terms.checkpointKey.fill(0);throw Error('The quoted amount is outside this wallet’s range.');}
   const sealed=deferred<Recovery>(),finished=deferred<void>();
@@ -49,7 +51,7 @@ export async function submitIsolatedEigenSetup(reader:EigenCheckpointReader,addr
             active=funding;
             await reply({unsignedTx:funding.unsignedTx,prevouts:funding.prevouts,proofs:funding.ownershipProofs()});
             await finished.promise;
-          },2);
+          },walletNetwork==='Mainnet'?0:2);
         await work;
       } else if(request.action==='approve' && active && !approve && request.txid===active.txid &&
           request.principal===String(principal) && request.fee===String(fee) && BigInt(request.xmr)>=minimum){

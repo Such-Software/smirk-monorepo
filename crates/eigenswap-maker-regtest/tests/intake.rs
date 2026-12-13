@@ -21,6 +21,7 @@ const WALLET: &str = "0123456789012345678901234567890123456789012345678901234567
 const STOCK_TAKER: &str =
     include_str!("../../eigenswap-core/tests/vectors/happy_path/network/messages.json");
 const POLICY: PricePolicy = PricePolicy {
+    network: eigenswap_core::params::SwapNetwork::Regtest,
     sat_per_xmr: 1_000_000,
     minimum_sat: 20_000,
     maximum_sat: 10_000_000,
@@ -64,6 +65,17 @@ fn stock_taker_setup_is_parsed_and_bound_to_a_regtest_reservation() {
     let wallet = tempfile::tempdir().unwrap();
     let mut inventory = Inventory::open(wallet.path(), WALLET).unwrap();
     let peer = Keypair::generate_ed25519().public().to_peer_id();
+    let mainnet = PricePolicy {
+        network: eigenswap_core::params::SwapNetwork::Mainnet,
+        ..POLICY
+    };
+    assert!(PricedRequest::decode(mainnet, spot).is_err());
+    let mainnet_request =
+        PricedRequest::decode(mainnet, &encode_spot_price_request(&request)).unwrap();
+    assert!(matches!(
+        mainnet_request.reserve(&mut inventory, &peer, message0, u64::MAX),
+        Err(IntakeError::RefundAddress)
+    ));
     let foreign = encode_message0(&Message0 {
         swap_id: decoded.swap_id,
         b: decoded.b,

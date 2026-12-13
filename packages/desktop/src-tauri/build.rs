@@ -76,6 +76,7 @@ fn main() {
                     "set_routes",
                     "fetch",
                     "eigen_quote",
+                    "eigen_chain_profile",
                     "eigen_setup",
                     "eigen_setup_reply",
                     "eigen_resume",

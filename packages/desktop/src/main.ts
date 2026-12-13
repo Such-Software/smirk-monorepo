@@ -150,8 +150,14 @@ async function boot(): Promise<void> {
     await installBrowserController();
     await installDesktopLocalSwaps();
     if (transport !== 'absent') {
-      if(await getIdentifier()==='cash.smirk.wallet.eigen-regtest') {
-        installEigenResume((fingerprint,id,key)=>invoke('plugin:private-transport|eigen_resume',{fingerprint,id,key}));
+      const walletProduct=await getIdentifier();
+      if(walletProduct==='cash.smirk.wallet'||walletProduct==='cash.smirk.wallet.eigen-regtest') {
+        const authentication=()=>{
+          const token=api.getAccessToken();
+          if(!token) throw Error('Unlock this wallet and connect to its backend.');
+          return {base:api.getBaseUrl(),token};
+        };
+        installEigenResume((fingerprint,id,key)=>invoke('plugin:private-transport|eigen_resume',{fingerprint,id,key,...authentication()}));
         installEigenSetup(async(order,handle)=>{
         type Request=Parameters<typeof handle>[0];
         const signer=new Channel<{nonce:string;request:Request}>();
@@ -164,8 +170,8 @@ async function boot(): Promise<void> {
           try {await handle(request,reply);}
           catch {if(!sent)await reply(null).catch(()=>{});}
         };
-        return invoke('plugin:private-transport|eigen_setup',{order,signer});
-      });
+        return invoke('plugin:private-transport|eigen_setup',{order:{...order,...authentication()},signer});
+      },walletProduct==='cash.smirk.wallet'?'Mainnet':'Regtest');
       }
       installEigenQuoteReader((address, peer) =>
         invoke<EigenQuote>('plugin:private-transport|eigen_quote', { address, peer }));

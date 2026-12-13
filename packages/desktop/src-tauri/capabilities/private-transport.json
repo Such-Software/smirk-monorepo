@@ -12,6 +12,7 @@
     "private-transport:allow-set-routes",
     "private-transport:allow-fetch",
     "private-transport:allow-eigen-quote",
+    "private-transport:allow-eigen-chain-profile",
     "private-transport:allow-eigen-setup",
     "private-transport:allow-eigen-setup-reply",
     "private-transport:allow-eigen-resume",

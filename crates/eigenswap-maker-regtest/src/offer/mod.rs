@@ -62,6 +62,7 @@ impl Offer {
         let rate = u64::try_from(numerator / xmr)?;
         ScriptPubkey::from_address(&self.bitcoin_address, &Environment::profile())?;
         Ok(PricePolicy {
+            network: eigenswap_core::params::SwapNetwork::Regtest,
             sat_per_xmr: rate,
             minimum_sat: self.bitcoin_sat,
             maximum_sat: self.bitcoin_sat,
@@ -296,7 +297,9 @@ pub async fn serve_with_wallet(
 
 /// Notify the Desktop owner only after libp2p owns the approved loopback port.
 pub async fn serve_with_listener(
-    dir: &Path, request: Option<Offer>, owner: Option<Box<dyn crate::wallet::MakerWallet>>,
+    dir: &Path,
+    request: Option<Offer>,
+    owner: Option<Box<dyn crate::wallet::MakerWallet>>,
     listener: Option<tokio::sync::oneshot::Sender<(u16, bool)>>,
 ) -> Result<(), Failure> {
     store::create_private_dir(dir)?;
@@ -348,7 +351,9 @@ pub async fn serve_with_listener(
     let key = secret(&dir.join("custody.key"), creating)?;
     let swarm = wire::listen(identity, offer.listen_port).await?;
     if let Some(listener) = listener {
-        listener.send((offer.listen_port, offer.host_onion)).map_err(|_| "Desktop closed the maker listener")?;
+        listener
+            .send((offer.listen_port, offer.host_onion))
+            .map_err(|_| "Desktop closed the maker listener")?;
     }
     if creating {
         store::write_json(&settings, &serde_json::to_value(&offer)?)?;

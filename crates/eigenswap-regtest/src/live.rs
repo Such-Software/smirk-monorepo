@@ -1364,7 +1364,7 @@ impl Live {
 
     async fn tick_with_journal(
         &mut self,
-        journal: &mut impl crate::driver::Journal,
+        journal: &mut impl crate::driver::Journal<Error = StoreError>,
         policy: &TakerPolicy,
         position: &mut Position,
     ) -> Result<(), StoreError> {
@@ -1874,7 +1874,7 @@ pub async fn run_with_wallet_journal(
     policy: &TakerPolicy,
     position: &mut Position,
     options: &RunOptions,
-    journal: &mut impl crate::driver::Journal,
+    journal: &mut impl crate::driver::Journal<Error = StoreError>,
 ) -> Result<Outcome, StoreError> {
     let record = live.record.clone();
     // FSM-55: every run starts by resuming.

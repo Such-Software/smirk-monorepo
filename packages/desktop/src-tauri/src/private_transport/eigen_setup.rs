@@ -11,7 +11,6 @@ use eigenswap_core::{
     checkpoint::{seal_funding, ExecutionContext},
     keys::{BitcoinSecretKey, CrossCurveSecret, MoneroViewKey, SecpPublicKey, SwapId},
     machine::SwapRecord,
-    params::SwapNetwork,
     setup::{
         FinalTerms, LockPlan, PriceLimit, SetupTerms, TakerSecrets, VerifiedMessage1,
         VerifiedMessage3,
@@ -187,6 +186,8 @@ impl SetupHooks for Wallet<'_> {
 pub(super) struct Order {
     address: String,
     peer: String,
+    base: String,
+    token: String,
     fingerprint: String,
     id: String,
     checkpoint_key: Vec<u8>,
@@ -236,9 +237,9 @@ pub(super) async fn eigen_setup(
     signer: tauri::ipc::JavaScriptChannelId,
 ) -> Result<Value> {
     caller(&webview)?;
-    if webview.app_handle().config().identifier != "cash.smirk.wallet.eigen-regtest" {
-        return Err(fail("eigen-isolated-order-required"));
-    }
+    let network = super::eigen_chains::wallet_network(&webview.app_handle().config().identifier)?;
+    let token = zeroize::Zeroizing::new(std::mem::take(&mut order.token));
+    let source = super::eigen_chains::authenticate(&state, &order.base, &token, network).await?;
     let _busy = orders
         .busy
         .try_lock()
@@ -301,7 +302,7 @@ pub(super) async fn eigen_setup(
         return Err(fail("eigen-quote-changed"));
     }
     let terms = SetupTerms::new(
-        SwapNetwork::Regtest.profile(),
+        network.profile(),
         reserve_setup_id(&store, &wallet, id)?,
         order.amount,
         &order.refund,
@@ -343,6 +344,9 @@ pub(super) async fn eigen_setup(
         payout: order.payout,
         transport_secret: identity.to_secret_bytes(),
     };
+    if super::linked_backend(&state).await? != source {
+        return Err(fail("backend-changed"));
+    }
     let recovery = seal_funding(&wallet, &key, &record, &ctx, &mut OsRng)
         .map_err(|_| fail("eigen-recovery-unavailable"))?;
     key.fill(0);
@@ -360,105 +364,56 @@ pub(super) async fn eigen_resume(
     store: tauri::State<'_, Arc<WalletStore>>,
     fingerprint: String,
     id: String,
-    mut key: Vec<u8>,
+    key: Vec<u8>,
+    base: String,
+    token: String,
 ) -> Result<Value> {
     caller(&webview)?;
-    if webview.app_handle().config().identifier != "cash.smirk.wallet.eigen-regtest" {
-        return Err(fail("eigen-isolated-order-required"));
-    }
-    #[cfg(not(all(unix, feature = "eigen-regtest")))]
-    {
-        let _ = (&state, &orders, &store, &fingerprint, &id, &mut key);
-        Err(fail("eigen-isolated-order-required"))
-    }
-    #[cfg(all(unix, feature = "eigen-regtest"))]
-    {
-        use crate::wallet_store::eigen_execution::Execution;
-        use eigenswap_regtest::{
-            guard::{Endpoints, Environment},
-            live::{run_with_wallet_journal, Live, RunOptions},
-            log::Log,
-            store::{create_private_dir, read_json, SwapDir},
-        };
-        let _busy = orders
-            .busy
-            .try_lock()
-            .map_err(|_| fail("eigen-quote-busy"))?;
-        let bad = || fail("eigen-recovery-unavailable");
-        let fp = hex::decode(&fingerprint)
-            .map_err(|_| bad())?
+    let network = super::eigen_chains::wallet_network(&webview.app_handle().config().identifier)?;
+    let token = zeroize::Zeroizing::new(token);
+    let raw_key = zeroize::Zeroizing::new(key);
+    let secret = zeroize::Zeroizing::new(
+        raw_key
+            .as_slice()
             .try_into()
-            .map_err(|_| bad())?;
-        let swap = SwapId::from_bytes(
-            hex::decode(&id)
-                .map_err(|_| bad())?
-                .try_into()
-                .map_err(|_| bad())?,
-        );
-        let mut secret = zeroize::Zeroizing::new([0u8; 32]);
-        if key.len() != 32 {
-            return Err(bad());
-        }
-        secret.copy_from_slice(&key);
-        key.fill(0);
-        let (mut journal, mut position) =
-            Execution::open(store.inner().clone(), fp, swap, secret).map_err(|_| bad())?;
-        if journal.record.profile().network != SwapNetwork::Regtest {
-            return Err(bad());
-        }
-        let root = webview
-            .app_handle()
-            .path()
-            .app_local_data_dir()
-            .map_err(|_| bad())?
-            .join("eigen-private-chain");
-        let config = read_json(&root.join("config.json"))
-            .map_err(|_| fail("eigen-private-chains-unconfigured"))?;
-        let maker = journal.record.maker();
-        let endpoints = Endpoints::for_wallet(
-            config["electrum"].as_str().ok_or_else(bad)?,
-            config["monerod"].as_str().ok_or_else(bad)?,
-            maker.address(),
-            maker.peer().as_bytes(),
-            socks_address(&state).await?,
-        )
-        .map_err(|_| bad())?;
-        let env = Environment::open_for_resume(endpoints)
-            .await
-            .map_err(|_| fail("eigen-private-chain-unavailable"))?;
-        let local = root
-            .join("wallet-orders")
-            .join(hex::encode(fp))
-            .join(hex::encode(swap.as_bytes()));
-        create_private_dir(&local).map_err(|_| bad())?;
-        let dir = SwapDir::in_data_dir(&local);
-        dir.create().map_err(|_| bad())?;
-        let mut live = Live::from_wallet_journal(
-            env,
-            dir,
-            Arc::new(Log::new(None, false)),
-            journal.record.clone(),
-            journal.runtime_context(),
-        )
-        .map_err(|_| bad())?;
-        run_with_wallet_journal(
-            &mut live,
-            &Default::default(),
-            &mut position,
-            &RunOptions {
-                stop_after: None,
-                wait: std::time::Duration::from_secs(6),
-                poll: std::time::Duration::from_secs(2),
-            },
-            &mut journal,
-        )
-        .await
-        .map_err(|_| bad())?;
-        // Only the wallet-facing stage leaves the process; sensitive run diagnostics stay private.
-        serde_json::to_value(eigenswap_core::trade_view::TradeView::from_record(
-            &journal.record,
-            &position.state,
-        ))
-        .map_err(|_| bad())
+            .map_err(|_| fail("eigen-recovery-unavailable"))?,
+    );
+    let fp = hex::decode(fingerprint)
+        .ok()
+        .and_then(|v| v.try_into().ok())
+        .ok_or_else(|| fail("eigen-recovery-unavailable"))?;
+    let swap = SwapId::from_bytes(
+        hex::decode(id)
+            .ok()
+            .and_then(|v| v.try_into().ok())
+            .ok_or_else(|| fail("eigen-recovery-unavailable"))?,
+    );
+    let _busy = orders
+        .busy
+        .try_lock()
+        .map_err(|_| fail("eigen-quote-busy"))?;
+    let (mut journal, mut position) = crate::wallet_store::eigen_execution::Execution::open(
+        store.inner().clone(),
+        fp,
+        swap,
+        secret,
+    )
+    .map_err(|_| fail("eigen-recovery-unavailable"))?;
+    if journal.record.profile().network != network {
+        return Err(fail("eigen-chain-profile-mismatch"));
     }
+    if !position.state.is_terminal() {
+        let source = super::eigen_chains::authenticate(&state, &base, &token, network).await?;
+        let nodes = super::eigen_backend::WalletNodes {
+            owner: &state,
+            source: &source,
+            token: &token,
+        };
+        super::eigen_runtime::tick(&nodes, &mut journal, &mut position).await?;
+    }
+    serde_json::to_value(eigenswap_core::trade_view::TradeView::from_record(
+        &journal.record,
+        &position.state,
+    ))
+    .map_err(|_| fail("eigen-recovery-unavailable"))
 }

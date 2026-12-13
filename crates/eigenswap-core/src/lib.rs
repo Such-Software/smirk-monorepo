@@ -19,12 +19,14 @@
 pub mod bitcoin;
 pub mod checkpoint;
 pub mod crypto;
+pub mod driver;
 pub mod keys;
 pub mod machine;
 pub mod monero;
 pub mod params;
 pub mod persist;
 pub mod setup;
+pub mod sweep;
 pub mod trade_view;
 pub mod wire;
 

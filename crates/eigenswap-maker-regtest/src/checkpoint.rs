@@ -24,6 +24,9 @@ pub enum ArchiveError {
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Record {
+    // Checkpoints written before production hosting existed are always regtest.
+    #[serde(default)]
+    pub network: Option<String>,
     pub bitcoin: [u8; 32],
     pub spend: [u8; 32],
     pub view: [u8; 32],

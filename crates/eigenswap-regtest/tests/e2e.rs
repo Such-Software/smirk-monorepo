@@ -896,6 +896,7 @@ struct RecordingJournal {
 }
 
 impl Journal for RecordingJournal {
+    type Error = StoreError;
     fn persist(&mut self, state: &State, progress: &Progress) -> Result<(), StoreError> {
         let Some(dir) = self.inner.as_mut() else {
             self.order
