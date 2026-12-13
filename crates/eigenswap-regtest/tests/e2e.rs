@@ -2913,8 +2913,26 @@ async fn the_happy_path_ends_with_the_sweep_confirmed() {
         Some((State::SweepPublished { .. }, _))
     ));
 
+    // Reopen the durable published sweep one block short of finality.
+    // Even with immediate resubmission enabled, only observe this mined payout.
+    drop(live);
+    captured.rig.monero.lock().expect("not poisoned").height += 8;
+    let (live, mut position) = captured.restart().await;
+    let mut live = live.with_sweep_resubmit(Duration::ZERO);
+    assert_eq!(state_name(&position.state), "SweepPublished");
+    assert_eq!(
+        run_for(&mut live, &mut position, 300).await,
+        Outcome::Waiting
+    );
+    assert_eq!(state_name(&position.state), "SweepPublished");
+    {
+        let node = captured.rig.monero.lock().expect("not poisoned");
+        assert_eq!(node.submissions.len(), refused + 2);
+        assert!(node.transactions.contains_key(&txid));
+    }
+
     // Ten confirmations: the sweep is final and the swap is complete.
-    captured.rig.monero.lock().expect("not poisoned").height += 9;
+    captured.rig.monero.lock().expect("not poisoned").height += 1;
     let mut outcome = Outcome::Waiting;
     for _ in 0..20 {
         outcome = run_for(&mut live, &mut position, 100).await;
