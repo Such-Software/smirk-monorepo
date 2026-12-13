@@ -255,8 +255,9 @@ The rest of this section is what stays hand-run.
 ### Per-asset send / receive
 
 For each of `BTC | LTC | XMR | WOW | GRIN`:
-- [ ] Wallet creation: 12-word mnemonic generated; restore from same
-      mnemonic produces same addresses
+- [ ] Create a default 12-word wallet and an optional 24-word wallet.
+      Check that backup verification includes both halves of a 24-word phrase.
+      Restore both wallets and compare their original addresses.
 - [ ] Receive: external sender funds an address; UI shows confirmed balance
 - [ ] Send: spend to an external address; tx confirms on-chain
 - [ ] Send to another Smirk user (social tip flow): pending → confirmed →

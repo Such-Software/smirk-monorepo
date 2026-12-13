@@ -32,6 +32,7 @@ use wasm_bindgen::prelude::*;
 
 mod address;
 mod bitcoin;
+mod ethereum;
 mod grin;
 mod keys;
 mod output;

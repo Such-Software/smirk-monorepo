@@ -113,6 +113,7 @@ import {
 } from '@smirk/core';
 import { PAYMENT_PENDING_SENTINEL } from '../background/jobs/types';
 import { setPendingRegistrationInvoice } from './pending-registration-invoice';
+import { EthereumRow } from './routes/ethereum-row';
 import { EthereumAccount } from './routes/ethereum-account';
 import { available, displayUnit, equivalent, units } from './equivalents';
 import { parseAmount, bytesToHex, hexToBytes } from './format';
@@ -3375,6 +3376,11 @@ function HomeRouter({
     <Button variant="secondary" onClick={() => { void navigate('home'); }}>Back</Button>
   </div>;
 
+  if (route.current === 'home/ethereum' && caps?.features.eth_account === true) {
+    return <EthereumAccount key={wallet.fingerprint + api.getBackendGeneration()} wallet={wallet}
+      hidden={balancesHidden} onBack={() => void navigate('home')} />;
+  }
+
   // route.current is e.g. "home", "home/send", "home/receive", "home/asset/btc"
   const activitySlateId = /^home\/send\/grin-exchange\/([a-f0-9-]{36})$/.exec(route.current)?.[1];
   const activityWizardId = (slateId: string) => `grin-exchange-${wallet.fingerprint}-${slateId}`;
@@ -4703,7 +4709,7 @@ function HomeRouter({
       }
       footer={<>
         {caps?.features.eth_account === true &&
-          <EthereumAccount key={wallet.fingerprint + api.getBackendGeneration()} wallet={wallet} hidden={balancesHidden} />}
+          <EthereumRow onOpen={() => void navigate('home/ethereum')} />}
         {session?.error ? (
           <div
             style={{

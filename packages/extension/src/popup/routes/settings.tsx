@@ -1254,7 +1254,7 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
           ) : (
             <div>
               <p style={{ fontSize: 11, opacity: 0.6, margin: '0 0 8px', lineHeight: 1.4 }}>
-                Shows the 12 words that restore this wallet. Make sure nobody can
+                Shows the words that restore this wallet. Make sure nobody can
                 see your screen.
               </p>
               <input
@@ -1549,7 +1549,7 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
         </h3>
         <p style={{ fontSize: 11, opacity: 0.55, margin: '0 0 10px', lineHeight: 1.4 }}>
           Deleting this wallet wipes its encrypted keystore from this device. You
-          can only recover with your 12-word recovery phrase.
+          can only recover with your recovery phrase.
         </p>
         {!forgetOpen ? (
           <button
@@ -1625,7 +1625,7 @@ function ForgetWalletFlow({
           channel that can.
         </p>
         <p style={{ fontSize: 12, opacity: 0.85, lineHeight: 1.5, margin: '8px 0 0' }}>
-          You can only restore from your <strong>12-word recovery phrase</strong>.
+          You can only restore from your <strong>recovery phrase</strong>.
           If you don't have your phrase written down somewhere safe right now,
           <strong> all coins in this wallet will be lost forever.</strong>
         </p>
@@ -1648,7 +1648,7 @@ function ForgetWalletFlow({
           style={{ marginTop: 2 }}
         />
         <span>
-          I have my 12-word recovery phrase written down somewhere safe.
+          I have my recovery phrase written down somewhere safe.
         </span>
       </label>
 

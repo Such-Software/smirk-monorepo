@@ -32,6 +32,7 @@ members = [
   "crates/swap-core",
   "crates/grin-ext",
   "crates/btc-ext",
+  "crates/eth-ext",
   "crates/basicswap-desktop-engine",
   # Offline eigenwallet taker core. Not a dependency of any application.
   "crates/eigenswap-core",

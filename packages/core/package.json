@@ -39,7 +39,8 @@
     "@types/libsodium-wrappers": "^0.7.14",
     "libsodium-wrappers": "^0.8.4",
     "openapi-typescript": "^7.13.0",
-    "tsx": "^4.7.0"
+    "tsx": "^4.7.0",
+    "viem": "2.55.19"
   },
   "dependencies": {
     "@noble/ciphers": "^0.5.0",
@@ -52,8 +53,7 @@
     "@smirk/assets": "*",
     "@smirk/wasm": "*",
     "altcha-lib": "^2.2.0",
-    "nostr-tools": "^2.23.9",
-    "viem": "2.55.19"
+    "nostr-tools": "^2.23.9"
   },
   "license": "MIT",
   "publishConfig": {

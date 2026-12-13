@@ -161,3 +161,70 @@ test('editing a successful check removes permission to use the old result', asyn
 registerWalletGateCases();
 
 registerNativeThemeCases();
+
+for (const viewport of [{width: 320, height: 560}, {width: 380, height: 600}, {width: 1018, height: 723}]) {
+  atViewport(viewport, `phrase sizes fit at ${viewport.width}px`, async ({page}) => {
+    const start = () => page.goto(pathToFileURL(pageFile).href + '?phrase');
+    const fits = async () => {
+      const overflow = await page.locator('main').evaluate(el => [
+        el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth,
+      ]);
+      expect.soft(overflow).toEqual([0, 0]);
+    };
+    await start();
+    const size = page.getByTestId('phrase-size');
+    await expect(size).toHaveValue('12');
+    await size.selectOption('24');
+    await page.getByTestId('onboarding-create-btn').click();
+    await expect(page.getByTestId('onboarding-create-seed-word-11')).toBeVisible();
+    await expect(page.getByTestId('onboarding-create-backed-up-continue')).toHaveCount(0);
+    await fits();
+    await page.getByTestId('phrase-next').click();
+    await expect(page.getByTestId('onboarding-create-seed-word-23')).toBeVisible();
+    await expect(page.getByTestId('onboarding-create-backed-up-continue')).toBeDisabled();
+    await fits();
+
+    await page.getByRole('checkbox').check();
+    await page.getByTestId('onboarding-create-backed-up-continue').click();
+    const challenge = page.locator('[data-testid^="onboarding-verify-word-"]');
+    await expect(challenge).toHaveCount(3);
+    const indices = await challenge.evaluateAll(inputs => inputs.map(input => Number(input.getAttribute('data-testid')!.split('-').pop())));
+    expect(indices.some(index => index < 12)).toBe(true);
+    expect(indices.some(index => index >= 12)).toBe(true);
+    await fits();
+
+    // Autofill can dispatch several input events in the same turn.
+    await challenge.evaluateAll(inputs => {
+      for (const input of inputs) {
+        (input as HTMLInputElement).value = 'practice';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    });
+    await page.getByTestId('onboarding-create-continue').click();
+    await expect(page.getByTestId('onboarding-password-input')).toBeVisible();
+
+    // Public all-zero BIP39 test vectors. No mnemonic leaves the browser.
+    for (const length of [12, 24]) {
+      await start();
+      await page.getByTestId('onboarding-import-btn').click();
+      await page.getByTestId('onboarding-import-warning-continue').click();
+      await page.getByTestId('onboarding-import-word-0').evaluate((el, n) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData('text/plain', 'abandon '.repeat(n - 1) + (n === 12 ? 'about' : 'art'));
+        // Firefox ignores the constructor's clipboardData on synthetic paste.
+        const paste = new Event('paste', { bubbles: true, cancelable: true });
+        Object.defineProperty(paste, 'clipboardData', { value: clipboardData });
+        el.dispatchEvent(paste);
+      }, length);
+      await expect(size).toHaveValue(String(length));
+      await fits();
+      await page.getByTestId('onboarding-import-continue').click();
+      if (length === 24) {
+        await expect(page.getByTestId('onboarding-import-word-23')).toHaveValue('art');
+        await fits();
+        await page.getByTestId('onboarding-import-continue').click();
+      }
+      await expect(page.getByTestId('import-restore-step')).toBeVisible();
+    }
+  });
+}

@@ -5,6 +5,7 @@ import { InMemoryStorage, RouteController, SessionStateStore } from '@smirk/core
 import { StateProvider } from '../../ui/src/state/hooks';
 import { AppShell } from '../../ui/src/components/shell/AppShell';
 import { registry } from '@smirk/assets';
+import { EthereumRow } from '../../extension/src/popup/routes/ethereum-row';
 import { HomeTab } from '../../ui/src/components/HomeTab';
 // @ts-expect-error Test-only virtual module embeds the extension's real local SVGs.
 import { layoutCoinIcons } from 'layout-local-coin-icons';
@@ -42,11 +43,13 @@ const metadata: NativeSwapSettlementMetadata = {
 function Surface() {
   const [candidate, setCandidate] = useState('');
   const view = query.get('view');
-  if (view === 'home') return <HomeTab balance={{totalDisplay:'$123.45',denominationLabel:'USD',hidden:false,onToggleHidden:prohibited}}
+  if (view === 'home' || view === 'six') return <HomeTab balance={{totalDisplay:'$123.45',denominationLabel:'USD',hidden:false,onToggleHidden:prohibited,
+      ...(view === 'six' ? { freshness: { refreshing: true, lastSuccessAt: null, lastAttemptFailed: false } } : {})}}
     actions={{onTip:prohibited,onSend:prohibited,onReceive:prohibited,onSwap:prohibited}}
     assets={registry.list().map(asset=>({assetId:asset.id,balanceAtomic:123456789n,fiatDisplay:'$24.69'}))}
     onAssetClick={prohibited} resolveIcon={key=>layoutCoinIcons[key]}
-    topNotice={<p role="note">Sample balances</p>} />;
+    topNotice={view === 'home' && <p role="note">Sample balances</p>}
+    footer={view === 'six' && <EthereumRow onOpen={prohibited} />} />;
   if (view === 'draft') return <NativeSwapRoute manager={null} availability={{state:'unavailable'}}
     draft={{...emptyNativeSwapDraft(), pair}} backendLabel="Synthetic selected backend"
     draftScope={null} onDraftPatch={() => {}} recoveryOpeningAvailable={false} recoveryOpeningReason="unavailable"

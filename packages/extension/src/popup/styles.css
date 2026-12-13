@@ -338,3 +338,70 @@ html:not([class*='smirk-theme-']) .linked-wallet {
   --smirk-accent-fg: #fff;
   --smirk-border: #606069;
 }
+
+.smirk-eth-row {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--smirk-fg);
+  font: 500 14px var(--smirk-font-family);
+  text-align: left;
+  cursor: pointer;
+}
+.smirk-eth-row small { display: block; color: var(--smirk-fg-muted); font-size: 12px; }
+.smirk-eth-row span:last-child { margin-left: auto; color: var(--smirk-fg); }
+
+/* Measure the content column, including in letterboxed Firefox popups.
+   Alerts and large fonts can still expand the native scroll container. */
+html:not([data-surface="desktop"]) .smirk-home {
+  container: wallet-home / inline-size;
+  gap: 4px !important;
+}
+html:not([data-surface="desktop"]) main:has(> .smirk-home) { padding-block: 4px !important; }
+.wallet-gate-content:has(.smirk-mnemonic-cell) { padding-block: 6px !important; }
+
+@container wallet-home (max-width: 460px) {
+  html .smirk-home > .smirk-unified-balance {
+    margin-block: 4px;
+    padding: 4px !important;
+    gap: 2px !important;
+  }
+  /* Leave room for the title strip in the window themes. */
+  html:is(.smirk-theme-amiga, .smirk-theme-winxp) .smirk-home > .smirk-unified-balance {
+    padding-top: 10px !important;
+  }
+  .smirk-home > .smirk-home-actions { padding: 0 !important; gap: 6px !important; }
+  .smirk-home-actions .smirk-action-button {
+    flex-direction: row !important;
+    min-height: 44px !important;
+    padding: 4px !important;
+  }
+  .smirk-home-actions .smirk-action-button span:last-child { font-size: 14px !important; }
+  html .smirk-home > .smirk-asset-list { margin-block: 0; gap: 2px !important; }
+  .smirk-home .smirk-balance-card { padding-block: 4px !important; }
+
+  /* Keep the pixel heading but give long amounts a readable, narrower face. */
+  :is(.smirk-theme-gameboy, .smirk-theme-amiga) .smirk-home-actions .smirk-action-button > span:first-child { display: none; }
+  :is(.smirk-theme-gameboy, .smirk-theme-amiga) .smirk-home-actions .smirk-action-button > span:last-child,
+  :is(.smirk-theme-gameboy, .smirk-theme-amiga) .smirk-home .smirk-balance-card,
+  :is(.smirk-theme-gameboy, .smirk-theme-amiga) .smirk-home .smirk-eth-row {
+    --smirk-font-family-mono: ui-monospace, monospace;
+    font-family: system-ui, sans-serif !important;
+    padding-block: 2px !important;
+  }
+  html.smirk-theme-gameboy .smirk-home > .smirk-asset-list { gap: 0 !important; }
+}
+@container wallet-home (max-width: 316px) {
+  .smirk-home-actions .smirk-action-button > span:first-child { display: none !important; }
+}
+
+/* Keep wheel, touch and keyboard scrolling on long screens. */
+@media (forced-colors: none) {
+  html:not([data-surface="desktop"]) :where(#root, #root *) { scrollbar-width: none; }
+  html:not([data-surface="desktop"]) #root ::-webkit-scrollbar { display: none; }
+}

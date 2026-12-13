@@ -48,6 +48,7 @@ smirk-monorepo/
 │   ├── smirk-wasm/           # wasm-bindgen wrapper, single WASM bundle for JS consumers
 │   ├── grin-ext/             # Grin / Mimblewimble protocol implementation
 │   ├── btc-ext/              # BTC + LTC: BIP32, P2WPKH/P2TR addresses, PSBT signing
+│   ├── eth-ext/              # Offline Ethereum account and native transfer signing via Alloy
 │   └── swap-core/            # experimental native swap protocols
 ├── packages/                 # npm workspace (TypeScript)
 │   ├── wasm/                 # @smirk/wasm: TS bindings around crates/smirk-wasm/pkg/
@@ -68,6 +69,23 @@ smirk-monorepo/
 ├── Makefile                  # cross-language build orchestration
 └── MONOREPO.md               # developer guide
 ```
+
+## Recovery phrases and Ethereum
+
+New wallets default to 12 English BIP39 words. Select 24 words before creating
+a wallet to use a longer phrase. Back up both groups of 12 in order. Import
+accepts either length without an extra BIP39 passphrase. Keep existing backups
+unchanged. Generating a new phrase creates a different wallet.
+
+Ethereum uses the first account at `m/44'/60'/0'/0/0`. Verify the address
+against the original wallet. Additional accounts, separately imported keys
+and hardware wallet paths need separate recovery. Native Monero Polyseed
+phrases use a different format.
+
+When the selected backend advertises ETH support, the Ethereum row opens a
+separate screen. Checking the balance shares the address with that server.
+The offline WASM signer supports simple mainnet transfers for testing.
+Sending and receipt tracking are still under development.
 
 ## Build
 

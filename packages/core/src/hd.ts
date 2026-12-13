@@ -7,6 +7,7 @@
  * |-------|--------------------------|---------------------------------|
  * | BTC   | `m/84'/0'/0'/0/0`        | secp256k1, BIP84 native-segwit  |
  * | LTC   | `m/84'/2'/0'/0/0`        | secp256k1, BIP84 native-segwit  |
+ * | ETH   | `m/44'/60'/0'/0/0`        | secp256k1 in eth-ext via WASM  |
  * | XMR   | `m/44'/128'/0'/0/0`      | secp256k1 → mod l (Cake-compat) |
  * | WOW   | `m/44'/2086'/0'/0/0`     | secp256k1 → mod l               |
  * | Grin  | (separate: see below)    | ed25519 over legacy `SHA256(master + "smirk:grin:v1")` |
@@ -141,9 +142,10 @@ export interface EncryptionKeys {
 // Mnemonic
 // ============================================================================
 
-/** New 12-word BIP39 mnemonic (128 bits of entropy). */
-export function generateMnemonicPhrase(): string {
-  return generateMnemonic(wordlist, 128);
+/** Generate a new English BIP39 phrase. Existing wallets never change length. */
+export function generateMnemonicPhrase(words: 12 | 24 = 12): string {
+  if (words !== 12 && words !== 24) throw Error('Choose 12 or 24 words.');
+  return generateMnemonic(wordlist, words === 24 ? 256 : 128);
 }
 
 export function isValidMnemonic(mnemonic: string): boolean {
@@ -290,11 +292,6 @@ export function deriveLegacyBtcLtcKey(
   coinType: number,
 ): { privateKey: Uint8Array; publicKey: Uint8Array } {
   return deriveSecp256k1Key(masterSeed, coinType, 44);
-}
-
-// First Ethereum account, m/44'/60'/0'/0/0. Do not reuse the Bitcoin key.
-export function deriveEthereumKey(seed: Uint8Array) {
-  return deriveSecp256k1Key(seed, 60, 44);
 }
 
 /** Internal alias used by Cake-compatible XMR/WOW derivation. */
@@ -563,7 +560,7 @@ export type DerivationVersion = 1 | 2 | 3;
 /**
  * Derive the full per-asset keyset from a mnemonic.
  *
- * @param mnemonic   BIP39 12-word phrase
+ * @param mnemonic   BIP39 recovery phrase
  * @param passphrase Optional BIP39 passphrase (defaults to empty)
  * @param version    1 = legacy custom, 2 = buggy SLIP-10, 3 = current
  */

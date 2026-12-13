@@ -83,6 +83,20 @@ atViewport({width:380,height:600}, 'mounted theme switching updates the actual d
   expect(contacts).toEqual([]);
 });
 
+atViewport({width:380,height:600}, 'six assets fit the popup without scrolling', async ({page}) => {
+  await page.goto(pathToFileURL(pageFile).href+'?view=six&popup=1');
+  const rows = page.locator('.smirk-balance-card, .smirk-eth-row');
+  await expect(rows).toHaveCount(6);
+  for (const theme of listThemes()) {
+    await page.evaluate(id => window.__layoutApplyTheme(id), theme.id);
+    await expectBundledFontsReady(page);
+    const overflow = await page.locator('main').evaluate(el => [
+      el.scrollHeight - el.clientHeight, el.scrollWidth - el.clientWidth,
+    ]);
+    expect.soft(overflow, theme.id).toEqual([0, 0]);
+  }
+});
+
 for (const theme of listThemes()) for (const viewport of viewports) {
   atViewport(viewport, `registered theme ${theme.id}: native forms, consent and saved recovery at ${viewport.width}px`, async ({page}) => {
     const contacts: string[] = [];

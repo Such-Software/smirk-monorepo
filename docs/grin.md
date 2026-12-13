@@ -63,7 +63,7 @@ Crypto primitives are well-tested upstream; we don't reimplement them. Protocol 
 The current `grin-wallet`-compatible derivation (matched by `grin_ext::mnemonic_to_extended_private_key`):
 
 ```
-mnemonic (12 BIP39 words)
+mnemonic (12 or 24 BIP39 words)
   ↓ BIP39 reverse
 raw entropy (16 bytes for 12 words; 32 bytes for 24 words)
   ↓ HMAC-SHA512(b"IamVoldemort", entropy)
@@ -80,7 +80,7 @@ The string `"IamVoldemort"` is the literal HMAC key used by both `grin-wallet` a
 Grin outputs are created with **grin-standard deterministic rewind nonces**
 (`rewind_nonce = BLAKE2b(key = commitment, data = BLAKE2b(public_root_key))`),
 the same view-key scheme `grin-wallet` uses. This makes a wallet **recoverable
-from its 12-word seed alone**: re-derive the view key, pull the chain's unspent
+from its BIP39 phrase alone**: re-derive the view key, pull the chain's unspent
 outputs with their rangeproofs, and rewind each proof to find and value the
 ones that belong to you. The derivation path is read back out of the proof
 message, so recovery does not depend on knowing the original derivation depth.
@@ -238,7 +238,7 @@ binding; the key is published for discovery, not held for spending.
 ### Seed-only recovery
 
 Because the backend stores no Grin state and the wallet keeps no output store, a
-wallet is fully reconstructable from its **12-word seed alone**: re-derive the
+wallet is fully reconstructable from its **BIP39 phrase alone**: re-derive the
 extended key, compute the rewind hash, scan. The scan returns the recognized
 unspent set and their values, so a fresh re-import immediately *sees* its full
 balance with nothing to restore: the scan *is* the recovery. (This subsumes the

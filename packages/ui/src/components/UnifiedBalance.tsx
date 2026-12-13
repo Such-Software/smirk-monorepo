@@ -154,7 +154,7 @@ export function UnifiedBalance({
             fontFamily: 'inherit',
             cursor: onCycleDenomination ? 'pointer' : 'default',
             minHeight: 44,
-            minWidth: 0,
+            minWidth: 44,
             overflowWrap: 'anywhere',
             fontSize: total.length > 12 ? 22 : total.length > 9 ? 26 : 36,
             fontWeight: 700,

@@ -3,7 +3,7 @@
 > Status: stable · Updated 2026-09-27 · Applies to: manual recovery from legacy Smirk derivations
 
 `scripts/seed-to-keys/seed-to-keys.mjs` derives the primary addresses and
-private keys for Smirk derivation versions 1, 2 and 3 from a 12-word BIP39
+private keys for Smirk derivation versions 1, 2 and 3 from a 12- or 24-word BIP39
 phrase. It is a low-level recovery utility, not a wallet scanner. It does not
 query balances, discover every fresh address or perform a transfer.
 

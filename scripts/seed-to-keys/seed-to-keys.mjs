@@ -4,7 +4,7 @@
  *
  * Imports the built `@smirk/core` package. Read README.md before use.
  *
- * Takes a 12-word BIP39 mnemonic and prints addresses + private keys for
+ * Takes a 12- or 24-word BIP39 mnemonic and prints addresses + private keys for
  * every supported asset, at every derivation generation Smirk has ever
  * shipped (v1, v2, v3). Lets users on pre-v3 derivations import their
  * inspect the derivation holding their funds. An external wallet must support
@@ -50,7 +50,7 @@ async function readSeedFromStdin() {
   }
   // Interactive input is visible. See README.md for the execution boundary.
   console.error(
-    'Enter your 12-word recovery phrase (input is visible; use only an unrecorded private terminal):',
+    'Enter your 12- or 24-word recovery phrase (input is visible; use only an unrecorded private terminal):',
   );
   const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
   return new Promise((resolve) => {

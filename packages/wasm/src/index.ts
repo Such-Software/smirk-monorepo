@@ -1246,3 +1246,32 @@ export const walletPrivacySpend = Object.freeze({
     throw new Error('Wallet privacy asset refused.');
   },
 });
+
+/** Offline, first-account ETH only. No raw digest, calldata or arbitrary path. */
+export type EthTransfer = Readonly<{
+  type: 'eip1559';
+  chainId: 1;
+  nonce: number;
+  gas: bigint;
+  to: string;
+  value: bigint;
+  maxFeePerGas: bigint;
+  maxPriorityFeePerGas: bigint;
+}>;
+
+function ethFields(transfer: EthTransfer): string {
+  const { type, ...fields } = transfer;
+  if (type !== 'eip1559' || !Number.isSafeInteger(fields.nonce)) {
+    throw Error('Invalid ETH transfer type or nonce.');
+  }
+  return JSON.stringify(fields, (_, v) => typeof v === 'bigint' ? v.toString() : v);
+}
+
+export const eth = {
+  address: (seed: Uint8Array): `0x${string}` => wasm.eth_address(seed),
+  review: (transfer: EthTransfer): { to: `0x${string}`; unsigned: `0x${string}` } =>
+    JSON.parse(wasm.eth_review_transfer(ethFields(transfer))),
+  sign: (seed: Uint8Array, transfer: EthTransfer, from: string, reviewed: string):
+    { raw: `0x${string}`; hash: `0x${string}` } =>
+    JSON.parse(wasm.eth_sign_transfer(seed, ethFields(transfer), from, reviewed)),
+};

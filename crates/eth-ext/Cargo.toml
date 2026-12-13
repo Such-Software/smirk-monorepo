@@ -1,0 +1,14 @@
+[package]
+name = "eth-ext"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Offline Ethereum account and native transfer support for Smirk"
+
+[dependencies]
+alloy-consensus = { version = "=2.8.0", default-features = false }
+alloy-primitives = { version = "=1.7.3", default-features = false }
+# Reuse the same BIP32 and recoverable secp256k1 implementation as btc-ext.
+bitcoin = { version = "0.32", default-features = false, features = ["std", "secp-recovery"] }
+serde = { version = "1", features = ["derive"] }

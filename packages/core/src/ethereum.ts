@@ -1,18 +1,10 @@
-import { secp256k1 } from '@noble/curves/secp256k1';
-import { keccak_256 } from '@noble/hashes/sha3';
-import { bytesToHex } from '@noble/hashes/utils';
-import { getAddress, isAddress, serializeTransaction, type Address } from 'viem';
-import { deriveEthereumKey } from './hd';
+import { eth } from '@smirk/wasm';
 
+type Address = `0x${string}`;
+
+/** Call after wallet WASM initialization. The caller owns and clears the seed. */
 export function ethereumAddress(seed: Uint8Array): Address {
-  const key = deriveEthereumKey(seed);
-  try {
-    const point = secp256k1.ProjectivePoint.fromHex(key.publicKey);
-    const digest = keccak_256(point.toRawBytes(false).subarray(1));
-    return getAddress('0x' + bytesToHex(digest.subarray(12)));
-  } finally {
-    key.privateKey.fill(0);
-  }
+  return eth.address(seed);
 }
 
 function quantity(value: unknown): bigint {
@@ -44,13 +36,28 @@ export function reviewEthereumTransfer(account: ReturnType<typeof parseEthereumA
   const { baseFee, priorityFee, nonce, timestamp } = account;
   if (nonce === null || priorityFee === null || baseFee <= 0n || timestamp * 1000 < now - 60000 ||
       timestamp * 1000 > now + 30000) throw Error('Refresh the Ethereum fee and nonce.');
-  if (!isAddress(to) || /^0x0{40}$/.test(to) || value <= 0n || gas !== 21000n) {
+  if (value <= 0n || gas !== 21000n) {
     throw Error('Expected a simple ETH transfer.');
   }
   const maxFeePerGas = baseFee * 2n + priorityFee;
   const networkFeeLimit = gas * maxFeePerGas;
   if (networkFeeLimit + value > account.balance) throw Error('Insufficient ETH for amount and fee.');
-  const transaction = { chainId: 1, type: 'eip1559', nonce, to: getAddress(to), value, gas,
+  const fields = { chainId: 1, type: 'eip1559', nonce, to, value, gas,
     maxFeePerGas, maxPriorityFeePerGas: priorityFee } as const;
-  return { transaction, networkFeeLimit, from: account.address, unsigned: serializeTransaction(transaction) };
+  const reviewed = eth.review(fields);
+  const transaction = Object.freeze({ ...fields, to: reviewed.to });
+  return Object.freeze({ transaction, networkFeeLimit, from: account.address, unsigned: reviewed.unsigned });
+}
+
+// Offline only. Rebuild against a fresh account after approval. No automatic
+// repricing, nonce changes, submission or retry. No popup signing entry point.
+export function signEthereumTransfer(seed: Uint8Array,
+  account: ReturnType<typeof parseEthereumAccount>,
+  approved: ReturnType<typeof reviewEthereumTransfer>, now = Date.now()) {
+  const { transaction, from, unsigned, networkFeeLimit } = approved;
+  const current = reviewEthereumTransfer(account, transaction.to, transaction.value, transaction.gas, now);
+  if (from !== current.from || unsigned !== current.unsigned || networkFeeLimit !== current.networkFeeLimit) {
+    throw Error('Account, nonce or fee changed. Review the ETH transfer again.');
+  }
+  return eth.sign(seed, transaction, from, unsigned);
 }

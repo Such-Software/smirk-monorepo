@@ -1,7 +1,8 @@
 /** Fundless browser harness for the real onboarding and server-picker components. */
 import { h, render } from 'preact';
 import { useState } from 'preact/hooks';
-import { connectBackend } from '@smirk/core';
+import { connectBackend, isValidMnemonic } from '@smirk/core';
+import { WalletGateLayout } from '../../extension/src/popup/wallet-gate-layout';
 import { OnboardingWizard } from '../../ui/src/components/OnboardingWizard';
 import type { BackendCurrent, BackendProbeInfo } from '../../ui/src/components/BackendPicker';
 import { COMMUNITY_SERVERS } from '../../extension/src/popup/server-directory';
@@ -30,6 +31,12 @@ function Harness() {
     };
     return { ok: true, info };
   };
+  if (params.has('phrase')) return <WalletGateLayout><OnboardingWizard
+    extensionWelcome
+    generateMnemonic={length => Array(length).fill('practice').join(' ')}
+    isValidMnemonic={isValidMnemonic}
+    onComplete={async () => { throw Error('No live wallet in layout tests.'); }}
+  /></WalletGateLayout>;
   return <OnboardingWizard
     generateMnemonic={() => { throw new Error('Mnemonic generation is outside this fundless harness.'); }}
     isValidMnemonic={() => false}

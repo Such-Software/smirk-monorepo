@@ -41,7 +41,7 @@ export interface ExistingIdentity {
 
 export interface OnboardingWizardProps {
   /** Generate a fresh BIP39 mnemonic. Caller wires `generateMnemonicPhrase` from `@smirk/core`. */
-  generateMnemonic: () => string;
+  generateMnemonic: (length: 12 | 24) => string;
   /**
    * When set, "create" hands off here instead of generating a phrase inline.
    *
@@ -260,7 +260,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
   // it to start work that would otherwise have to happen on mount, notably the
   // /capabilities read. Opening the popup is not consent, so nothing that
   // touches the network may run before this.
-  const startCreate = () => {
+  const startCreate = (length: 12 | 24) => {
     if (props.backendPicker?.selectionResolved === false) return;
     // Divert before generating: a phrase that is never minted here cannot be
     // lost here. See `onRequestDurableSurface`.
@@ -269,7 +269,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
       return;
     }
     props.onBegin?.();
-    setStep({ kind: 'show', mnemonic: props.generateMnemonic() });
+    setStep({ kind: 'show', mnemonic: props.generateMnemonic(length) });
   };
   const startImport = () => {
     if (props.backendPicker?.selectionResolved === false) return;
@@ -388,20 +388,21 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
         display: 'flex',
         flexDirection: 'column',
         gap: 16,
-        padding: '8px 4px 16px',
+        padding: step.kind === 'show' || step.kind === 'import' ? '0 4px' : '8px 4px 16px',
         minHeight: 0,
       }}
     >
-      {props.backendPicker && step.kind !== 'welcome' && step.kind !== 'backend-picker' && (
+      {props.backendPicker && !['welcome', 'backend-picker', 'show', 'verify', 'import'].includes(step.kind) && (
         <WalletServerSummary
           selection={props.backendPicker}
-          importing={step.kind === 'import-warning' || step.kind === 'import' || step.kind === 'restore' || (step.kind === 'password' && step.isImport)}
+          importing={step.kind === 'import-warning' || step.kind === 'restore' || (step.kind === 'password' && step.isImport)}
         />
       )}
       {step.kind === 'welcome' && (
         <Welcome
           desktopLinkAction={props.desktopLinkAction}
           extensionWelcome={props.extensionWelcome ?? false}
+          canGenerateHere={!props.onRequestDurableSurface}
           onCreate={startCreate}
           onImport={startImport}
           {...(props.backendPicker
@@ -568,7 +569,21 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
 // Step components
 // ============================================================================
 
+function PhraseSize({ value, onChange }: { value: 12 | 24; onChange: (length: 12 | 24) => void }) {
+  return <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+    gap: 8, fontSize: 15, fontWeight: 500 }}>
+    Recovery phrase
+    <select data-testid="phrase-size" value={value} onChange={e => onChange(e.currentTarget.value === '24' ? 24 : 12)}
+      style={{ minHeight: 44, padding: '0 10px', font: 'inherit', color: 'var(--smirk-fg)',
+        background: 'var(--smirk-bg-elevated)', border: '1px solid var(--smirk-border-strong, var(--smirk-border))', borderRadius: 8 }}>
+      <option value="12">12 words</option>
+      <option value="24">24 words</option>
+    </select>
+  </label>;
+}
+
 function Welcome({
+  canGenerateHere,
   extensionWelcome,
   desktopLinkAction,
   onCreate,
@@ -578,19 +593,21 @@ function Welcome({
 }: {
   extensionWelcome: boolean;
   desktopLinkAction?: ComponentChildren;
-  onCreate: () => void;
+  canGenerateHere: boolean;
+  onCreate: (length: 12 | 24) => void;
   onImport: () => void;
   onChooseBackend?: () => void;
   backendPicker?: OnboardingWizardProps['backendPicker'];
 }) {
+  const [length, setLength] = useState<12 | 24>(12);
   return (
     <div style={{
       display: 'flex',
       flexDirection: 'column',
       alignItems: 'center',
       textAlign: 'center',
-      padding: '24px 12px 16px',
-      gap: 16,
+      padding: extensionWelcome ? '4px' : '12px',
+      gap: extensionWelcome ? 10 : 14,
     }}>
       <div>
         <h1 style={{ fontSize: 26, fontWeight: 700, margin: 0 }}>Welcome to Smirk</h1>
@@ -623,7 +640,8 @@ function Welcome({
         </div>
       )}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>
-        <Button onClick={onCreate} testid="onboarding-create-btn" disabled={backendPicker?.selectionResolved === false}>
+        {canGenerateHere && <PhraseSize value={length} onChange={setLength} />}
+        <Button onClick={() => onCreate(length)} testid="onboarding-create-btn" disabled={backendPicker?.selectionResolved === false}>
           {extensionWelcome ? 'Create separate wallet' : 'Create new wallet'}
         </Button>
         <Button variant="secondary" onClick={onImport} testid="onboarding-import-btn" disabled={backendPicker?.selectionResolved === false}>
@@ -729,6 +747,8 @@ function ShowMnemonic({
   // never drift from the phrase the clipboard receives.
   const phrase = formatMnemonicForClipboard(mnemonic);
   const words = phrase.split(' ');
+  const [offset, setOffset] = useState(0);
+  const more = words.length > offset + 12;
   const [acknowledged, setAcknowledged] = useState(false);
   const [copyState, setCopyState] = useState<
     { kind: 'idle' } | { kind: 'copied' } | { kind: 'error'; message: string }
@@ -765,61 +785,56 @@ function ShowMnemonic({
       setCopyState({
         kind: 'error',
         message:
-          "Couldn't reach the clipboard. Select the words above and copy them by hand; the position numbers won't come with them.",
+          "Copy failed. Write down every word in order.",
       });
     }
   };
 
   const copyStatus =
     copyState.kind === 'copied'
-      ? `Copied all ${words.length} words. Paste them somewhere safe, then clear your clipboard.`
+      ? `Copied all ${words.length} words. Clear the clipboard after use.`
       : copyState.kind === 'error'
         ? copyState.message
-        : 'Copies the words only, no numbers. Any app can read your clipboard, so writing it down is still safer.';
+        : 'Other apps can read the clipboard.';
 
   return (
     <div>
-      <ScreenHeader title="Your recovery phrase" onBack={onBack} />
-      <p style={bodyTextStyle}>
-        Write these {words.length} words down in order. Anyone with this phrase
-        can spend your funds. The server does not store it.
-      </p>
-      <p style={{ ...bodyTextStyle, margin: '0 0 16px', opacity: 0.55 }}>
-        This phrase uses BIP39. Other wallets must also support the same key
-        derivation and scan history. Verify receive addresses before relying
-        on a recovered balance.
+      <ScreenHeader compact title={words.length === 12 ? 'Your recovery phrase' : `Words ${offset + 1}–${offset + 12} of 24`}
+        onBack={offset ? () => { setOffset(0); setAcknowledged(false); } : onBack} />
+      <p style={{ ...bodyTextStyle, fontSize: 15, marginBottom: 10 }}>
+        Keep all {words.length} words private. Anyone with them can spend your funds.
       </p>
       <ol
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(2, 1fr)',
+          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
           gap: 6,
-          padding: '14px',
+          padding: '6px 4px',
           background: 'var(--smirk-bg-sunken)',
           border: '1px solid var(--smirk-border)',
           borderRadius: 10,
-          fontSize: 14,
+          fontSize: 16,
           fontFamily: 'monospace',
-          margin: '0 0 16px',
+          margin: '0 0 10px',
           listStyle: 'none',
           counterReset: 'word',
         }}
       >
-        {words.map((w, i) => (
+        {words.slice(offset, offset + 12).map((w, i) => (
           <li
-            key={i}
+            key={offset + i}
             style={{
               display: 'flex',
               alignItems: 'baseline',
-              gap: 8,
-              padding: '4px 6px',
+              gap: 5,
+              padding: '2px 0',
             }}
           >
             <span
               style={{
-                opacity: 0.45,
-                fontSize: 11,
-                width: 22,
+                color: 'var(--smirk-fg-muted)',
+                fontSize: 13,
+                width: 20,
                 textAlign: 'right',
                 // Keep the position numbers out of a hand-dragged selection, so
                 // manually copying the grid still yields words only. Matches the
@@ -827,71 +842,74 @@ function ShowMnemonic({
                 userSelect: 'none',
               }}
             >
-              {(i + 1).toString().padStart(2, '0')}
+              {(offset + i + 1).toString().padStart(2, '0')}
             </span>
-            <span data-testid={`onboarding-create-seed-word-${i}`}>{w}</span>
+            <span style={{ overflowWrap: 'anywhere' }} data-testid={`onboarding-create-seed-word-${offset + i}`}>{w}</span>
           </li>
         ))}
       </ol>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          flexWrap: 'wrap',
-          margin: '0 0 4px',
-        }}
-      >
-        <Button
-          variant="secondary"
-          fullWidth={false}
-          onClick={() => void copyPhrase()}
-          testid="onboarding-create-copy-seed"
-        >
-          {copyState.kind === 'copied' ? 'Copied' : 'Copy phrase'}
-        </Button>
-        <span
-          role="status"
-          aria-live="polite"
-          data-testid="onboarding-create-copy-seed-status"
+      {more ? <Button onClick={() => setOffset(12)} testid="phrase-next">Show words 13–24</Button> : <>
+        <div
           style={{
-            flex: 1,
-            minWidth: 160,
-            fontSize: 12,
-            lineHeight: 1.4,
-            color: copyState.kind === 'error' ? 'var(--smirk-negative)' : 'inherit',
-            opacity: copyState.kind === 'error' ? 1 : 0.6,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            flexWrap: 'wrap',
+            margin: '0 0 4px',
           }}
         >
-          {copyStatus}
-        </span>
-      </div>
-      <label
-        style={{
-          display: 'flex',
-          alignItems: 'flex-start',
-          gap: 10,
-          fontSize: 12,
-          padding: '8px 0 16px',
-          opacity: 0.85,
-          cursor: 'pointer',
-        }}
-      >
-        <input
-          type="checkbox"
-          checked={acknowledged}
-          onChange={(e) => setAcknowledged((e.target as HTMLInputElement).checked)}
-          style={{ marginTop: 2 }}
-        />
-        <span>I have written it down somewhere safe.</span>
-      </label>
-      <Button
-        disabled={!acknowledged}
-        onClick={onContinue}
-        testid="onboarding-create-backed-up-continue"
-      >
-        Continue
-      </Button>
+          <Button
+            variant="secondary"
+            fullWidth={false}
+            onClick={() => void copyPhrase()}
+            testid="onboarding-create-copy-seed"
+          >
+            {copyState.kind === 'copied' ? 'Copied' : `Copy all ${words.length}`}
+          </Button>
+          <span
+            role="status"
+            aria-live="polite"
+            data-testid="onboarding-create-copy-seed-status"
+            style={{
+              flex: 1,
+              minWidth: 110,
+              fontSize: 14,
+              lineHeight: 1.4,
+              color: copyState.kind === 'error' ? 'var(--smirk-negative)' : 'inherit',
+            }}
+          >
+            {copyStatus}
+          </span>
+        </div>
+        <label
+          style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 10,
+            fontSize: 14,
+            minHeight: 44,
+            padding: '6px 0',
+            boxSizing: 'border-box',
+            opacity: 0.85,
+            cursor: 'pointer',
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={acknowledged}
+            onChange={(e) => setAcknowledged((e.target as HTMLInputElement).checked)}
+            style={{ marginTop: 2 }}
+          />
+          <span>I saved all {words.length} words in order.</span>
+        </label>
+        <Button
+          disabled={!acknowledged}
+          onClick={onContinue}
+          testid="onboarding-create-backed-up-continue"
+        >
+          Continue
+        </Button>
+      </>}
     </div>
   );
 }
@@ -946,9 +964,10 @@ function VerifyMnemonic({
               spellcheck={false}
               value={entries[i] ?? ''}
               data-testid={`onboarding-verify-word-${i}`}
-              onInput={(e) =>
-                setEntries({ ...entries, [i]: (e.target as HTMLInputElement).value })
-              }
+              onInput={e => {
+                const value = e.currentTarget.value;
+                setEntries(previous => ({ ...previous, [i]: value }));
+              }}
               style={inputStyle}
             />
           </label>
@@ -960,17 +979,6 @@ function VerifyMnemonic({
   );
 }
 
-/**
- * Import screen with a 12-box grid. Pasting a 12-word phrase into any
- * box distributes the words across all boxes; pasting a single word
- * fills only that box.
- *
- * Smirk only generates 12-word phrases, so we don't accept 24-word
- * imports: keeping the surface tight on what the wallet actually
- * produces.
- */
-const IMPORT_WORD_COUNT = 12;
-
 function ImportMnemonic({
   isValidMnemonic,
   onContinue,
@@ -980,41 +988,36 @@ function ImportMnemonic({
   onContinue: (m: string) => void;
   onBack: () => void;
 }) {
-  const [words, setWords] = useState<string[]>(() => Array(IMPORT_WORD_COUNT).fill(''));
+  const [words, setWords] = useState<string[]>(() => Array(12).fill(''));
+  const [offset, setOffset] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
-
+  const changeLength = (length: 12 | 24) => {
+    // Never leave a valid but unintended prefix after shortening a phrase.
+    setWords(Array(length).fill(''));
+    setOffset(0);
+    setError(null);
+  };
   const setWordAt = (idx: number, value: string) => {
-    setWords((prev) => {
-      const next = prev.slice();
-      next[idx] = value;
-      return next;
-    });
+    setWords(prev => prev.map((word, i) => i === idx ? value : word));
     setError(null);
   };
 
-  // Detect a paste of 12 whitespace-separated words and distribute them
-  // across all boxes, instead of dumping into the focused one.
   const handlePaste = (idx: number, e: ClipboardEvent) => {
-    const text = e.clipboardData?.getData('text') ?? '';
-    const tokens = text.trim().split(/\s+/).filter(Boolean);
-    if (tokens.length === IMPORT_WORD_COUNT) {
-      e.preventDefault();
-      setWords(tokens.map((t) => t.toLowerCase()));
-      setError(null);
-      // Focus the last box for keyboard continuity.
-      setTimeout(() => inputRefs.current[IMPORT_WORD_COUNT - 1]?.focus(), 0);
-    } else if (tokens.length > 1 && tokens.length <= IMPORT_WORD_COUNT - idx) {
-      // Pasting a partial run: fill from idx onward.
-      e.preventDefault();
-      setWords((prev) => {
-        const next = prev.slice();
-        for (let i = 0; i < tokens.length; i++) next[idx + i] = tokens[i]!.toLowerCase();
-        return next;
-      });
-      setTimeout(() => inputRefs.current[idx + tokens.length - 1]?.focus(), 0);
+    const tokens = e.clipboardData?.getData('text').trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!tokens || tokens.length <= 1) return;
+    e.preventDefault();
+    setError(null);
+    if (tokens.length === 24 || (tokens.length === 12 && words.length === 12)) {
+      setWords(tokens);
+      setOffset(0);
+    } else if (tokens.length <= 12 && idx + tokens.length <= offset + 12) {
+      const next = words.slice();
+      next.splice(idx, tokens.length, ...tokens);
+      setWords(next);
+    } else {
+      setError('Paste all 12 or 24 words, or enter one word per box.');
     }
-    // Single-word or odd-length paste falls through to default behavior.
   };
 
   const handleKey = (idx: number, e: KeyboardEvent) => {
@@ -1026,8 +1029,13 @@ function ImportMnemonic({
 
   const handleSubmit = () => {
     const phrase = words.map((w) => w.trim().toLowerCase()).filter(Boolean).join(' ');
-    if (words.some((w) => !w.trim())) {
-      setError(`All ${IMPORT_WORD_COUNT} words required.`);
+    if (words.slice(offset, offset + 12).some(w => !/^[a-z]+$/i.test(w.trim()))) {
+      setError('Enter one English word in each box.');
+      return;
+    }
+    if (offset + 12 < words.length) {
+      setOffset(12);
+      setError(null);
       return;
     }
     if (!isValidMnemonic(phrase)) {
@@ -1040,23 +1048,21 @@ function ImportMnemonic({
 
   return (
     <div>
-      <ScreenHeader title="Import recovery phrase" onBack={onBack} />
-      <p style={{ ...bodyTextStyle, margin: '4px 0 6px' }}>
-        Type or paste your 12-word Smirk recovery phrase.
+      <ScreenHeader compact title={words.length === 12 ? 'Import recovery phrase' : `Words ${offset + 1}–${offset + 12} of 24`}
+        onBack={offset ? () => { setOffset(0); setError(null); } : onBack} />
+      {offset === 0 && <PhraseSize value={words.length === 24 ? 24 : 12} onChange={changeLength} />}
+      <p style={{ ...bodyTextStyle, fontSize: 14, margin: '4px 0 6px' }}>
+        {offset ? 'Check the last 12 words.' : 'Type or paste all the words.'}
       </p>
-      <p style={{ ...bodyTextStyle, margin: '0 0 18px', opacity: 0.55, fontSize: 12 }}>
-        Tip: paste the full phrase into any box to fill the rest.
-      </p>
-
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(2, 1fr)',
-          gap: 10,
-          marginBottom: 20,
+          gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+          gap: 4,
+          marginBottom: 10,
         }}
       >
-        {words.map((w, i) => (
+        {words.map((w, i) => i < offset || i >= offset + 12 ? null : (
           <div
             key={i}
             class="smirk-mnemonic-cell"
@@ -1067,14 +1073,14 @@ function ImportMnemonic({
               background: 'var(--smirk-bg-elevated)',
               border: '1px solid var(--smirk-border)',
               borderRadius: 8,
-              padding: '8px 10px',
+              padding: '0 6px', minWidth: 0,
               transition: 'border-color 120ms ease, background 120ms ease',
             }}
           >
             <span
               style={{
-                opacity: 0.4,
-                fontSize: 11,
+                color: 'var(--smirk-fg-muted)',
+                fontSize: 13,
                 minWidth: 18,
                 textAlign: 'right',
                 fontFamily: 'monospace',
@@ -1088,6 +1094,7 @@ function ImportMnemonic({
                 inputRefs.current[i] = el;
               }}
               type="text"
+              aria-label={`Word ${i + 1}`}
               value={w}
               data-testid={`onboarding-import-word-${i}`}
               onInput={(e) => setWordAt(i, (e.target as HTMLInputElement).value)}
@@ -1102,7 +1109,7 @@ function ImportMnemonic({
                 border: 'none',
                 color: 'inherit',
                 fontFamily: 'monospace',
-                fontSize: 14,
+                fontSize: 16, minHeight: 44, boxSizing: 'border-box',
                 padding: '2px 0',
                 width: '100%',
                 minWidth: 0,
@@ -1113,7 +1120,9 @@ function ImportMnemonic({
       </div>
 
       {error && <FieldError>{error}</FieldError>}
-      <Button onClick={handleSubmit} testid="onboarding-import-continue">Continue</Button>
+      <Button onClick={handleSubmit} testid="onboarding-import-continue">
+        {words.length === 24 && !offset ? 'Check words 13–24' : 'Continue'}
+      </Button>
     </div>
   );
 }
@@ -1195,7 +1204,7 @@ function ImportWarning({
     <div>
       <ScreenHeader title="Before you import" onBack={onBack} />
       <p style={{ ...bodyTextStyle, margin: '0 0 12px' }}>
-        Use the 12-word BIP39 recovery phrase from your wallet.
+        Use 12 or 24 English BIP39 words without an extra passphrase.
       </p>
       <div style={{
         padding: '12px 14px', marginBottom: 12, borderRadius: 'var(--smirk-radius, 8px)',
@@ -1206,7 +1215,7 @@ function ImportWarning({
       <details style={{ marginBottom: 16, fontSize: 12, lineHeight: 1.5, color: 'var(--smirk-fg-muted)' }}>
         <summary style={{ cursor: 'pointer' }}>Importing from another wallet</summary>
         <p style={{ margin: '8px 0 0' }}>
-          Native Monero and Wownero seeds use different formats. Wallets can also derive
+          For Ethereum, check the first address. Extra accounts and imported keys are separate. Native Monero and Wownero seeds use different formats. Wallets can also derive
           different addresses from the same phrase. Check your original receive address
           and make sure the scan covers when you first received funds.
         </p>
@@ -1352,7 +1361,7 @@ function SmirkSetup({
                     color: 'inherit',
                   fontFamily: 'monospace',
                   fontSize: 13,
-                  padding: '10px 6px',
+                  padding: '6px 4px',
                   minWidth: 0,
                 }}
               />
@@ -1928,14 +1937,14 @@ function PaymentStep({
 // Shared chrome
 // ============================================================================
 
-function ScreenHeader({ title, onBack }: { title: string; onBack: () => void }) {
+function ScreenHeader({ title, onBack, compact }: { title: string; onBack: () => void; compact?: boolean }) {
   return (
     <div
       style={{
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        marginBottom: 12,
+        marginBottom: compact ? 2 : 12,
       }}
     >
       <button
@@ -1946,7 +1955,8 @@ function ScreenHeader({ title, onBack }: { title: string; onBack: () => void }) 
           border: 'none',
           color: 'inherit',
           cursor: 'pointer',
-          fontSize: 13,
+          fontSize: 14,
+          minHeight: 44,
           padding: '6px 8px',
           opacity: 0.75,
         }}
@@ -2160,6 +2170,10 @@ const bodyTextStyle = {
  */
 function pickRandomIndices(total: number, count: number): number[] {
   const result: number[] = [];
+  // Each page of a 24-word backup must contribute to verification.
+  if (total === 24 && count >= 2) {
+    result.push(Math.floor(Math.random() * 12), 12 + Math.floor(Math.random() * 12));
+  }
   while (result.length < Math.min(count, total)) {
     const i = Math.floor(Math.random() * total);
     if (!result.includes(i)) result.push(i);

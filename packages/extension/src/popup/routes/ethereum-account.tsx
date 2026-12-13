@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, ethereumAddress, mnemonicToSeed, parseEthereumAccount, type UnlockedWallet } from '@smirk/core';
 import { Button } from '@smirk/ui';
+import { ensureWasmInit } from '../wasm-init';
 import { assertOperationSession } from '../operation-auth';
 
-export function EthereumAccount({ wallet, hidden }: { wallet: UnlockedWallet; hidden: boolean }) {
+export function EthereumAccount({ wallet, hidden, onBack }: { wallet: UnlockedWallet; hidden: boolean; onBack: () => void }) {
   const [account, setAccount] = useState<ReturnType<typeof parseEthereumAccount>>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -19,6 +20,9 @@ export function EthereumAccount({ wallet, hidden }: { wallet: UnlockedWallet; hi
     try {
       assertOperationSession(wallet);
       const generation = api.getBackendGeneration();
+      await ensureWasmInit();
+      assertOperationSession(wallet);
+      if (request.signal.aborted || generation !== api.getBackendGeneration()) return;
       const seed = mnemonicToSeed(wallet.mnemonic);
       let address;
       try { address = ethereumAddress(seed); } finally { seed.fill(0); }
@@ -36,10 +40,11 @@ export function EthereumAccount({ wallet, hidden }: { wallet: UnlockedWallet; hi
     }
   }
   const amount = account?.balance.toString().padStart(19,'0');
-  return <details style={{ padding: 12, fontSize: 16, overflowWrap: 'anywhere' }}>
-    <summary style={{ minHeight: 44 }}>Ethereum · Mainnet</summary>
+  return <section style={{ fontSize: 16, overflowWrap: 'anywhere' }}>
+    <Button variant="secondary" fullWidth={false} onClick={onBack}>‹ Home</Button>
+    <h2>Ethereum · Mainnet</h2>
     {!wallet.mnemonic ? <p>Unlock with your password to check Ethereum.</p> : <>
-      <p>Check your first Ethereum address with your wallet server. ETH is separate from the total.</p>
+      <p>Check account 1 with your wallet server. ETH is separate from the total.</p>
       <Button disabled={busy} onClick={() => void check()}>{busy ? 'Checking Ethereum…' : 'Check ETH balance'}</Button>
       {error && <p role="alert">{error}</p>}
       {account && amount && <div role="status">
@@ -49,5 +54,5 @@ export function EthereumAccount({ wallet, hidden }: { wallet: UnlockedWallet; hi
         <code>{account.address}</code>
       </div>}
     </>}
-  </details>;
+  </section>;
 }
