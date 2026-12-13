@@ -39,7 +39,11 @@ export function reviewEthereumTransfer(account: ReturnType<typeof parseEthereumA
   if (value <= 0n || gas !== 21000n) {
     throw Error('Expected a simple ETH transfer.');
   }
-  const maxFeePerGas = baseFee * 2n + priorityFee;
+  return prepare(account, to, value, gas, nonce, baseFee * 2n + priorityFee, priorityFee);
+}
+
+function prepare(account: ReturnType<typeof parseEthereumAccount>, to: string,
+  value: bigint, gas: bigint, nonce: number, maxFeePerGas: bigint, priorityFee: bigint) {
   const networkFeeLimit = gas * maxFeePerGas;
   if (networkFeeLimit + value > account.balance) throw Error('Insufficient ETH for amount and fee.');
   const fields = { chainId: 1, type: 'eip1559', nonce, to, value, gas,
@@ -49,8 +53,20 @@ export function reviewEthereumTransfer(account: ReturnType<typeof parseEthereumA
   return Object.freeze({ transaction, networkFeeLimit, from: account.address, unsigned: reviewed.unsigned });
 }
 
-// Offline only. Rebuild against a fresh account after approval. No automatic
-// repricing, nonce changes, submission or retry. No popup signing entry point.
+// The popup allows the head to advance but never changes approved limits.
+export function signApprovedEth(seed: Uint8Array, account: ReturnType<typeof parseEthereumAccount>,
+  approved: ReturnType<typeof reviewEthereumTransfer>, now = Date.now()) {
+  const tx = approved.transaction;
+  if (account.nonce === null || account.baseFee <= 0n || account.baseFee > tx.maxFeePerGas ||
+      account.timestamp * 1000 < now - 60000 || account.timestamp * 1000 > now + 30000 ||
+      tx.gas !== 21000n || tx.value <= 0n) throw Error('Refresh the ETH review.');
+  const current = prepare(account, tx.to, tx.value, tx.gas, account.nonce, tx.maxFeePerGas, tx.maxPriorityFeePerGas);
+  if (current.from !== approved.from || current.unsigned !== approved.unsigned ||
+      current.networkFeeLimit !== approved.networkFeeLimit) throw Error('Review the ETH transfer again.');
+  return eth.sign(seed, current.transaction, current.from, current.unsigned);
+}
+
+// Strict offline signer also requires an unchanged fee suggestion.
 export function signEthereumTransfer(seed: Uint8Array,
   account: ReturnType<typeof parseEthereumAccount>,
   approved: ReturnType<typeof reviewEthereumTransfer>, now = Date.now()) {

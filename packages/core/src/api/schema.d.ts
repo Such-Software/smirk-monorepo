@@ -1097,6 +1097,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/wallet/eth/broadcast": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["broadcast"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wallet/eth/estimate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["estimate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wallet/eth/receipt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["receipt"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/wallet/grin/address/{addr}/user": {
         parameters: {
             query?: never;
@@ -2142,6 +2190,41 @@ export interface components {
             monero_genesis_hash: string;
             monero_nettype: string;
         };
+        EthBroadcast: {
+            hash: string;
+            raw: string;
+        };
+        EthEstimate: {
+            from: string;
+            to: string;
+            /** @description Canonical hex quantity in wei. */
+            value: string;
+        };
+        EthLookup: {
+            from: string;
+            hash: string;
+            /** Format: int64 */
+            nonce: number;
+        };
+        EthQuote: {
+            account: components["schemas"]["Account"];
+            /** Format: int64 */
+            gas: number;
+            to: string;
+            value: string;
+        };
+        EthReceipt: {
+            /** Format: int64 */
+            block?: number | null;
+            fee?: string | null;
+            hash: string;
+            stage: components["schemas"]["EthStage"];
+        };
+        /** @enum {string} */
+        EthStage: "unknown" | "pending" | "included" | "reverted" | "finalized" | "failed" | "nonce_used";
+        EthSubmitted: {
+            hash: string;
+        };
         /** @description Register a new extension wallet or re-authenticate an existing one. */
         ExtensionRegisterRequest: {
             /**
@@ -2228,6 +2311,8 @@ export interface components {
         FeatureCapabilities: {
             /** @description Read-only Ethereum mainnet account snapshots. */
             eth_account: boolean;
+            /** @description Native ETH transfer preflight and signed relay. */
+            eth_transfers: boolean;
             /** @description Public curated Nostr feed for this instance. See `feed`. */
             feed: boolean;
             /**
@@ -5264,6 +5349,129 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Account"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    broadcast: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EthBroadcast"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EthSubmitted"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    estimate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EthEstimate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EthQuote"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    receipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EthLookup"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EthReceipt"];
                 };
             };
             400: {

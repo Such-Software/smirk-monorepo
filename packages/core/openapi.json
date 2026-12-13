@@ -1825,6 +1825,138 @@
         ]
       }
     },
+    "/wallet/eth/broadcast": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "broadcast",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EthBroadcast"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EthSubmitted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/wallet/eth/estimate": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "estimate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EthEstimate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EthQuote"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/wallet/eth/receipt": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "receipt",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EthLookup"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EthReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/wallet/grin/address/{addr}/user": {
       "get": {
         "tags": [
@@ -4363,6 +4495,142 @@
           }
         }
       },
+      "EthBroadcast": {
+        "type": "object",
+        "required": [
+          "raw",
+          "hash"
+        ],
+        "properties": {
+          "hash": {
+            "type": "string"
+          },
+          "raw": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EthEstimate": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "value"
+        ],
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string",
+            "description": "Canonical hex quantity in wei."
+          }
+        },
+        "additionalProperties": false
+      },
+      "EthLookup": {
+        "type": "object",
+        "required": [
+          "hash",
+          "from",
+          "nonce"
+        ],
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "hash": {
+            "type": "string"
+          },
+          "nonce": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "EthQuote": {
+        "type": "object",
+        "required": [
+          "account",
+          "to",
+          "value",
+          "gas"
+        ],
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/Account"
+          },
+          "gas": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "to": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "EthReceipt": {
+        "type": "object",
+        "required": [
+          "hash",
+          "stage"
+        ],
+        "properties": {
+          "block": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "fee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hash": {
+            "type": "string"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/EthStage"
+          }
+        }
+      },
+      "EthStage": {
+        "type": "string",
+        "enum": [
+          "unknown",
+          "pending",
+          "included",
+          "reverted",
+          "finalized",
+          "failed",
+          "nonce_used"
+        ]
+      },
+      "EthSubmitted": {
+        "type": "object",
+        "required": [
+          "hash"
+        ],
+        "properties": {
+          "hash": {
+            "type": "string"
+          }
+        }
+      },
       "ExtensionRegisterRequest": {
         "type": "object",
         "description": "Register a new extension wallet or re-authenticate an existing one.",
@@ -4470,6 +4738,7 @@
           "grin_retained_origin_v2",
           "prices",
           "eth_account",
+          "eth_transfers",
           "nostr_identity",
           "nostr_native_auth",
           "nostr_relay",
@@ -4485,6 +4754,10 @@
           "eth_account": {
             "type": "boolean",
             "description": "Read-only Ethereum mainnet account snapshots."
+          },
+          "eth_transfers": {
+            "type": "boolean",
+            "description": "Native ETH transfer preflight and signed relay."
           },
           "feed": {
             "type": "boolean",

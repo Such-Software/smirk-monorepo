@@ -6,6 +6,7 @@ import { publicKeyToAddress } from 'viem/accounts';
 import { keccak256, recoverTransactionAddress, serializeTransaction, parseTransaction, toHex } from 'viem';
 import { ethereumAddress, parseEthereumAccount, reviewEthereumTransfer, signEthereumTransfer } from '../ethereum';
 
+import { ethereumPayments, formatEth, parseEth } from '../ethereum-payment';
 import { readFile } from 'node:fs/promises';
 import { bitcoin, eth, grin, initializeWithArtifactDigest } from '@smirk/wasm';
 import { generateMnemonicPhrase, isValidMnemonic, mnemonicToSeed } from '../hd';
@@ -113,4 +114,98 @@ test('MetaMask HD keyring 16.0.1 first-account reference addresses for public BI
     assert.ok(isValidMnemonic(phrase));
     assert.equal(ethereumAddress(mnemonicToSeed(phrase)).toLowerCase(), expected);
   }
+});
+
+
+function outboxFixture() {
+  const storage = new InMemoryStorage();
+  const to = ethereumAddress(crypto.getRandomValues(new Uint8Array(64)));
+  const sent: {raw: string; hash: string}[] = [];
+  const state = { active:true, account:{...raw}, stage:'unknown', lose:false, wrong:false };
+  function open() {
+    return ethereumPayments({
+      seed, storage, current() { if (!state.active) throw Error('locked'); },
+      async post(action, body) {
+        if (action === 'estimate') return {...body, gas:21000, account:state.account};
+        if (action === 'broadcast') {
+          const packet = body as {raw:string; hash:string};
+          sent.push(packet);
+          if (state.lose) throw Error('timeout');
+          return {hash:packet.hash};
+        }
+        const mined = ['included','reverted','finalized','failed'].includes(state.stage);
+        return {hash:state.wrong ? 'wrong' : sent[0]!.hash, stage:state.stage,
+          fee:mined ? '0x5208' : null, block:mined ? 444 : null};
+      },
+    });
+  }
+  return {open, storage, sent, state, to};
+}
+
+test('ETH input is exact to one wei, never rounded', () => {
+  for (const value of [1n, 10n ** 18n, 10n ** 22n + 1n]) assert.equal(parseEth(formatEth(value)),value);
+  for (const text of ['0', '-1', '1e5', '0.0000000000000000001', '00.1', '1.', '1,2']) assert.throws(() => parseEth(text));
+});
+
+test('lost relay survives restart encrypted and resends identical bytes only by explicit retry', async () => {
+  const {open,storage,sent,state,to} = outboxFixture();
+  const review = await open().review(to, '0.001');
+  state.lose = true;
+  state.account.base_fee = '0x11';
+  await assert.rejects(open().send(review), /timeout/);
+  const saved = (await open().resume())!;
+  assert.equal('raw' in saved,false);
+  const disk = JSON.stringify(await storage.get(open().slot));
+  for (const value of [to, saved.hash, sent[0]!.raw, saved.amount]) assert.ok(!disk.includes(value));
+  await assert.rejects(open().send(review));
+  await assert.rejects(open().acknowledge(saved.hash));
+  assert.equal(sent.length,1);
+  state.lose = false;
+  await open().retry(saved.hash);
+  assert.equal(sent.length,2);
+  assert.ok(sent[0]!.raw === sent[1]!.raw);
+  assert.equal(parseTransaction(sent[1]!.raw as `0x${string}`).maxFeePerGas,review.transaction.maxFeePerGas);
+  state.stage = 'finalized';
+  assert.equal((await open().status(saved.hash)).fee, formatEth(21000n));
+  await open().acknowledge(saved.hash);
+  assert.equal(await open().resume(),null);
+});
+
+test('retry rechecks receipt, including finality reached during confirmation', async () => {
+  const {open,sent,state,to} = outboxFixture();
+  const {hash} = await open().send(await open().review(to,'0.001'));
+  assert.equal((await open().status(hash)).stage,'unknown');
+  for (const stage of ['pending','included','reverted','finalized','failed','nonce_used','invalid']) {
+    state.stage = stage;
+    if (stage === 'invalid') await assert.rejects(open().retry(hash));
+    else assert.equal((await open().retry(hash)).stage,stage);
+    if (!['finalized','failed','nonce_used'].includes(stage)) await assert.rejects(open().acknowledge(hash));
+  }
+  state.wrong = true;
+  state.stage = 'finalized';
+  await assert.rejects(open().acknowledge(hash));
+  assert.equal((await open().resume())?.hash,hash);
+  assert.equal(sent.length,1);
+});
+
+test('changed account, expired authority or missing durable write stops preflight', async () => {
+  for (const fault of [{nonce:8},{balance:'0x0'},{base_fee:'0x23'},{timestamp:now-61}]) {
+    const {open,sent,state,to} = outboxFixture();
+    const review = await open().review(to,'0.001');
+    Object.assign(state.account,fault);
+    await assert.rejects(open().send(review));
+    assert.equal(sent.length,0);
+  }
+  const {open,sent,state,to,storage} = outboxFixture();
+  const payments = open();
+  const review = await payments.review(to,'0.001');
+  state.active = false;
+  await assert.rejects(payments.send(review));
+  state.active = true;
+  await storage.set(payments.slot, 'broken');
+  await assert.rejects(payments.send(review));
+  await storage.remove(payments.slot);
+  storage.set = async () => {};
+  await assert.rejects(payments.send(review));
+  assert.equal(sent.length,0);
 });

@@ -118,6 +118,7 @@ export interface BackendCapabilities {
     grin_relay: boolean;
     prices: boolean;
     eth_account?: boolean;
+    eth_transfers?: boolean;
     nostr_identity: boolean;
     /**
      * npub-native registration is available (`POST /auth/nostr/register`): the
