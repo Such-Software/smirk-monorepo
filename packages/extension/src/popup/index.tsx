@@ -3377,7 +3377,8 @@ function HomeRouter({
   </div>;
 
   if (route.current === 'home/ethereum' && caps?.features.eth_account === true) {
-    return <EthereumAccount key={wallet.fingerprint + api.getBackendGeneration()} wallet={wallet} transfers={caps.features.eth_transfers === true}
+    return <EthereumAccount key={wallet.fingerprint + api.getBackendGeneration()} wallet={wallet}
+      tokens={caps.features.eth_tokens === true} transfers={caps.features.eth_transfers === true}
       hidden={balancesHidden} onBack={() => void navigate('home')} />;
   }
 

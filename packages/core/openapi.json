@@ -3580,6 +3580,16 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "tokens": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TokenBalances"
+              }
+            ]
           }
         }
       },
@@ -3591,6 +3601,9 @@
         "properties": {
           "address": {
             "type": "string"
+          },
+          "tokens": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
@@ -4525,9 +4538,19 @@
           "to": {
             "type": "string"
           },
+          "token": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Token"
+              }
+            ]
+          },
           "value": {
             "type": "string",
-            "description": "Canonical hex quantity in wei."
+            "description": "Canonical hex quantity in wei or token base units."
           }
         },
         "additionalProperties": false
@@ -4550,6 +4573,16 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          },
+          "transfer": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ExpectedTransfer"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -4573,6 +4606,22 @@
           },
           "to": {
             "type": "string"
+          },
+          "token": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Token"
+              }
+            ]
+          },
+          "token_balance": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "value": {
             "type": "string"
@@ -4630,6 +4679,26 @@
             "type": "string"
           }
         }
+      },
+      "ExpectedTransfer": {
+        "type": "object",
+        "required": [
+          "token",
+          "to",
+          "value"
+        ],
+        "properties": {
+          "to": {
+            "type": "string"
+          },
+          "token": {
+            "$ref": "#/components/schemas/Token"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "ExtensionRegisterRequest": {
         "type": "object",
@@ -4738,6 +4807,7 @@
           "grin_retained_origin_v2",
           "prices",
           "eth_account",
+          "eth_tokens",
           "eth_transfers",
           "nostr_identity",
           "nostr_native_auth",
@@ -4755,9 +4825,13 @@
             "type": "boolean",
             "description": "Read-only Ethereum mainnet account snapshots."
           },
+          "eth_tokens": {
+            "type": "boolean",
+            "description": "Ethereum mainnet USDC, USDT and DAI. Sends also require eth_transfers."
+          },
           "eth_transfers": {
             "type": "boolean",
-            "description": "Native ETH transfer preflight and signed relay."
+            "description": "ETH and allowlisted token transfer preflight and signed relay."
           },
           "feed": {
             "type": "boolean",
@@ -7754,6 +7828,37 @@
             "type": "integer",
             "format": "int64",
             "description": "Best-chain tip height."
+          }
+        }
+      },
+      "Token": {
+        "type": "string",
+        "enum": [
+          "USDC",
+          "USDT",
+          "DAI"
+        ]
+      },
+      "TokenBalances": {
+        "type": "object",
+        "properties": {
+          "DAI": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "USDC": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "USDT": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

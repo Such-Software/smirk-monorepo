@@ -38,10 +38,40 @@ pub fn address(seed: &[u8]) -> Result<String> {
     with_account(seed, |_, _, address| Ok(address.to_checksum(None)))
 }
 
-/// All wei amounts cross the JS boundary as exact decimal strings.
+// Ethereum mainnet only. Fixed contracts and transfer(address,uint256) only.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub enum Token {
+    USDC,
+    USDT,
+    DAI,
+}
+impl Token {
+    fn address(self) -> Address {
+        match self {
+            Self::USDC => alloy_primitives::address!("0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"),
+            Self::USDT => alloy_primitives::address!("0xdac17f958d2ee523a2206206994597c13d831ec7"),
+            Self::DAI => alloy_primitives::address!("0x6b175474e89094c44da98b954eedeac495271d0f"),
+        }
+    }
+    fn for_address(address: Address) -> Option<Self> {
+        [Self::USDC, Self::USDT, Self::DAI]
+            .into_iter()
+            .find(|t| t.address() == address)
+    }
+    fn transfer(self, recipient: Address, units: U256) -> [u8; 68] {
+        let mut input = [0; 68];
+        input[..4].copy_from_slice(&[0xa9, 0x05, 0x9c, 0xbb]);
+        input[16..36].copy_from_slice(recipient.as_slice());
+        input[36..].copy_from_slice(&units.to_be_bytes::<32>());
+        input
+    }
+}
+
+/// All amounts cross the JS boundary as exact decimal strings in base units.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Transfer {
+    token: Option<Token>,
     chain_id: u64,
     nonce: u64,
     gas: String,
@@ -76,8 +106,8 @@ fn wei(text: &str) -> Result<U256> {
 
 impl Transfer {
     fn transaction(&self) -> Result<TxEip1559> {
-        if self.chain_id != 1 || self.gas != "21000" || self.nonce > (1 << 53) - 1 {
-            return Err("Expected a mainnet ETH transfer with an exact nonce and 21000 gas.");
+        if self.chain_id != 1 || self.nonce > (1 << 53) - 1 {
+            return Err("Expected a mainnet ETH transfer with an exact nonce.");
         }
         if self.to.len() != 42 || !self.to.starts_with("0x") {
             return Err("Invalid ETH recipient.");
@@ -94,16 +124,33 @@ impl Transfer {
         if value.is_zero() || cap.is_zero() || tip > cap || cap > U256::from(u128::MAX) {
             return Err("Invalid ETH value or fee limit.");
         }
+        let gas = self.gas.parse::<u64>().map_err(|_| "Invalid gas limit.")?;
+        if gas.to_string() != self.gas
+            || Token::for_address(to).is_some()
+            || to.as_slice()[..18] == [0; 18]
+        {
+            return Err("Invalid gas limit or recipient.");
+        }
+        let (target, value, input) = match self.token {
+            Some(token) if (21001..=150000).contains(&gas) => (
+                token.address(),
+                U256::ZERO,
+                token.transfer(to, value).to_vec().into(),
+            ),
+            None if gas == 21000 => (to, value, Default::default()),
+            _ => return Err("Invalid gas for Ethereum payment."),
+        };
         value
-            .checked_add(cap * U256::from(21000))
+            .checked_add(cap * U256::from(gas))
             .ok_or("ETH total exceeds 256 bits.")?;
         Ok(TxEip1559 {
             chain_id: 1,
             nonce: self.nonce,
-            gas_limit: 21000,
+            gas_limit: gas,
             max_fee_per_gas: cap.to(),
             max_priority_fee_per_gas: tip.to(),
-            to: TxKind::Call(to),
+            to: TxKind::Call(target),
+            input,
             value,
             ..Default::default()
         })
@@ -111,10 +158,10 @@ impl Transfer {
 
     pub fn review(&self) -> Result<Review> {
         let tx = self.transaction()?;
-        let to = tx
+        let to = self
             .to
-            .to()
-            .ok_or("Missing ETH recipient.")?
+            .parse::<Address>()
+            .map_err(|_| "Invalid ETH recipient.")?
             .to_checksum(None);
         Ok(Review {
             to,
@@ -122,7 +169,7 @@ impl Transfer {
         })
     }
 
-    /// Reconstruct the only transaction shape we support. Never sign caller-supplied bytes.
+    /// Reconstruct the approved payment locally. Never sign caller-supplied bytes.
     pub fn sign(&self, seed: &[u8], from: &str, reviewed: &str) -> Result<SignedTransfer> {
         let tx = self.transaction()?;
         if reviewed != hex::encode_prefixed(tx.encoded_for_signing()) {
@@ -163,6 +210,7 @@ mod tests {
 
     fn example() -> Transfer {
         Transfer {
+            token: None,
             chain_id: 1,
             nonce: 0,
             gas: "21000".into(),
@@ -170,6 +218,30 @@ mod tests {
             value: "1000000000000000000".into(),
             max_fee_per_gas: "25000000000".into(),
             max_priority_fee_per_gas: "1000000000".into(),
+        }
+    }
+
+    #[test]
+    fn token_signing_binds_asset_recipient_and_units() {
+        let seed = [7; 64];
+        let from = address(&seed).unwrap();
+        for token in [Token::USDC, Token::USDT, Token::DAI] {
+            let mut payment = Transfer {
+                token: Some(token),
+                gas: "85000".into(),
+                ..example()
+            };
+            let tx = payment.transaction().unwrap();
+            assert_eq!(tx.to.to(), Some(&token.address()));
+            assert!(tx.value.is_zero());
+            assert_eq!(tx.input.len(), 68);
+            let review = payment.review().unwrap();
+            assert_eq!(review.to, example().review().unwrap().to);
+            assert!(payment.sign(&seed, &from, &review.unsigned).is_ok());
+            payment.value = "1".into();
+            assert!(payment.sign(&seed, &from, &review.unsigned).is_err());
+            payment.gas = "150001".into();
+            assert!(payment.review().is_err());
         }
     }
 

@@ -1813,9 +1813,11 @@ export interface components {
             priority_fee?: string | null;
             /** Format: int64 */
             timestamp: number;
+            tokens?: null | components["schemas"]["TokenBalances"];
         };
         AccountRequest: {
             address: string;
+            tokens?: boolean;
         };
         ActivateReq: {
             invoice_id: string;
@@ -2197,7 +2199,8 @@ export interface components {
         EthEstimate: {
             from: string;
             to: string;
-            /** @description Canonical hex quantity in wei. */
+            token?: null | components["schemas"]["Token"];
+            /** @description Canonical hex quantity in wei or token base units. */
             value: string;
         };
         EthLookup: {
@@ -2205,12 +2208,15 @@ export interface components {
             hash: string;
             /** Format: int64 */
             nonce: number;
+            transfer?: null | components["schemas"]["ExpectedTransfer"];
         };
         EthQuote: {
             account: components["schemas"]["Account"];
             /** Format: int64 */
             gas: number;
             to: string;
+            token?: null | components["schemas"]["Token"];
+            token_balance?: string | null;
             value: string;
         };
         EthReceipt: {
@@ -2224,6 +2230,11 @@ export interface components {
         EthStage: "unknown" | "pending" | "included" | "reverted" | "finalized" | "failed" | "nonce_used";
         EthSubmitted: {
             hash: string;
+        };
+        ExpectedTransfer: {
+            to: string;
+            token: components["schemas"]["Token"];
+            value: string;
         };
         /** @description Register a new extension wallet or re-authenticate an existing one. */
         ExtensionRegisterRequest: {
@@ -2311,7 +2322,9 @@ export interface components {
         FeatureCapabilities: {
             /** @description Read-only Ethereum mainnet account snapshots. */
             eth_account: boolean;
-            /** @description Native ETH transfer preflight and signed relay. */
+            /** @description Ethereum mainnet USDC, USDT and DAI. Sends also require eth_transfers. */
+            eth_tokens: boolean;
+            /** @description ETH and allowlisted token transfer preflight and signed relay. */
             eth_transfers: boolean;
             /** @description Public curated Nostr feed for this instance. See `feed`. */
             feed: boolean;
@@ -3549,6 +3562,13 @@ export interface components {
              * @description Best-chain tip height.
              */
             height: number;
+        };
+        /** @enum {string} */
+        Token: "USDC" | "USDT" | "DAI";
+        TokenBalances: {
+            DAI?: string | null;
+            USDC?: string | null;
+            USDT?: string | null;
         };
         /** @description A transaction in the account's history. */
         TxDto: {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   api, ethereumAddress, ethereumPayments, formatEth, parseEthereumAccount,
-  type EthPayment, type EthReview, type UnlockedWallet,
+  ethTokens, type EthToken, type EthPayment, type EthReview, type UnlockedWallet,
 } from '@smirk/core';
 import { Button } from '@smirk/ui';
 import { ensureWasmInit } from '../wasm-init';
@@ -19,12 +19,14 @@ const stages = {
 };
 type Action = 'check' | 'review' | 'send' | 'status' | 'retry' | 'done';
 
-export function EthereumAccount({ wallet, hidden, transfers, onBack }: {
-  wallet: UnlockedWallet; hidden: boolean; transfers: boolean; onBack: () => void;
+export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onBack }: {
+  wallet: UnlockedWallet; hidden: boolean; transfers: boolean; tokens?: boolean; onBack: () => void;
 }) {
   const [account, setAccount] = useState<ReturnType<typeof parseEthereumAccount>>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [token, setToken] = useState<EthToken>();
+  const [receiving, setReceiving] = useState(false);
   const [editing, setEditing] = useState(false);
   const [to, setTo] = useState('');
   const [amount, setAmount] = useState('');
@@ -69,7 +71,7 @@ export function EthereumAccount({ wallet, hidden, transfers, onBack }: {
         const saved = await payments.resume();
         if (saved) { setPayment(saved); return; }
         const address = ethereumAddress(seed);
-        setAccount(parseEthereumAccount(await post('account', {address}), address));
+        setAccount(parseEthereumAccount(await post('account', tokens ? {address, tokens:true} : {address}), address));
         return;
       }
       if (action === 'status' && payment) {
@@ -77,7 +79,7 @@ export function EthereumAccount({ wallet, hidden, transfers, onBack }: {
         return;
       }
       if (action === 'review' && transfers) {
-        setReview(await payments.review(to.trim(), amount.trim()));
+        setReview(await payments.review(to.trim(), amount.trim(), token));
         return;
       }
       await navigator.locks.request(payments.slot, {signal}, async () => {
@@ -90,11 +92,11 @@ export function EthereumAccount({ wallet, hidden, transfers, onBack }: {
           setAmount('');
           return;
         }
-        if (!transfers || hidden) return;
-        const approved = action === 'send' && review ? formatEth(review.transaction.value) :
+        if (!canSend) return;
+        const approved = action === 'send' && review ? formatEth(review.transaction.value, review.transaction.token) :
           action === 'retry' && retrying ? payment?.amount : undefined;
         if (!approved) return;
-        await authorizeOperation('send', wallet, 'Send ' + approved + ' ETH on Ethereum mainnet', signal);
+        await authorizeOperation('send', wallet, 'Send ' + approved + ' ' + asset + ' on Ethereum mainnet', signal);
         current();
         try {
           const result = action === 'send' ? await payments.send(review!) : await payments.retry(payment!.hash);
@@ -112,7 +114,7 @@ export function EthereumAccount({ wallet, hidden, transfers, onBack }: {
         }
       });
     } catch {
-      if (!signal.aborted) setError(action === 'review' ? 'Check recipient, balance and fees. Only ordinary ETH accounts are supported.' :
+      if (!signal.aborted) setError(action === 'review' ? 'Check recipient, amount and ETH for fees. Use an ordinary wallet address.' :
         action === 'send' || action === 'retry' ? 'Stopped. Check the transfer before trying again.' :
         'Ethereum unavailable. Check your connection and unlock again.');
     } finally {
@@ -122,7 +124,19 @@ export function EthereumAccount({ wallet, hidden, transfers, onBack }: {
   }
 
   const terminal = payment?.stage === 'finalized' || payment?.stage === 'failed' || payment?.stage === 'nonce_used';
-  const canSend = transfers && !!navigator.locks && !hidden;
+  const selected = payment ? payment.token : review ? review.transaction.token : token;
+  const asset = selected ?? 'ETH';
+  const canSend = transfers && !!navigator.locks && !hidden && (!selected || tokens);
+  const balance = token ? account?.tokens[token] : account?.balance;
+  const needsGas = !hidden && token && account?.balance === 0n;
+  function select(next?: EthToken) {
+    if (token !== next) {
+      setToken(next);
+      setAmount('');
+      setTo('');
+      setError('');
+    }
+  }
   const field = {
     display:'block', width:'100%', marginTop:5, minHeight:44, padding:10, boxSizing:'border-box',
     fontSize:16, border:'1px solid var(--smirk-border-strong, var(--smirk-border))',
@@ -132,33 +146,34 @@ export function EthereumAccount({ wallet, hidden, transfers, onBack }: {
   const identifier = {fontFamily:'monospace', fontSize:16, userSelect:'all'} as const;
   function back() {
     setError('');
-    if (retrying) setRetrying(false);
+    if (receiving) setReceiving(false);
+    else if (retrying) setRetrying(false);
     else if (review) setReview(undefined);
     else if (editing) setEditing(false);
     else onBack();
   }
   const offerRetry = payment?.stage === 'unknown' && !retrying && canSend;
   const target = review?.transaction.to ?? payment?.to;
-  const value = review ? formatEth(review.transaction.value) : payment?.amount;
+  const value = review ? formatEth(review.transaction.value, review.transaction.token) : payment?.amount;
   const limit = review ? formatEth(review.networkFeeLimit) : payment?.limit;
   return <section style={{display:'grid', gap:payment || review ? 7 : 12, fontSize:16, overflowWrap:'anywhere', minWidth:0, maxWidth:500, margin:'0 auto'}}>
     <div style={{display:'flex', alignItems:'center', gap:10}}>
-      <Button variant="secondary" fullWidth={false} onClick={back} disabled={busy}>‹ {editing || retrying ? 'Back' : 'Home'}</Button>
+      <Button variant="secondary" fullWidth={false} onClick={back} disabled={busy}>‹ {editing || retrying || receiving ? 'Back' : 'Home'}</Button>
       <strong>{review ? 'Review · ETH mainnet' : 'Ethereum · Mainnet'}</strong>
     </div>
     {!wallet.seed ? <span>Unlock with your password to check Ethereum.</span> :
       review || payment ? <>
         {payment && <strong role="status">{retrying ? 'Retry the same transfer?' :
           payment.stage ? stages[payment.stage] : 'Saved · check status'}</strong>}
-        <strong style={{fontSize:review ? 21 : 16}}>{hidden ? '••••' : value} ETH</strong>
+        <strong style={{fontSize:review ? 21 : 16}}>{hidden ? '••••' : value} {asset}</strong>
         <div>Recipient <span style={identifier}>{target}</span></div>
         <div>{payment?.fee ? 'Fee' : 'Maximum fee'} · {hidden ? '••••' : payment?.fee ?? limit} ETH</div>
-        {review && !hidden && <strong>Total up to {formatEth(review.transaction.value + review.networkFeeLimit)} ETH</strong>}
+        {review && !review.transaction.token && !hidden && <strong>Total up to {formatEth(review.transaction.value + review.networkFeeLimit)} ETH</strong>}
         {payment && <div>Transaction <span style={identifier}>{payment.hash}</span></div>}
         <div style={{display:'grid', gap:8, gridTemplateColumns:offerRetry ? '1fr 1fr' : '1fr'}}>
           {review || retrying ?
             <Button disabled={busy || !canSend} onClick={() => void run(retrying ? 'retry' : 'send')}>
-              {retrying ? 'Resend identical transfer' : 'Confirm and send ETH'}
+              {retrying ? 'Resend identical transfer' : 'Confirm and send ' + asset}
             </Button> :
             <Button disabled={busy} onClick={() => void run(terminal ? 'done' : 'status')}>
               {terminal ? 'Acknowledge result' : 'Check status'}
@@ -168,21 +183,61 @@ export function EthereumAccount({ wallet, hidden, transfers, onBack }: {
         </div>
       </> : editing ? <>
         <label>Recipient address
-          <textarea style={field} rows={3} spellcheck={false} autoComplete="off" disabled={busy}
+          <textarea style={field} rows={2} spellcheck={false} autoComplete="off" disabled={busy}
             value={to} onInput={e => setTo(e.currentTarget.value)} />
         </label>
-        <label>Amount in ETH
+        <label>Amount in {asset}
           <input style={field} inputMode="decimal" autoComplete="off" disabled={busy}
             value={amount} onInput={e => setAmount(e.currentTarget.value)} />
         </label>
+        {token && <span>Fees are paid in ETH.</span>}
         <Button disabled={!to || !amount || busy} onClick={() => void run('review')}>Review amount and fee</Button>
+      </> : receiving && account ? <>
+        <strong>Receive {asset}</strong>
+        <span>Use Ethereum mainnet only.</span>
+        <span style={identifier}>{account.address}</span>
+        <Button onClick={() => {
+          void Promise.resolve().then(() => navigator.clipboard.writeText(account.address)).then(
+            () => setError('Address copied.'),
+            () => setError('Select the address to copy it.'),
+          );
+        }}>Copy address</Button>
+      </> : account && tokens ? <>
+        <div style={{display:'grid',gap:4}}>
+          {([undefined, ...ethTokens] as const).map(item => {
+            const units = item ? account.tokens[item] : account.balance;
+            const active = item === token;
+            const label = item ?? 'ETH';
+            return <button key={label} type="button" disabled={busy} aria-pressed={active}
+              aria-label={'Select ' + label} aria-describedby={'eth-balance-' + label} onClick={() => select(item)}
+              style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:8,
+                minHeight:44,padding:'6px 10px',borderRadius:'var(--smirk-radius, 8px)',
+                border:'1px solid ' + (active ? 'var(--smirk-accent)' : 'var(--smirk-border)'),
+                background:active ? 'var(--smirk-bg-sunken, var(--smirk-bg))' : 'transparent',
+                color:'var(--smirk-fg)',font:'inherit',cursor:'pointer'}}>
+              <strong>{active ? '✓ ' : ''}{label}</strong>
+              <span id={'eth-balance-' + label} style={{textAlign:'right',fontVariantNumeric:'tabular-nums',overflowWrap:'anywhere',minWidth:0}}>
+                {hidden ? '••••' : units === null ? 'Unavailable' : formatEth(units,item)}
+              </span>
+            </button>;
+          })}
+        </div>
+        {needsGas && <span>Receive ETH first to pay network fees.</span>}
+        <div style={{display:'grid',gridTemplateColumns:canSend ? '1fr 1fr' : '1fr', gap:8}}>
+          {canSend && <Button disabled={busy || !balance || !!needsGas} onClick={() => setEditing(true)}>Send {asset}</Button>}
+          <Button variant="secondary" disabled={busy} onClick={() => setReceiving(true)}>Receive {asset}</Button>
+        </div>
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}>
+          <span>At block {account.block}</span>
+          <Button variant="secondary" fullWidth={false} disabled={busy} onClick={() => void run('check')}>Refresh</Button>
+        </div>
       </> : <>
         {account ? <>
           <strong>{hidden ? '••••' : formatEth(account.balance)} ETH</strong>
           <span>At block {account.block}</span>
           <div>Receive ETH on Ethereum mainnet<br/><span style={identifier}>{account.address}</span></div>
           {canSend && <Button disabled={busy} onClick={() => setEditing(true)}>Send ETH</Button>}
-        </> : <span>Check account 1 with your wallet server. ETH is separate from the total.</span>}
+        </> : <span>{tokens ? 'Check ETH, USDC, USDT and DAI for account 1.' : 'Check account 1 with your wallet server.'} Excluded from the Home total.</span>}
         <Button variant={account ? 'secondary' : 'primary'} disabled={busy} onClick={() => void run('check')}>
           {account ? 'Refresh balance' : 'Check ETH balance'}
         </Button>

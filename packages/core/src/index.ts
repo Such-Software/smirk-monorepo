@@ -82,7 +82,7 @@ export * from './keystore';
 
 // Bootstrap flows: auth + balances (combines keystore with the API client)
 export * from './wallet-flow';
-export { ethereumAddress, parseEthereumAccount } from './ethereum';
+export { ethereumAddress, parseEthereumAccount, ethTokens, type EthToken } from './ethereum';
 export { ethereumPayments, formatEth, type EthPayment, type EthReview } from "./ethereum-payment";
 export * from './restore-state';
 export * from './restore-plan';

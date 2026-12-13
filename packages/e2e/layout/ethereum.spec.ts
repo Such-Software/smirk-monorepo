@@ -25,7 +25,7 @@ test.beforeAll(async () => {
       const store = new SessionStateStore(new InMemoryStorage());
       api.setAccessToken(crypto.randomUUID());
       const wallet = {seed:crypto.getRandomValues(new Uint8Array(64))};
-      const home = <EthereumAccount wallet={wallet} hidden={false} transfers={true} onBack={()=>{}}/>;
+      const home = <EthereumAccount wallet={wallet} hidden={false} transfers={true} tokens={location.search === '?tokens'} onBack={()=>{}}/>;
       render(<StateProvider store={store} router={new RouteController(store)}>
         <AppShell layout={document.documentElement.dataset.surface === 'popup' ? 'popup' : 'auto'} routes={{home}} brand={{label:'Smirk'}} onLock={()=>{}}/>
       </StateProvider>,document.getElementById('root'));
@@ -54,7 +54,7 @@ test.beforeAll(async () => {
 });
 
 for (const viewport of [{width:320,height:560},{width:380,height:600},{width:1018,height:723}]) {
-  atViewport(viewport, 'Ethereum review and lost response recovery at ' + viewport.width, async ({page}) => {
+  for (const asset of ['ETH','USDC','USDT','DAI']) atViewport(viewport, asset + ' review and lost response recovery at ' + viewport.width, async ({page}) => {
     let attempts = 0, receipts = 0, hash = '';
     const headers = {'access-control-allow-origin':'*','access-control-allow-headers':'*'};
     await page.route('**/*', async route => {
@@ -67,23 +67,27 @@ for (const viewport of [{width:320,height:560},{width:380,height:600},{width:101
       if (path === '/test.wasm') return route.fulfill({path:join(root,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm')});
       if (req.method() !== 'POST' || !path.includes('/wallet/eth/')) return route.abort();
       const input = req.postDataJSON();
-      const account = {chain_id:1,address:input.address ?? input.from,block:34567,
+      const account = {tokens:input.tokens ? {USDC:'0x12d687',USDT:'0x12d687',DAI:'0xde0b6b3a7640000'} : undefined,chain_id:1,address:input.address ?? input.from,block:34567,
         timestamp:Math.floor(Date.now()/1000),balance:'0xde0b6b3a7640000',nonce:0,base_fee:'0x2',priority_fee:'0x1'};
       if (path.endsWith('/account')) return route.fulfill({headers,json:account});
-      if (path.endsWith('/estimate')) return route.fulfill({headers,json:{...input,account,gas:21000}});
+      if (path.endsWith('/estimate')) {
+        expect(input.token ?? 'ETH').toBe(asset);
+        return route.fulfill({headers,json:{...input,account,gas:input.token ? 70000 : 21000,token_balance:'0xde0b6b3a7640000'}});
+      }
       if (path.endsWith('/broadcast')) {
         attempts++;
         hash = input.hash;
         return route.abort();
       }
       if (path.endsWith('/receipt')) {
+        expect(input.transfer?.token ?? 'ETH').toBe(asset);
         receipts++;
         return route.fulfill({headers,json:receipts === 1 ? {hash,stage:'unknown',block:null,fee:null} :
           {hash,stage:'finalized',block:34568,fee:'0x5208'}});
       }
       return route.abort();
     });
-    await page.goto('https://wallet.test/');
+    await page.goto('https://wallet.test/' + (asset === 'ETH' ? '' : '?tokens'));
     // Cover the real action-popup context. For the narrower tab, bound the
     // host explicitly so Firefox letterboxing cannot give it extra space.
     if (viewport.width === 380) await page.evaluate(() => document.documentElement.dataset.surface = 'popup');
@@ -93,18 +97,33 @@ for (const viewport of [{width:320,height:560},{width:380,height:600},{width:101
       const control = page.getByRole('button',{name,exact:true});
       await expect(control).toBeEnabled({timeout:5000});
       await expectNoHorizontalOverflow(page);
+      // Check before scrollIntoView can hide an offscreen sibling action.
+      const overflow = await page.locator('main').evaluate(el => Math.max(el.scrollWidth - el.clientWidth,
+        ...Array.from(el.querySelectorAll('div'), node => node.scrollWidth - node.clientWidth)));
+      expect(overflow).toBeLessThanOrEqual(1);
       await expectControlReachable(control);
       expect(await page.locator('main').evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
       await control.click();
     };
     await click('Check ETH balance');
-    await click('Send ETH');
+    if (asset !== 'ETH') {
+      await click('Select ' + asset);
+      await click('Receive ' + asset);
+      await expect(page.getByText('Use Ethereum mainnet only.')).toBeVisible();
+      await click('‹ Back');
+    }
+    await click('Send ' + asset);
     await page.getByLabel('Recipient address').fill('0x'+'1'.repeat(40));
-    await page.getByLabel('Amount in ETH').fill('0.123456789012345678');
+    const amount = asset === 'USDT' || asset === 'USDC' ? '1.234567' : '0.123456789012345678';
+    await page.getByLabel('Amount in ' + asset).fill(amount);
     await click('Review amount and fee');
-    await expect(page.getByText('Total up to 0.123456789012450678 ETH')).toBeVisible();
+    await expect(page.getByText(amount + ' ' + asset,{exact:true})).toBeVisible();
+    if (asset !== 'ETH') {
+      await expect(page.getByText('Maximum fee · 0.00000000000035 ETH')).toBeVisible();
+      await expect(page.getByText(/Total up to/)).toHaveCount(0);
+    } else await expect(page.getByText('Total up to 0.123456789012450678 ETH')).toBeVisible();
     expect(attempts).toBe(0);
-    await click('Confirm and send ETH');
+    await click('Confirm and send ' + asset);
     await click('Check status');
     await click('Review retry');
     await click('Resend identical transfer');

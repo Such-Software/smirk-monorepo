@@ -1249,6 +1249,8 @@ export const walletPrivacySpend = Object.freeze({
 
 /** Offline, first-account ETH only. No raw digest, calldata or arbitrary path. */
 export type EthTransfer = Readonly<{
+  /** If set, to and value are the token recipient and base units. WASM constructs the contract call. */
+  token?: 'USDC' | 'USDT' | 'DAI';
   type: 'eip1559';
   chainId: 1;
   nonce: number;

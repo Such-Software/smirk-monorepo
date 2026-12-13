@@ -1,12 +1,12 @@
 import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex, hexToBytes, encryptWithAad, decryptWithAad } from './crypto';
-import { ethereumAddress, parseEthereumAccount, reviewEthereumTransfer, signApprovedEth } from './ethereum';
+import { ethTokens, type EthToken, ethereumAddress, parseEthereumAccount, reviewEthereumTransfer, signApprovedEth } from './ethereum';
 import type { PlatformStorage } from './state/platform';
 
 type Review = ReturnType<typeof reviewEthereumTransfer>;
 type Stage = 'unknown' | 'pending' | 'included' | 'reverted' | 'finalized' | 'failed' | 'nonce_used';
-type Checkpoint = { raw: string; hash: string; nonce: number; to: string; amount: string; limit: string };
+type Checkpoint = { token?: EthToken; raw: string; hash: string; nonce: number; to: string; amount: string; limit: string };
 export type EthPayment = Omit<Checkpoint,'raw'> & { stage?: Stage; fee?: string };
 export type EthReview = Review;
 type Context = {
@@ -16,16 +16,25 @@ type Context = {
   post(action: 'estimate'|'broadcast'|'receipt', body: object): Promise<unknown>;
 };
 
-export function formatEth(wei: bigint) {
-  const text = wei.toString().padStart(19, '0');
-  return (text.slice(0, -18) + '.' + text.slice(-18)).replace(/\.?0+$/, '');
+function precision(token?: EthToken) {
+  if (token === undefined || token === 'DAI') return 18;
+  if (token === 'USDC' || token === 'USDT') return 6;
+  throw Error('Unsupported Ethereum asset.');
 }
 
-export function parseEth(amount: string) {
-  if (!/^(?:0|[1-9]\d{0,59})(?:\.\d{1,18})?$/.test(amount)) throw Error('Enter an exact ETH amount.');
+export function formatEth(units: bigint, token?: EthToken) {
+  const decimals = precision(token);
+  const text = units.toString().padStart(decimals + 1, '0');
+  return (text.slice(0, -decimals) + '.' + text.slice(-decimals)).replace(/\.?0+$/, '');
+}
+
+export function parseEth(amount: string, token?: EthToken) {
+  const decimals = precision(token);
+  if (typeof amount !== 'string' || !/^(?:0|[1-9]\d{0,77})(?:\.\d{1,18})?$/.test(amount)) throw Error('Enter an exact amount.');
   const [whole, fraction = ''] = amount.split('.');
-  const value = BigInt(whole + fraction.padEnd(18, '0'));
-  if (value <= 0n || value >= 2n ** 256n) throw Error('Invalid ETH amount.');
+  if (fraction.length > decimals) throw Error('Too many decimal places.');
+  const value = BigInt(whole + fraction.padEnd(decimals, '0'));
+  if (value <= 0n || value >= 2n ** 256n) throw Error('Invalid transfer amount.');
   return value;
 }
 
@@ -56,23 +65,29 @@ export function ethereumPayments({storage, seed, current, post}: Context) {
           !Number.isSafeInteger(item.nonce) || item.nonce < 0 || !/^0x[0-9a-fA-F]{40}$/.test(item.to)) {
         throw Error('Invalid ETH checkpoint.');
       }
-      parseEth(item.amount);
+      parseEth(item.amount, item.token);
       parseEth(item.limit);
       return item;
     } finally { bytes.fill(0); }
   }
   function summary({raw: _, ...payment}: Checkpoint): EthPayment { return payment; }
-  async function quote(to: string, amount: string) {
+  async function quote(to: string, amount: string, token?: EthToken) {
     current();
-    const value = parseEth(amount);
+    const value = parseEth(amount, token);
     if (!/^0x[0-9a-fA-F]{40}$/.test(to) || /^0x0{36}/.test(to) || to.toLowerCase() === from.toLowerCase()) {
       throw Error('Invalid recipient.');
     }
-    const request = { from, to, value: '0x' + value.toString(16) };
+    const request = { ...(token ? {token} : {}), from, to, value: '0x' + value.toString(16) };
     const data = await post('estimate', request) as Record<string, unknown>;
     current();
-    if (data?.to !== to || data.value !== request.value || data.gas !== 21000) throw Error('Estimate mismatch.');
-    return parseEthereumAccount(data.account, from);
+    if (data?.to !== to || data.value !== request.value || (data.token ?? undefined) !== token ||
+        typeof data.gas !== 'number' || !Number.isSafeInteger(data.gas) ||
+        (token ? !ethTokens.includes(token) || data.gas <= 21000 || data.gas > 150000 : data.gas !== 21000)) {
+      throw Error('Estimate mismatch.');
+    }
+    const raw = data.account as Record<string,unknown>;
+    const account = parseEthereumAccount(token ? {...raw,tokens:{[token]:data.token_balance}} : raw, from);
+    return {account, gas:BigInt(data.gas), value};
   }
   async function existing(hash: string) {
     const saved = await read();
@@ -88,7 +103,8 @@ export function ethereumPayments({storage, seed, current, post}: Context) {
   }
   async function status(hash: string): Promise<EthPayment> {
     const item = await existing(hash);
-    const result = await post('receipt', {hash, from, nonce:item.nonce}) as Record<string, unknown>;
+    const transfer = item.token && {token:item.token, to:item.to, value:'0x' + parseEth(item.amount,item.token).toString(16)};
+    const result = await post('receipt', {hash, from, nonce:item.nonce, ...(transfer ? {transfer} : {})}) as Record<string, unknown>;
     current();
     const stage = result?.stage as Stage;
     if (result?.hash !== hash || !['unknown','pending','included','reverted','finalized','failed','nonce_used'].includes(stage)) {
@@ -109,18 +125,20 @@ export function ethereumPayments({storage, seed, current, post}: Context) {
       const saved = await read();
       return saved && summary(saved);
     },
-    async review(to: string, amount: string) {
+    async review(to: string, amount: string, token?: EthToken) {
       if (await read()) throw Error('Check the previous transfer.');
-      return reviewEthereumTransfer(await quote(to, amount), to, parseEth(amount), 21000n);
+      const {account, value, gas} = await quote(to, amount, token);
+      return reviewEthereumTransfer(account, to, value, gas, Date.now(), token);
     },
     async send(approved: Review) {
       if (await read()) throw Error('Check the previous transfer.');
       const tx = approved.transaction;
-      const amount = formatEth(tx.value);
-      const account = await quote(tx.to, amount);
+      const amount = formatEth(tx.value, tx.token);
+      const {account, gas} = await quote(tx.to, amount, tx.token);
+      if (gas > tx.gas) throw Error('Review the higher gas limit.');
       current();
       const signed = signApprovedEth(seed, account, approved);
-      const item = {...signed, nonce:tx.nonce, to:tx.to, amount, limit:formatEth(approved.networkFeeLimit)};
+      const item = {...signed, ...(tx.token ? {token:tx.token} : {}), nonce:tx.nonce, to:tx.to, amount, limit:formatEth(approved.networkFeeLimit)};
       const plain = new TextEncoder().encode(JSON.stringify(item));
       let sealed: string;
       try { sealed = bytesToHex(crypt(plain, true)); } finally { plain.fill(0); }

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { HDKey } from '@scure/bip32';
 import { publicKeyToAddress } from 'viem/accounts';
-import { keccak256, recoverTransactionAddress, serializeTransaction, parseTransaction, toHex } from 'viem';
+import { decodeFunctionData, erc20Abi, keccak256, recoverTransactionAddress, serializeTransaction, parseTransaction, toHex } from 'viem';
 import { ethereumAddress, parseEthereumAccount, reviewEthereumTransfer, signEthereumTransfer } from '../ethereum';
 
 import { ethereumPayments, formatEth, parseEth } from '../ethereum-payment';
@@ -121,18 +121,19 @@ function outboxFixture() {
   const storage = new InMemoryStorage();
   const to = ethereumAddress(crypto.getRandomValues(new Uint8Array(64)));
   const sent: {raw: string; hash: string}[] = [];
-  const state = { active:true, account:{...raw}, stage:'unknown', lose:false, wrong:false };
+  const state = { estimate:{} as Record<string, unknown>, lookup:null as object|null, active:true, account:{...raw}, stage:'unknown', lose:false, wrong:false };
   function open() {
     return ethereumPayments({
       seed, storage, current() { if (!state.active) throw Error('locked'); },
       async post(action, body) {
-        if (action === 'estimate') return {...body, gas:21000, account:state.account};
+        if (action === 'estimate') return {...body, gas:21000, account:state.account, ...state.estimate};
         if (action === 'broadcast') {
           const packet = body as {raw:string; hash:string};
           sent.push(packet);
           if (state.lose) throw Error('timeout');
           return {hash:packet.hash};
         }
+        state.lookup = body;
         const mined = ['included','reverted','finalized','failed'].includes(state.stage);
         return {hash:state.wrong ? 'wrong' : sent[0]!.hash, stage:state.stage,
           fee:mined ? '0x5208' : null, block:mined ? 444 : null};
@@ -207,5 +208,61 @@ test('changed account, expired authority or missing durable write stops prefligh
   await storage.remove(payments.slot);
   storage.set = async () => {};
   await assert.rejects(payments.send(review));
+  assert.equal(sent.length,0);
+});
+
+const contracts = {
+  USDC: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
+  USDT: '0xdac17f958d2ee523a2206206994597c13d831ec7',
+  DAI: '0x6b175474e89094c44da98b954eedeac495271d0f',
+};
+
+for (const token of ['USDC','USDT','DAI'] as const) test(token + ' signs the exact transfer, pays fees in ETH and preserves recovery', async () => {
+  const {open,state,sent,to} = outboxFixture();
+  const text = token === 'DAI' ? '1.000000000000000001' : '1.000001';
+  const units = token === 'DAI' ? 1000000000000000001n : 1000001n;
+  assert.equal(parseEth(text,token),units);
+  assert.throws(() => parseEth(text + '0',token));
+  assert.equal(formatEth(units,token),text);
+  state.estimate = {gas:80000, token_balance:toHex(units)};
+  state.account.balance = toHex(34n * 80000n);
+  const approval = await open().review(to,text,token);
+  assert.equal(approval.networkFeeLimit,34n * 80000n);
+  const other = token === 'USDT' ? 'DAI' : 'USDT';
+  assert.throws(() => eth.sign(seed,{...approval.transaction,token:other},address,approval.unsigned));
+  const {hash} = await open().send(approval);
+  const signed = sent[0]!.raw as `0x${string}`;
+  assert.equal(keccak256(signed),hash);
+  assert.equal(await recoverTransactionAddress({serializedTransaction:signed}),address);
+  const tx = parseTransaction(signed);
+  assert.equal(tx.to?.toLowerCase(),contracts[token]);
+  assert.equal(tx.value ?? 0n,0n);
+  assert.equal(tx.gas,80000n);
+  const decoded = decodeFunctionData({abi:erc20Abi,data:tx.data!});
+  assert.equal(decoded.functionName,'transfer');
+  assert.deepEqual(decoded.args,[to,units]);
+  const saved = await open().resume();
+  assert.equal(saved?.amount,text);
+  assert.equal(saved?.token,token);
+  await assert.rejects(open().review(to,'1'));
+  await open().retry(hash);
+  assert.ok(sent[1]!.raw === sent[0]!.raw);
+  assert.deepEqual(state.lookup,{hash,from:address,nonce:raw.nonce,transfer:{token,to,value:toHex(units)}});
+});
+
+test('bad or missing token balances stay unknown and cannot authorize sends', async () => {
+  const account = parseEthereumAccount({...raw,tokens:{USDC:'0x0',USDT:'0x00'}},address);
+  assert.deepEqual(account.tokens,{USDC:0n,USDT:null,DAI:null});
+  const {open,state,sent,to} = outboxFixture();
+  const good = {gas:70000,token_balance:'0xf4240'};
+  state.estimate = good;
+  const review = await open().review(to,'1','USDT');
+  for (const fault of [{token:'DAI'},{token:null},{gas:70001},{gas:21000},{token_balance:null},{token_balance:'0xf423f'}]) {
+    state.estimate = {...good,...fault};
+    await assert.rejects(open().send(review));
+  }
+  state.estimate = good;
+  state.account.balance = '0x0';
+  await assert.rejects(open().send(review));
   assert.equal(sent.length,0);
 });
