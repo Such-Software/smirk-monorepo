@@ -292,6 +292,11 @@ export function deriveLegacyBtcLtcKey(
   return deriveSecp256k1Key(masterSeed, coinType, 44);
 }
 
+// First Ethereum account, m/44'/60'/0'/0/0. Do not reuse the Bitcoin key.
+export function deriveEthereumKey(seed: Uint8Array) {
+  return deriveSecp256k1Key(seed, 60, 44);
+}
+
 /** Internal alias used by Cake-compatible XMR/WOW derivation. */
 function deriveBip44Key(
   masterSeed: Uint8Array,

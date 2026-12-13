@@ -40,8 +40,8 @@ export interface paths {
         /**
          * Check whether a wallet restore is valid (created here + keys match).
          * @description Two governors run BEFORE any user lookup: a per-IP limit
-         *     ([`RESTORE_IP_THRESHOLD`]) that bounds distinct-fingerprint scanning, and a
-         *     per-fingerprint failure limit ([`RESTORE_FAIL_THRESHOLD`]); either trips a
+         *     ([`RESTORE_IP_THRESHOLD_DEFAULT`], env `RESTORE_IP_LIMIT_PER_HOUR`) that bounds distinct-fingerprint scanning, and a
+         *     per-fingerprint failure limit ([`RESTORE_FAIL_THRESHOLD_DEFAULT`], env `RESTORE_FAIL_LIMIT_PER_HOUR`); either trips a
          *     429. The per-IP limit uses [`client_ip`] so an untrusted `X-Forwarded-For`
          *     cannot evade it. Every attempt is recorded (peppered fingerprint, salted IP).
          *
@@ -949,7 +949,8 @@ export interface paths {
         get: operations["get_my_username"];
         put?: never;
         /**
-         * Claim or update the authenticated user's username.
+         * Claim or update the authenticated wallet user's username.
+         *     Website sign-in sessions may read the handle but cannot release or replace it.
          * @description The submitted value is lowercased, validated, and checked against the
          *     reserved list before the DB write. The UNIQUE constraint is the atomic claim:
          *     a collision (taken or reserved) is a 409, never a 500.
@@ -998,6 +999,104 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/wallet/btc/confirmed_transaction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Returns inclusion evidence for a transaction found in Bitcoin address history. */
+        post: operations["confirmed_bitcoin_transaction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wallet/btc/header": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["bitcoin_header"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wallet/eigenswap/chains": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Identity read directly from the wallet's configured Bitcoin and Monero nodes. */
+        get: operations["eigen_chains"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wallet/eigenswap/monero_read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["read"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wallet/eigenswap/monero_sweep": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["submit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wallet/eth/account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["account"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/wallet/grin/address/{addr}/user": {
         parameters: {
             query?: never;
@@ -1006,11 +1105,12 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Resolve a bare Grin address to its owning user's Nostr routing identity.
-         * @description The address→npub bridge (see [`GrinAddressUserResponse`]). JWT-gated: only
-         *     authenticated senders resolve routing. An address unknown to this backend
-         *     returns the constant-shape `registered: false` response — the caller then
-         *     falls back to manual clipboard or the same-instance relay.
+         * Resolve a unique signature-proven slatepack address owner, never registration alone.
+         * @description JWT-gated. Unknown, unproven and ambiguous addresses all return
+         *     `registered: false`. Primary-key website signatures do not prove a separate
+         *     slatepack key. Current public registration cannot establish this address proof,
+         *     so lookup remains closed until a separately reviewed proof writer exists.
+         *     A typed destination must never be replaced based on this routing lookup.
          */
         get: operations["address_user"];
         put?: never;
@@ -1049,6 +1149,22 @@ export interface paths {
         get: operations["height"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wallet/grin/kernel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["kernel"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1158,6 +1274,22 @@ export interface paths {
         put?: never;
         /** Attach the recipient's response, advancing to `pending_sender`. */
         post: operations["respond"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wallet/grin/restore-origin-v2": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["restore_origin"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1306,6 +1438,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/wallet/lws/receive_admission": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["receive_admission"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/wallet/lws/register": {
         parameters: {
             query?: never;
@@ -1360,6 +1508,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/wallet/receive/allocate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["allocate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wallet/receive/current": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["current"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/wallet/restore/limits": {
         parameters: {
             query?: never;
@@ -1367,10 +1547,6 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Public chain limits only. Call after explicit import consent, not on startup.
-         *     This response never authorizes a scan or asserts existing-account eligibility.
-         */
         get: operations["limits"];
         put?: never;
         post?: never;
@@ -1390,6 +1566,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["plan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wallet/utxo/activity_multi": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Read the history signal and balances without fetching verbose transactions. */
+        post: operations["activity_multi"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1559,8 +1752,35 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        Account: {
+            address: string;
+            balance: string;
+            base_fee: string;
+            /** Format: int64 */
+            block: number;
+            /** Format: int64 */
+            chain_id: number;
+            /** Format: int64 */
+            nonce?: number | null;
+            priority_fee?: string | null;
+            /** Format: int64 */
+            timestamp: number;
+        };
+        AccountRequest: {
+            address: string;
+        };
         ActivateReq: {
             invoice_id: string;
+        };
+        /** @description Historical activity and current balance for each requested address, in request order. */
+        AddressActivity: {
+            address: string;
+            /** Format: int64 */
+            confirmed: number;
+            /** Format: int64 */
+            unconfirmed: number;
+            /** @description Includes historical spends, even when the balance is zero. */
+            used: boolean;
         };
         /** @description An address query for a UTXO asset. */
         AddressRequest: {
@@ -1568,6 +1788,23 @@ export interface components {
             address: string;
             /** @description `btc` or `ltc`. */
             asset: string;
+        };
+        AllocationRequest: components["schemas"]["ReceiveWallet"] & {
+            /** Format: int32 */
+            local_floor: number;
+            /** Format: uuid */
+            request_id: string;
+        };
+        AllocationResponse: {
+            /** Format: uuid */
+            allocation_scope: string;
+            asset: string;
+            /** Format: int32 */
+            index: number;
+            /** Format: int32 */
+            max_index: number;
+            /** Format: int32 */
+            version: number;
         };
         AmountOutsDto: {
             amount: string;
@@ -1627,6 +1864,15 @@ export interface components {
             /** Format: int64 */
             unconfirmed: number;
         };
+        BitcoinHeaderRequest: {
+            /** Format: int32 */
+            height: number;
+        };
+        BitcoinHeaderResponse: {
+            header: string;
+            /** Format: int32 */
+            height: number;
+        };
         /** @description A broadcast request: a finalized, signed raw transaction. */
         BroadcastRequest: {
             /** @description `btc` or `ltc`. */
@@ -1638,10 +1884,31 @@ export interface components {
             /** @description The broadcast transaction id. */
             txid: string;
         };
+        /**
+         * @description Diagnostic identity supplied by the source-admitted candidate compiler.
+         *     This is self-reported metadata, not a signature or deployment attestation.
+         */
+        BuildIdentity: {
+            /** @description Exact Builds wrapper that compiled this binary. */
+            build_commit: string;
+            /** @description Exact canonical source commit. */
+            source_commit: string;
+        };
         CancelTipResponse: {
             ok: boolean;
         };
         CapabilitiesResponse: {
+            build?: null | components["schemas"]["BuildIdentity"];
+            /**
+             * @description This instance's one canonical API base URL (`PUBLIC_API_URL`, without a
+             *     trailing `/`). Every NIP-98 token, rotation proof and erasure proof here
+             *     is verified against it, never against the request's `Host`, whichever
+             *     route carried the request (clearnet, onion, LAN or a tunnel). A wallet
+             *     that reached the instance by another route still signs for this URL.
+             *     It may be a plain `http://` v3 onion address. Absent when the operator
+             *     set none, in which case Nostr sign-in is off.
+             */
+            canonical_api_url?: string | null;
             chains: components["schemas"]["ChainCapabilities"];
             /**
              * Format: int32
@@ -1650,7 +1917,14 @@ export interface components {
             contract_version: number;
             features: components["schemas"]["FeatureCapabilities"];
             feed?: null | components["schemas"]["FeedCapability"];
+            /**
+             * @description The operator's label for this deployment (`INSTANCE_ID`, e.g.
+             *     `smirk-public`), so a client can tell which instance answered.
+             *     Self-reported: it identifies, it does not authenticate. Absent when unset.
+             */
+            instance_id?: string | null;
             messaging?: null | components["schemas"]["MessagingCapability"];
+            native_swaps?: null | components["schemas"]["NativeSwapsCapability"];
             /**
              * @description The domain this instance's handles live at, i.e. the `<domain>` in
              *     `name@<domain>`, and the host serving `/.well-known/nostr.json`.
@@ -1664,7 +1938,10 @@ export interface components {
              *     back to the old heuristic.
              */
             nip05_domain?: string | null;
+            /** @description Optional v3 onion route for the same canonical backend and API path. */
+            onion_api_url?: string | null;
             premium?: null | components["schemas"]["PremiumCapability"];
+            receive: components["schemas"]["ReceiveCapabilities"];
             /** @description Registration gates for a new wallet on this instance. */
             registration: components["schemas"]["RegistrationCapability"];
             /** @description Wallet restore (import) policy for this instance. */
@@ -1794,6 +2071,20 @@ export interface components {
              */
             confirmations?: number | null;
         };
+        ConfirmedBitcoinRequest: {
+            /** Format: int32 */
+            height: number;
+            txid: string;
+        };
+        ConfirmedTransaction: {
+            header: string;
+            /** Format: int32 */
+            height: number;
+            merkle: string[];
+            /** Format: int32 */
+            position: number;
+            raw: string;
+        };
         /** @description Create a relay: post an (encrypted) slatepack addressed to a registered user. */
         CreateRelayRequest: {
             /**
@@ -1846,6 +2137,12 @@ export interface components {
             status: string;
             tip_id: string;
         };
+        EigenSwapChains: {
+            bitcoin_genesis_header: string;
+            monero_genesis_hash: string;
+            monero_nettype: string;
+        };
+        /** @description Register a new extension wallet or re-authenticate an existing one. */
         ExtensionRegisterRequest: {
             /**
              * @description Optional proof-of-work solution. Required when the PoW gate applies to
@@ -1863,7 +2160,6 @@ export interface components {
              *     identity).
              */
             keys: components["schemas"]["AssetPublicKey"][];
-            onboarding_intent?: null | components["schemas"]["OnboardingIntent"];
             /**
              * @description Settled payment-invoice id from `/auth/payment-invoice`. Required when the
              *     instance enables the pay-to-register gate (see `/capabilities` →
@@ -1930,6 +2226,8 @@ export interface components {
             xmr_start_height?: number | null;
         };
         FeatureCapabilities: {
+            /** @description Read-only Ethereum mainnet account snapshots. */
+            eth_account: boolean;
             /** @description Public curated Nostr feed for this instance. See `feed`. */
             feed: boolean;
             /**
@@ -1939,6 +2237,8 @@ export interface components {
             grin_lws: boolean;
             /** @description Grin async slatepack relay mailbox. */
             grin_relay: boolean;
+            /** @description Existing Grin account origins and read-only resume. Operator enables only after scanner admission. */
+            grin_retained_origin_v2: boolean;
             /**
              * @description The hardened legacy merge: `/auth/legacy-merge` and the rotation fields
              *     of `/auth/extension` accept only the v2 rotation proof
@@ -1949,6 +2249,13 @@ export interface components {
              *     canonical `PUBLIC_API_URL` the proof binds to.
              */
             legacy_merge_v2: boolean;
+            /** @description Explicit selected Bitcoin evidence/recovery transport, not observed health. */
+            native_btc_evidence: boolean;
+            native_ltc_evidence: boolean;
+            /** @description Bounded WOW raw transaction/block evidence; no signing or deposit permit. */
+            native_wow_evidence: boolean;
+            /** @description Explicit selected Monero evidence/watch transport, not signing authority. */
+            native_xmr_evidence: boolean;
             /** @description Nostr-native identity (NIP-98 login/link, NIP-05 directory). */
             nostr_identity: boolean;
             /**
@@ -1973,9 +2280,8 @@ export interface components {
             /** @description Tipping (parked). */
             tips: boolean;
             /**
-             * @description Batch (multi-address) BTC/LTC queries: this instance serves
-             *     `POST /wallet/utxo/{balance,utxos,history}_multi`. Off ⇒ those routes are
-             *     not mounted (404) and the wallet must query one address at a time.
+             * @description Legacy hint for multi-address BTC/LTC clients. Authenticated batch reads
+             *     remain available for discovery even when new address issuance is disabled.
              */
             utxo_multi_address: boolean;
             /**
@@ -2030,19 +2336,11 @@ export interface components {
             tx_hash: string;
         };
         /**
-         * @description Resolution of a bare Grin address to its owning user's routing identity.
+         * @description Unique signature-proven slatepack address ownership, not registration metadata.
          *
-         *     The address→npub **bridge**: given a `grin1…` slatepack address, report
-         *     whether it belongs to a user registered on *this* backend and, if so, that
-         *     user's linked Nostr pubkey so a bare-address send can be upgraded to a
-         *     federated Nostr gift-wrap instead of the same-instance relay.
-         *
-         *     NOTE (federation): this is a **same-instance convenience**. It can only
-         *     resolve addresses whose owner registered their Grin key here (via `POST
-         *     /keys`). It is *not* a federated directory — a wallet on another backend
-         *     won't be found. `registered: false` (a constant-shape miss, mirroring
-         *     `GET /users/by-username`) means "unknown to this instance", at which point
-         *     the sender falls back to manual clipboard / the backend relay.
+         *     Unproven, legacy, primary-key-only and ambiguous matches return unresolved.
+         *     Public POST /keys cannot establish slatepack ownership; website authentication
+         *     proves a distinct primary hex key. No current public writer opens this lookup.
          */
         GrinAddressUserResponse: {
             /**
@@ -2051,7 +2349,7 @@ export interface components {
              *     slate over Nostr. `None` when the user registered no Nostr identity.
              */
             npub?: string | null;
-            /** @description Whether the address resolved to a user on this backend. */
+            /** @description Whether exactly one signature-proven slatepack owner resolved. */
             registered: boolean;
             /** @description The owning user's id (UUID), when `registered`. */
             user_id?: string | null;
@@ -2067,6 +2365,31 @@ export interface components {
         GrinHeightResponse: {
             /** Format: int64 */
             height: number;
+        };
+        /** @description Read-only retained account origin. Missing accounts never become registrations. */
+        GrinLwsAccountOrigin: {
+            /** Format: int64 */
+            completed_scan_generation?: number | null;
+            exists: boolean;
+            /** Format: int64 */
+            scan_generation?: number | null;
+            /** Format: int64 */
+            scan_height?: number | null;
+            /** @description True until the current generation has proven coverage. */
+            scan_pending?: boolean | null;
+            /**
+             * Format: int64
+             * @description Display position for the scan. Pending generations begin at the retained birth.
+             */
+            scan_progress_height?: number | null;
+            /** Format: int64 */
+            start_height?: number | null;
+            /** Format: int32 */
+            version: number;
+        };
+        /** @description View material remains request-only and is never logged. */
+        GrinOriginRequest: {
+            rewind_hash: string;
         };
         /** @description A single output recovered by a view-only scan. Amounts are nanogrin. */
         GrinOutput: {
@@ -2090,12 +2413,14 @@ export interface components {
             /** Format: int64 */
             value: number;
         };
+        /** @enum {string} */
+        GrinRestoreMode: "resume" | "height";
         /**
          * @description A view-only scan request. Carries the `rewind_hash` view credential, so it
          *     deliberately omits `Debug` (never logged).
          */
         GrinScanRequest: {
-            restore_mode?: null | components["schemas"]["RestoreMode"];
+            restore_mode?: null | components["schemas"]["GrinRestoreMode"];
             /**
              * Format: int64
              * @description Restore proof-of-work nonce. Required when the instance prices the
@@ -2219,11 +2544,29 @@ export interface components {
             amount: string;
             currency: string;
             invoice_id: string;
+            /**
+             * @description On-chain destinations a wallet can pay from its own send screen. Empty
+             *     when the processor does not list them; `pay_to` is then the way to pay.
+             */
+            pay_options: components["schemas"]["PayOption"][];
             /** @description Where to pay (a checkout URL or address). */
             pay_to: string;
             plan: string;
             /** @description The rail the invoice was minted on. */
             rail: string;
+        };
+        KernelObservation: {
+            /** Format: int64 */
+            kernel_height?: number | null;
+            /** Format: int64 */
+            search_start_height: number;
+            /** Format: int64 */
+            tip_height: number;
+        };
+        KernelRequest: {
+            excess: string;
+            /** Format: int64 */
+            previous_height?: number | null;
         };
         /** @description Prove a previous BTC key and merge its legacy identity into the signed-in one. */
         LegacyMergeRequest: {
@@ -2352,6 +2695,44 @@ export interface components {
             /** @description Write policy: `inbox-outbox` | `author-allowlist` | `open` | `premium-post`. */
             write_policy: string;
         };
+        MoneroRead: {
+            /** @enum {string} */
+            operation: "info";
+        } | {
+            /** @enum {string} */
+            operation: "transaction";
+            txid: string;
+        } | {
+            /** Format: int32 */
+            height: number;
+            /** @enum {string} */
+            operation: "header";
+        } | {
+            /** Format: int32 */
+            from: number;
+            /** @enum {string} */
+            operation: "distribution";
+            /** Format: int32 */
+            to: number;
+        } | {
+            indices: number[];
+            /** @enum {string} */
+            operation: "outputs";
+        } | {
+            /** @enum {string} */
+            operation: "fee";
+        } | {
+            key_image: string;
+            /** @enum {string} */
+            operation: "key_image";
+        };
+        MoneroSweep: {
+            tx_hex: string;
+        };
+        MultiActivityResponse: {
+            addresses: components["schemas"]["AddressActivity"][];
+            asset: string;
+        };
         /**
          * @description A batch query for several addresses of one UTXO asset. The list is bounded
          *     server-side (see [`MAX_MULTI_ADDRESSES`]).
@@ -2385,6 +2766,13 @@ export interface components {
         MyUsernameResponse: {
             /** @description The caller's username, or `null` if they have not claimed one. */
             username?: string | null;
+        };
+        /** @description Operator-declared protocol-8 transport compatibility, not trading authority. */
+        NativeSwapsCapability: {
+            /** Format: int32 */
+            protocol_version: number;
+            /** @description Explicit compatible relays; never inherited from the messaging relay. */
+            relay_urls: string[];
         };
         /** @description A NonLogs response passed to the wallet as NonLogs sent it. */
         NonlogsBody: Record<string, never>;
@@ -2484,7 +2872,6 @@ export interface components {
              *     binding the server nonce + the `nostr_register` purpose.
              */
             nostr_token: string;
-            onboarding_intent?: null | components["schemas"]["OnboardingIntent"];
             payment_invoice_id?: string | null;
             seed_fingerprint?: string | null;
             username?: string | null;
@@ -2502,10 +2889,17 @@ export interface components {
             ok: boolean;
         };
         /**
-         * @description Register a new extension wallet or re-authenticate an existing one.
-         * @enum {string}
+         * @description One on-chain way to pay an invoice: send exactly `amount` of `asset` to
+         *     `address`. `asset` is the upper-case ticker (`BTC`, `LTC`, `XMR`, ...).
          */
-        OnboardingIntent: "import";
+        PayOption: {
+            address: string;
+            /** @description Amount still due, as the processor's decimal string. */
+            amount: string;
+            asset: string;
+            /** @description The processor's payment URI (BIP21 and similar), when it gives one. */
+            uri?: string | null;
+        };
         /** @description Request a registration-payment invoice for a wallet about to register. */
         PaymentInvoiceRequest: {
             /**
@@ -2572,6 +2966,18 @@ export interface components {
             };
             /** @description RFC 3339 timestamp of the last successful refresh; `null` until the first. */
             updated_at?: string | null;
+        };
+        PrivacyReceiveCapability: {
+            /** Format: int32 */
+            allocation_max_index?: number | null;
+            /** Format: uuid */
+            allocation_scope?: string | null;
+            /** Format: int32 */
+            allocation_version?: number | null;
+            /** Format: int32 */
+            max_minor: number;
+            /** Format: int32 */
+            version: number;
         };
         /**
          * @description Provision a batch of account-0 subaddress indices for an account. Additive to
@@ -2650,6 +3056,31 @@ export interface components {
             amount_outs: components["schemas"]["AmountOutsDto"][];
             asset: string;
         };
+        /** @description A read-only issuance grant for the wallet's current scan. */
+        ReceiveAdmission: {
+            asset: string;
+            /** Format: int32 */
+            highest_used_minor: number;
+            /** Format: int32 */
+            provisioned_minor_max: number;
+            /** Format: int32 */
+            version: number;
+        };
+        ReceiveCapabilities: {
+            btc?: null | components["schemas"]["UtxoReceiveCapability"];
+            ltc?: null | components["schemas"]["UtxoReceiveCapability"];
+            wow?: null | components["schemas"]["PrivacyReceiveCapability"];
+            xmr?: null | components["schemas"]["PrivacyReceiveCapability"];
+        };
+        ReceiveWallet: {
+            address: string;
+            /** Format: uuid */
+            allocation_scope: string;
+            asset: string;
+            /** @description Neutered BIP84 external branch only. The change branch is never sent. */
+            receive_xpub?: string | null;
+            view_key?: string | null;
+        };
         RefreshTokenRequest: {
             refresh_token: string;
         };
@@ -2700,7 +3131,6 @@ export interface components {
             /** @description Private view key (64 hex). Forwarded to the LWS; never stored or logged. */
             view_key: string;
         };
-        /** @description A feature-enabled registration acknowledges the admitted scan origin. */
         RegisterResponse: {
             ok: boolean;
             /** Format: int64 */
@@ -2758,11 +3188,6 @@ export interface components {
             response_slatepack: string;
             slate_id: string;
         };
-        RestoreAssetCapability: {
-            /** Format: int32 */
-            max_depth_days?: number | null;
-            policy: string;
-        };
         /**
          * @description This instance's wallet-restore (import) policy. The wallet uses it to adapt
          *     its import UX — hide/grey the restore-height field under `create-only`, warn
@@ -2770,9 +3195,7 @@ export interface components {
          *     the `bounded` policy.
          */
         RestoreCapability: {
-            assets?: {
-                [key: string]: components["schemas"]["RestoreAssetCapability"];
-            } | null;
+            cryptonote_planning?: null | components["schemas"]["RestorePlanningCapability"];
             /** Format: int32 */
             max_depth_days?: number | null;
             planning?: null | components["schemas"]["RestorePlanningCapability"];
@@ -2791,10 +3214,7 @@ export interface components {
             /** Format: int32 */
             pow_max_bits: number;
         };
-        RestoreLimitsQuery: {
-            asset: string;
-        };
-        RestoreLimitsResponse: {
+        RestoreLimits: {
             asset: string;
             date_selection: boolean;
             height_unit: string;
@@ -2802,7 +3222,6 @@ export interface components {
             maximum_start_height: number;
             /** Format: int64 */
             minimum_start_height: number;
-            /** @description Configured mainnet scope. No claim of independent node identity verification. */
             network: string;
             policy: string;
             /** Format: int64 */
@@ -2835,7 +3254,6 @@ export interface components {
         };
         RestorePlanResponse: {
             assets: components["schemas"]["RestorePlanAsset"][];
-            /** @description Configured canonical API URL, not proof of a client's chosen alias. */
             backend_url: string;
             height_unit: string;
             /** Format: int32 */
@@ -2844,6 +3262,7 @@ export interface components {
         RestorePlanningCapability: {
             date_selection: boolean;
             deferred_import: boolean;
+            privacy_view_key: boolean;
             /** Format: int32 */
             version: number;
         };
@@ -2853,6 +3272,8 @@ export interface components {
             scan_key: string;
             /** Format: int64 */
             start_height?: number | null;
+            /** @description The private view key is forwarded to the selected scanner to read its origin. */
+            view_key: string;
         };
         SentTip: {
             /** Format: int64 */
@@ -2900,19 +3321,7 @@ export interface components {
             mixin: number;
             /** Format: int64 */
             out_index: number;
-            /**
-             * @description Subaddress index of the output BEING SPENT (`(0, 0)` = primary address),
-             *     taken from the spend record itself.
-             *
-             *     Load-bearing for the balance: the wallet recomputes this output's key
-             *     image to tell a real spend from a ring decoy, and the key image depends
-             *     on the subaddress index. Without it a subaddress spend is recomputed
-             *     against the primary index, the key images never match, the spend is
-             *     dismissed as a decoy, and the amount is never subtracted - the balance
-             *     over-reports forever. It is deliberately NOT the enclosing transaction's
-             *     `subaddr_index`, which is the change index and would be just as wrong.
-             */
-            subaddr_index: components["schemas"]["SubaddrIndexDto"];
+            subaddr_index?: null | components["schemas"]["SubaddrIndexDto"];
             tx_pub_key: string;
         };
         StatusResp: {
@@ -3086,8 +3495,7 @@ export interface components {
             rct: string;
             /** @description Key images seen on-chain that may correspond to this output being spent. */
             spend_key_images: string[];
-            /** @description Subaddress index this output was received at (`(0, 0)` = primary address). */
-            subaddr_index: components["schemas"]["SubaddrIndexDto"];
+            subaddr_index?: null | components["schemas"]["SubaddrIndexDto"];
             timestamp: string;
             tx_hash: string;
             tx_pub_key: string;
@@ -3133,6 +3541,16 @@ export interface components {
             value: number;
             /** Format: int64 */
             vout: number;
+        };
+        UtxoReceiveCapability: {
+            activity_multi: boolean;
+            /** Format: int32 */
+            allocation_max_index?: number | null;
+            /** Format: uuid */
+            allocation_scope?: string | null;
+            /** Format: int32 */
+            allocation_version?: number | null;
+            max_addresses: number;
         };
         UtxosResponse: {
             address: string;
@@ -4668,12 +5086,212 @@ export interface operations {
             };
         };
     };
+    confirmed_bitcoin_transaction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmedBitcoinRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfirmedTransaction"];
+                };
+            };
+        };
+    };
+    bitcoin_header: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BitcoinHeaderRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BitcoinHeaderResponse"];
+                };
+            };
+        };
+    };
+    eigen_chains: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EigenSwapChains"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    read: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoneroRead"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    submit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MoneroSweep"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Account"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     address_user: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description Grin address (registered public key) */
+                /** @description Exact canonical Grin slatepack address with signature ownership proof */
                 addr: string;
             };
             cookie?: never;
@@ -4781,6 +5399,29 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    kernel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KernelRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KernelObservation"];
+                };
             };
         };
     };
@@ -5043,6 +5684,43 @@ export interface operations {
             };
             /** @description Relay is not awaiting a recipient response */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    restore_origin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GrinOriginRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrinLwsAccountOrigin"];
+                };
+            };
+            /** @description Resume unavailable or malformed identity */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5399,6 +6077,30 @@ export interface operations {
             };
         };
     };
+    receive_admission: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ViewRequest"];
+            };
+        };
+        responses: {
+            /** @description Qualified scanner receive grant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReceiveAdmission"];
+                };
+            };
+        };
+    };
     register: {
         parameters: {
             query?: never;
@@ -5534,40 +6236,71 @@ export interface operations {
             };
         };
     };
-    limits: {
+    allocate: {
         parameters: {
-            query: {
-                /** @description xmr, wow or grin */
-                asset: string;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AllocationRequest"];
+            };
+        };
         responses: {
-            /** @description Public configured policy and current chain-index bounds */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RestoreLimitsResponse"];
+                    "application/json": components["schemas"]["AllocationResponse"];
                 };
             };
-            /** @description Disabled or invalid asset */
-            400: {
+        };
+    };
+    current: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReceiveWallet"];
+            };
+        };
+        responses: {
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AllocationResponse"];
+                };
             };
-            /** @description Source unavailable */
-            503: {
+        };
+    };
+    limits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                asset: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Selected scanner limits */
+            200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["RestoreLimits"];
+                };
             };
         };
     };
@@ -5584,7 +6317,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Read-only restore plan, not scan acknowledgment */
+            /** @description Read-only restore plan */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -5593,7 +6326,31 @@ export interface operations {
                     "application/json": components["schemas"]["RestorePlanResponse"];
                 };
             };
-            /** @description Planning disabled or invalid selection */
+        };
+    };
+    activity_multi: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MultiAddressRequest"];
+            };
+        };
+        responses: {
+            /** @description Activity by address */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MultiActivityResponse"];
+                };
+            };
+            /** @description Invalid asset or address batch */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -5602,6 +6359,20 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Upstream unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Batch timed out */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -52,7 +52,8 @@
     "@smirk/assets": "*",
     "@smirk/wasm": "*",
     "altcha-lib": "^2.2.0",
-    "nostr-tools": "^2.23.9"
+    "nostr-tools": "^2.23.9",
+    "viem": "2.55.19"
   },
   "license": "MIT",
   "publishConfig": {

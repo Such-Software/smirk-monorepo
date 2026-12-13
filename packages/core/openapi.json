@@ -11,7 +11,7 @@
       "name": "MIT",
       "identifier": "MIT"
     },
-    "version": "0.3.0"
+    "version": "0.3.4"
   },
   "paths": {
     "/.well-known/nostr.json": {
@@ -53,7 +53,7 @@
           "auth"
         ],
         "summary": "Check whether a wallet restore is valid (created here + keys match).",
-        "description": "Two governors run BEFORE any user lookup: a per-IP limit\n([`RESTORE_IP_THRESHOLD`]) that bounds distinct-fingerprint scanning, and a\nper-fingerprint failure limit ([`RESTORE_FAIL_THRESHOLD`]); either trips a\n429. The per-IP limit uses [`client_ip`] so an untrusted `X-Forwarded-For`\ncannot evade it. Every attempt is recorded (peppered fingerprint, salted IP).\n\nThe known/unknown branches are equalized: the unknown branch runs the same\nkey-comparison loop against an empty stored set, so the two paths do the same\nwork and the response does not become a timing oracle for existence beyond the\nalready-intentional `exists` field.",
+        "description": "Two governors run BEFORE any user lookup: a per-IP limit\n([`RESTORE_IP_THRESHOLD_DEFAULT`], env `RESTORE_IP_LIMIT_PER_HOUR`) that bounds distinct-fingerprint scanning, and a\nper-fingerprint failure limit ([`RESTORE_FAIL_THRESHOLD_DEFAULT`], env `RESTORE_FAIL_LIMIT_PER_HOUR`); either trips a\n429. The per-IP limit uses [`client_ip`] so an untrusted `X-Forwarded-For`\ncannot evade it. Every attempt is recorded (peppered fingerprint, salted IP).\n\nThe known/unknown branches are equalized: the unknown branch runs the same\nkey-comparison loop against an empty stored set, so the two paths do the same\nwork and the response does not become a timing oracle for existence beyond the\nalready-intentional `exists` field.",
         "operationId": "check_restore",
         "requestBody": {
           "content": {
@@ -1469,7 +1469,7 @@
         "tags": [
           "users"
         ],
-        "summary": "Claim or update the authenticated user's username.",
+        "summary": "Claim or update the authenticated wallet user's username.\nWebsite sign-in sessions may read the handle but cannot release or replace it.",
         "description": "The submitted value is lowercased, validated, and checked against the\nreserved list before the DB write. The UNIQUE constraint is the atomic claim:\na collision (taken or reserved) is a 409, never a 500.",
         "operationId": "set_username",
         "requestBody": {
@@ -1590,19 +1590,254 @@
         }
       }
     },
+    "/wallet/btc/confirmed_transaction": {
+      "post": {
+        "tags": [
+          "btc_ltc"
+        ],
+        "summary": "Returns inclusion evidence for a transaction found in Bitcoin address history.",
+        "operationId": "confirmed_bitcoin_transaction",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmedBitcoinRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmedTransaction"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/wallet/btc/header": {
+      "post": {
+        "tags": [
+          "btc_ltc"
+        ],
+        "operationId": "bitcoin_header",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BitcoinHeaderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BitcoinHeaderResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/wallet/eigenswap/chains": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Identity read directly from the wallet's configured Bitcoin and Monero nodes.",
+        "operationId": "eigen_chains",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EigenSwapChains"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/wallet/eigenswap/monero_read": {
+      "post": {
+        "tags": [
+          "xmr_wow"
+        ],
+        "operationId": "read",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoneroRead"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/wallet/eigenswap/monero_sweep": {
+      "post": {
+        "tags": [
+          "xmr_wow"
+        ],
+        "operationId": "submit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoneroSweep"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/wallet/eth/account": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "account",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Account"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/wallet/grin/address/{addr}/user": {
       "get": {
         "tags": [
           "grin"
         ],
-        "summary": "Resolve a bare Grin address to its owning user's Nostr routing identity.",
-        "description": "The address→npub bridge (see [`GrinAddressUserResponse`]). JWT-gated: only\nauthenticated senders resolve routing. An address unknown to this backend\nreturns the constant-shape `registered: false` response — the caller then\nfalls back to manual clipboard or the same-instance relay.",
+        "summary": "Resolve a unique signature-proven slatepack address owner, never registration alone.",
+        "description": "JWT-gated. Unknown, unproven and ambiguous addresses all return\n`registered: false`. Primary-key website signatures do not prove a separate\nslatepack key. Current public registration cannot establish this address proof,\nso lookup remains closed until a separately reviewed proof writer exists.\nA typed destination must never be replaced based on this routing lookup.",
         "operationId": "address_user",
         "parameters": [
           {
             "name": "addr",
             "in": "path",
-            "description": "Grin address (registered public key)",
+            "description": "Exact canonical Grin slatepack address with signature ownership proof",
             "required": true,
             "schema": {
               "type": "string"
@@ -1702,6 +1937,41 @@
           },
           "503": {
             "description": "Upstream node unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/wallet/grin/kernel": {
+      "post": {
+        "tags": [
+          "grin"
+        ],
+        "operationId": "kernel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KernelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KernelObservation"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1962,6 +2232,47 @@
           },
           "409": {
             "description": "Relay is not awaiting a recipient response"
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/wallet/grin/restore-origin-v2": {
+      "post": {
+        "tags": [
+          "grin"
+        ],
+        "operationId": "restore_origin",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrinOriginRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrinLwsAccountOrigin"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Resume unavailable or malformed identity"
+          },
+          "401": {
+            "description": "Unauthorized"
           }
         },
         "security": [
@@ -2319,6 +2630,41 @@
         ]
       }
     },
+    "/wallet/lws/receive_admission": {
+      "post": {
+        "tags": [
+          "xmr_wow"
+        ],
+        "operationId": "receive_admission",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ViewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Qualified scanner receive grant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReceiveAdmission"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/wallet/lws/register": {
       "post": {
         "tags": [
@@ -2454,18 +2800,86 @@
         ]
       }
     },
+    "/wallet/receive/allocate": {
+      "post": {
+        "tags": [
+          "receive"
+        ],
+        "operationId": "allocate",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AllocationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllocationResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/wallet/receive/current": {
+      "post": {
+        "tags": [
+          "receive"
+        ],
+        "operationId": "current",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReceiveWallet"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllocationResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/wallet/restore/limits": {
       "get": {
         "tags": [
-          "system"
+          "xmr_wow"
         ],
-        "summary": "Public chain limits only. Call after explicit import consent, not on startup.\nThis response never authorizes a scan or asserts existing-account eligibility.",
         "operationId": "limits",
         "parameters": [
           {
             "name": "asset",
-            "in": "query",
-            "description": "xmr, wow or grin",
+            "in": "path",
             "required": true,
             "schema": {
               "type": "string"
@@ -2474,20 +2888,14 @@
         ],
         "responses": {
           "200": {
-            "description": "Public configured policy and current chain-index bounds",
+            "description": "Selected scanner limits",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RestoreLimitsResponse"
+                  "$ref": "#/components/schemas/RestoreLimits"
                 }
               }
             }
-          },
-          "400": {
-            "description": "Disabled or invalid asset"
-          },
-          "503": {
-            "description": "Source unavailable"
           }
         }
       }
@@ -2495,7 +2903,7 @@
     "/wallet/restore/plan": {
       "post": {
         "tags": [
-          "system"
+          "xmr_wow"
         ],
         "operationId": "plan",
         "requestBody": {
@@ -2510,7 +2918,7 @@
         },
         "responses": {
           "200": {
-            "description": "Read-only restore plan, not scan acknowledgment",
+            "description": "Read-only restore plan",
             "content": {
               "application/json": {
                 "schema": {
@@ -2518,12 +2926,54 @@
                 }
               }
             }
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/wallet/utxo/activity_multi": {
+      "post": {
+        "tags": [
+          "btc_ltc"
+        ],
+        "summary": "Read the history signal and balances without fetching verbose transactions.",
+        "operationId": "activity_multi",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MultiAddressRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Activity by address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MultiActivityResponse"
+                }
+              }
+            }
           },
           "400": {
-            "description": "Planning disabled or invalid selection"
+            "description": "Invalid asset or address batch"
           },
           "401": {
             "description": "Authentication required"
+          },
+          "503": {
+            "description": "Upstream unavailable"
+          },
+          "504": {
+            "description": "Batch timed out"
           }
         },
         "security": [
@@ -2950,6 +3400,69 @@
   },
   "components": {
     "schemas": {
+      "Account": {
+        "type": "object",
+        "required": [
+          "address",
+          "chain_id",
+          "block",
+          "timestamp",
+          "balance",
+          "base_fee"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "balance": {
+            "type": "string"
+          },
+          "base_fee": {
+            "type": "string"
+          },
+          "block": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "chain_id": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "nonce": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "priority_fee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timestamp": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "AccountRequest": {
+        "type": "object",
+        "required": [
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "ActivateReq": {
         "type": "object",
         "required": [
@@ -2958,6 +3471,34 @@
         "properties": {
           "invoice_id": {
             "type": "string"
+          }
+        }
+      },
+      "AddressActivity": {
+        "type": "object",
+        "description": "Historical activity and current balance for each requested address, in request order.",
+        "required": [
+          "address",
+          "used",
+          "confirmed",
+          "unconfirmed"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "confirmed": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "unconfirmed": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "used": {
+            "type": "boolean",
+            "description": "Includes historical spends, even when the balance is zero."
           }
         }
       },
@@ -2976,6 +3517,65 @@
           "asset": {
             "type": "string",
             "description": "`btc` or `ltc`."
+          }
+        }
+      },
+      "AllocationRequest": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ReceiveWallet"
+          },
+          {
+            "type": "object",
+            "required": [
+              "local_floor",
+              "request_id"
+            ],
+            "properties": {
+              "local_floor": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "request_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        ]
+      },
+      "AllocationResponse": {
+        "type": "object",
+        "required": [
+          "allocation_scope",
+          "asset",
+          "version",
+          "index",
+          "max_index"
+        ],
+        "properties": {
+          "allocation_scope": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "asset": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_index": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
           }
         }
       },
@@ -3127,6 +3727,36 @@
           }
         }
       },
+      "BitcoinHeaderRequest": {
+        "type": "object",
+        "required": [
+          "height"
+        ],
+        "properties": {
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "BitcoinHeaderResponse": {
+        "type": "object",
+        "required": [
+          "height",
+          "header"
+        ],
+        "properties": {
+          "header": {
+            "type": "string"
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
       "BroadcastRequest": {
         "type": "object",
         "description": "A broadcast request: a finalized, signed raw transaction.",
@@ -3157,6 +3787,24 @@
           }
         }
       },
+      "BuildIdentity": {
+        "type": "object",
+        "description": "Diagnostic identity supplied by the source-admitted candidate compiler.\nThis is self-reported metadata, not a signature or deployment attestation.",
+        "required": [
+          "source_commit",
+          "build_commit"
+        ],
+        "properties": {
+          "build_commit": {
+            "type": "string",
+            "description": "Exact Builds wrapper that compiled this binary."
+          },
+          "source_commit": {
+            "type": "string",
+            "description": "Exact canonical source commit."
+          }
+        }
+      },
       "CancelTipResponse": {
         "type": "object",
         "required": [
@@ -3174,12 +3822,31 @@
           "version",
           "contract_version",
           "chains",
+          "receive",
           "features",
           "restore",
           "registration",
           "swaps"
         ],
         "properties": {
+          "build": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BuildIdentity",
+                "description": "Null when the binary was not compiled with complete build identity."
+              }
+            ]
+          },
+          "canonical_api_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "This instance's one canonical API base URL (`PUBLIC_API_URL`, without a\ntrailing `/`). Every NIP-98 token, rotation proof and erasure proof here\nis verified against it, never against the request's `Host`, whichever\nroute carried the request (clearnet, onion, LAN or a tunnel). A wallet\nthat reached the instance by another route still signs for this URL.\nIt may be a plain `http://` v3 onion address. Absent when the operator\nset none, in which case Nostr sign-in is off."
+          },
           "chains": {
             "$ref": "#/components/schemas/ChainCapabilities"
           },
@@ -3203,6 +3870,13 @@
               }
             ]
           },
+          "instance_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The operator's label for this deployment (`INSTANCE_ID`, e.g.\n`smirk-public`), so a client can tell which instance answered.\nSelf-reported: it identifies, it does not authenticate. Absent when unset."
+          },
           "messaging": {
             "oneOf": [
               {
@@ -3214,12 +3888,30 @@
               }
             ]
           },
+          "native_swaps": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NativeSwapsCapability",
+                "description": "Omitted unless the operator explicitly configured compatible swap relays."
+              }
+            ]
+          },
           "nip05_domain": {
             "type": [
               "string",
               "null"
             ],
             "description": "The domain this instance's handles live at, i.e. the `<domain>` in\n`name@<domain>`, and the host serving `/.well-known/nostr.json`.\n\nAdvertised because the wallet cannot derive it. It used to guess by\nstripping a leading `api.` from the backend URL, which is right only for\na smirk.cash-shaped two-host deployment. An operator serving the API at\n`api.example.org` without also serving `example.org`, or at any other\nname, had their users publish handles that resolve nowhere. Absent when\nthe operator has not set a public URL, in which case the client falls\nback to the old heuristic."
+          },
+          "onion_api_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional v3 onion route for the same canonical backend and API path."
           },
           "premium": {
             "oneOf": [
@@ -3231,6 +3923,9 @@
                 "description": "Premium tier details; present only when `features.premium_relay`."
               }
             ]
+          },
+          "receive": {
+            "$ref": "#/components/schemas/ReceiveCapabilities"
           },
           "registration": {
             "$ref": "#/components/schemas/RegistrationCapability",
@@ -3471,6 +4166,57 @@
           }
         }
       },
+      "ConfirmedBitcoinRequest": {
+        "type": "object",
+        "required": [
+          "txid",
+          "height"
+        ],
+        "properties": {
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "txid": {
+            "type": "string"
+          }
+        }
+      },
+      "ConfirmedTransaction": {
+        "type": "object",
+        "required": [
+          "raw",
+          "header",
+          "height",
+          "position",
+          "merkle"
+        ],
+        "properties": {
+          "header": {
+            "type": "string"
+          },
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "merkle": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "raw": {
+            "type": "string"
+          }
+        }
+      },
       "CreateRelayRequest": {
         "type": "object",
         "description": "Create a relay: post an (encrypted) slatepack addressed to a registered user.",
@@ -3598,8 +4344,28 @@
           }
         }
       },
+      "EigenSwapChains": {
+        "type": "object",
+        "required": [
+          "bitcoin_genesis_header",
+          "monero_genesis_hash",
+          "monero_nettype"
+        ],
+        "properties": {
+          "bitcoin_genesis_header": {
+            "type": "string"
+          },
+          "monero_genesis_hash": {
+            "type": "string"
+          },
+          "monero_nettype": {
+            "type": "string"
+          }
+        }
+      },
       "ExtensionRegisterRequest": {
         "type": "object",
+        "description": "Register a new extension wallet or re-authenticate an existing one.",
         "required": [
           "keys",
           "signed_timestamp",
@@ -3623,17 +4389,6 @@
               "$ref": "#/components/schemas/AssetPublicKey"
             },
             "description": "Public keys for each supported asset. A `btc` key is required (it is the\nidentity)."
-          },
-          "onboarding_intent": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/OnboardingIntent",
-                "description": "Import authenticates identity without establishing scan origins. Requires restore planning."
-              }
-            ]
           },
           "payment_invoice_id": {
             "type": [
@@ -3706,9 +4461,15 @@
       "FeatureCapabilities": {
         "type": "object",
         "required": [
+          "native_wow_evidence",
+          "native_ltc_evidence",
+          "native_btc_evidence",
+          "native_xmr_evidence",
           "grin_relay",
           "grin_lws",
+          "grin_retained_origin_v2",
           "prices",
+          "eth_account",
           "nostr_identity",
           "nostr_native_auth",
           "nostr_relay",
@@ -3721,6 +4482,10 @@
           "legacy_merge_v2"
         ],
         "properties": {
+          "eth_account": {
+            "type": "boolean",
+            "description": "Read-only Ethereum mainnet account snapshots."
+          },
           "feed": {
             "type": "boolean",
             "description": "Public curated Nostr feed for this instance. See `feed`."
@@ -3733,9 +4498,28 @@
             "type": "boolean",
             "description": "Grin async slatepack relay mailbox."
           },
+          "grin_retained_origin_v2": {
+            "type": "boolean",
+            "description": "Existing Grin account origins and read-only resume. Operator enables only after scanner admission."
+          },
           "legacy_merge_v2": {
             "type": "boolean",
             "description": "The hardened legacy merge: `/auth/legacy-merge` and the rotation fields\nof `/auth/extension` accept only the v2 rotation proof\n(`smirk-auth-rotate-v2|...`, which no shipped wallet's website signer\nproduces), and pick a merge source only by a proven key. A wallet sends\na rotation proof or a merge request only to a server that says true here;\nan older server accepted the v1 proof a website could phish. Needs the\ncanonical `PUBLIC_API_URL` the proof binds to."
+          },
+          "native_btc_evidence": {
+            "type": "boolean",
+            "description": "Explicit selected Bitcoin evidence/recovery transport, not observed health."
+          },
+          "native_ltc_evidence": {
+            "type": "boolean"
+          },
+          "native_wow_evidence": {
+            "type": "boolean",
+            "description": "Bounded WOW raw transaction/block evidence; no signing or deposit permit."
+          },
+          "native_xmr_evidence": {
+            "type": "boolean",
+            "description": "Explicit selected Monero evidence/watch transport, not signing authority."
           },
           "nostr_identity": {
             "type": "boolean",
@@ -3767,7 +4551,7 @@
           },
           "utxo_multi_address": {
             "type": "boolean",
-            "description": "Batch (multi-address) BTC/LTC queries: this instance serves\n`POST /wallet/utxo/{balance,utxos,history}_multi`. Off ⇒ those routes are\nnot mounted (404) and the wallet must query one address at a time."
+            "description": "Legacy hint for multi-address BTC/LTC clients. Authenticated batch reads\nremain available for discovery even when new address issuance is disabled."
           },
           "xmr_subaddr_provisioning": {
             "type": "boolean",
@@ -3879,7 +4663,7 @@
       },
       "GrinAddressUserResponse": {
         "type": "object",
-        "description": "Resolution of a bare Grin address to its owning user's routing identity.\n\nThe address→npub **bridge**: given a `grin1…` slatepack address, report\nwhether it belongs to a user registered on *this* backend and, if so, that\nuser's linked Nostr pubkey so a bare-address send can be upgraded to a\nfederated Nostr gift-wrap instead of the same-instance relay.\n\nNOTE (federation): this is a **same-instance convenience**. It can only\nresolve addresses whose owner registered their Grin key here (via `POST\n/keys`). It is *not* a federated directory — a wallet on another backend\nwon't be found. `registered: false` (a constant-shape miss, mirroring\n`GET /users/by-username`) means \"unknown to this instance\", at which point\nthe sender falls back to manual clipboard / the backend relay.",
+        "description": "Unique signature-proven slatepack address ownership, not registration metadata.\n\nUnproven, legacy, primary-key-only and ambiguous matches return unresolved.\nPublic POST /keys cannot establish slatepack ownership; website authentication\nproves a distinct primary hex key. No current public writer opens this lookup.",
         "required": [
           "registered"
         ],
@@ -3893,7 +4677,7 @@
           },
           "registered": {
             "type": "boolean",
-            "description": "Whether the address resolved to a user on this backend."
+            "description": "Whether exactly one signature-proven slatepack owner resolved."
           },
           "user_id": {
             "type": [
@@ -3938,6 +4722,82 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "GrinLwsAccountOrigin": {
+        "type": "object",
+        "description": "Read-only retained account origin. Missing accounts never become registrations.",
+        "required": [
+          "version",
+          "exists"
+        ],
+        "properties": {
+          "completed_scan_generation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "exists": {
+            "type": "boolean"
+          },
+          "scan_generation": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "scan_height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "scan_pending": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True until the current generation has proven coverage."
+          },
+          "scan_progress_height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Display position for the scan. Pending generations begin at the retained birth.",
+            "minimum": 0
+          },
+          "start_height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "GrinOriginRequest": {
+        "type": "object",
+        "description": "View material remains request-only and is never logged.",
+        "required": [
+          "rewind_hash"
+        ],
+        "properties": {
+          "rewind_hash": {
+            "type": "string"
           }
         }
       },
@@ -4004,6 +4864,13 @@
           }
         }
       },
+      "GrinRestoreMode": {
+        "type": "string",
+        "enum": [
+          "resume",
+          "height"
+        ]
+      },
       "GrinScanRequest": {
         "type": "object",
         "description": "A view-only scan request. Carries the `rewind_hash` view credential, so it\ndeliberately omits `Debug` (never logged).",
@@ -4017,7 +4884,8 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/RestoreMode"
+                "$ref": "#/components/schemas/GrinRestoreMode",
+                "description": "Explicit resume never creates or rewinds a scanner account."
               }
             ]
           },
@@ -4257,7 +5125,8 @@
           "plan",
           "amount",
           "currency",
-          "rail"
+          "rail",
+          "pay_options"
         ],
         "properties": {
           "amount": {
@@ -4269,6 +5138,13 @@
           "invoice_id": {
             "type": "string"
           },
+          "pay_options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PayOption"
+            },
+            "description": "On-chain destinations a wallet can pay from its own send screen. Empty\nwhen the processor does not list them; `pay_to` is then the way to pay."
+          },
           "pay_to": {
             "type": "string",
             "description": "Where to pay (a checkout URL or address)."
@@ -4279,6 +5155,52 @@
           "rail": {
             "type": "string",
             "description": "The rail the invoice was minted on."
+          }
+        }
+      },
+      "KernelObservation": {
+        "type": "object",
+        "required": [
+          "search_start_height",
+          "tip_height"
+        ],
+        "properties": {
+          "kernel_height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "search_start_height": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "tip_height": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "KernelRequest": {
+        "type": "object",
+        "required": [
+          "excess"
+        ],
+        "properties": {
+          "excess": {
+            "type": "string"
+          },
+          "previous_height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -4540,6 +5462,173 @@
           }
         }
       },
+      "MoneroRead": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "operation"
+            ],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "info"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "txid",
+              "operation"
+            ],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "transaction"
+                ]
+              },
+              "txid": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "height",
+              "operation"
+            ],
+            "properties": {
+              "height": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "header"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "from",
+              "to",
+              "operation"
+            ],
+            "properties": {
+              "from": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "distribution"
+                ]
+              },
+              "to": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "indices",
+              "operation"
+            ],
+            "properties": {
+              "indices": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                }
+              },
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "outputs"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation"
+            ],
+            "properties": {
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "fee"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "key_image",
+              "operation"
+            ],
+            "properties": {
+              "key_image": {
+                "type": "string"
+              },
+              "operation": {
+                "type": "string",
+                "enum": [
+                  "key_image"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "MoneroSweep": {
+        "type": "object",
+        "required": [
+          "tx_hex"
+        ],
+        "properties": {
+          "tx_hex": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "MultiActivityResponse": {
+        "type": "object",
+        "required": [
+          "asset",
+          "addresses"
+        ],
+        "properties": {
+          "addresses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddressActivity"
+            }
+          },
+          "asset": {
+            "type": "string"
+          }
+        }
+      },
       "MultiAddressRequest": {
         "type": "object",
         "description": "A batch query for several addresses of one UTXO asset. The list is bounded\nserver-side (see [`MAX_MULTI_ADDRESSES`]).",
@@ -4553,7 +5642,9 @@
             "items": {
               "type": "string"
             },
-            "description": "The addresses to query (each validated by the Electrum client)."
+            "description": "The addresses to query (each validated by the Electrum client).",
+            "maxItems": 32,
+            "minItems": 1
           },
           "asset": {
             "type": "string",
@@ -4629,6 +5720,30 @@
               "null"
             ],
             "description": "The caller's username, or `null` if they have not claimed one."
+          }
+        }
+      },
+      "NativeSwapsCapability": {
+        "type": "object",
+        "description": "Operator-declared protocol-8 transport compatibility, not trading authority.",
+        "required": [
+          "protocol_version",
+          "relay_urls"
+        ],
+        "properties": {
+          "protocol_version": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 8,
+            "minimum": 8
+          },
+          "relay_urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Explicit compatible relays; never inherited from the messaging relay.",
+            "maxItems": 3
           }
         }
       },
@@ -4815,17 +5930,6 @@
             "type": "string",
             "description": "`Nostr <base64(event)>` signed-action token proving control of the npub AND\nbinding the server nonce + the `nostr_register` purpose."
           },
-          "onboarding_intent": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/OnboardingIntent",
-                "description": "Import authenticates identity without establishing scan origins. Requires restore planning."
-              }
-            ]
-          },
           "payment_invoice_id": {
             "type": [
               "string",
@@ -4879,12 +5983,33 @@
           }
         }
       },
-      "OnboardingIntent": {
-        "type": "string",
-        "description": "Register a new extension wallet or re-authenticate an existing one.",
-        "enum": [
-          "import"
-        ]
+      "PayOption": {
+        "type": "object",
+        "description": "One on-chain way to pay an invoice: send exactly `amount` of `asset` to\n`address`. `asset` is the upper-case ticker (`BTC`, `LTC`, `XMR`, ...).",
+        "required": [
+          "asset",
+          "address",
+          "amount"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "amount": {
+            "type": "string",
+            "description": "Amount still due, as the processor's decimal string."
+          },
+          "asset": {
+            "type": "string"
+          },
+          "uri": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The processor's payment URI (BIP21 and similar), when it gives one."
+          }
+        }
       },
       "PaymentInvoiceRequest": {
         "type": "object",
@@ -5043,6 +6168,48 @@
               "null"
             ],
             "description": "RFC 3339 timestamp of the last successful refresh; `null` until the first."
+          }
+        }
+      },
+      "PrivacyReceiveCapability": {
+        "type": "object",
+        "required": [
+          "version",
+          "max_minor"
+        ],
+        "properties": {
+          "allocation_max_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "allocation_scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "allocation_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_minor": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
           }
         }
       },
@@ -5258,6 +6425,114 @@
           }
         }
       },
+      "ReceiveAdmission": {
+        "type": "object",
+        "description": "A read-only issuance grant for the wallet's current scan.",
+        "required": [
+          "asset",
+          "version",
+          "provisioned_minor_max",
+          "highest_used_minor"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          },
+          "highest_used_minor": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "provisioned_minor_max": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ReceiveCapabilities": {
+        "type": "object",
+        "properties": {
+          "btc": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UtxoReceiveCapability"
+              }
+            ]
+          },
+          "ltc": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UtxoReceiveCapability"
+              }
+            ]
+          },
+          "wow": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PrivacyReceiveCapability"
+              }
+            ]
+          },
+          "xmr": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PrivacyReceiveCapability"
+              }
+            ]
+          }
+        }
+      },
+      "ReceiveWallet": {
+        "type": "object",
+        "required": [
+          "allocation_scope",
+          "asset",
+          "address"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "allocation_scope": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "asset": {
+            "type": "string"
+          },
+          "receive_xpub": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Neutered BIP84 external branch only. The change branch is never sent."
+          },
+          "view_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "RefreshTokenRequest": {
         "type": "object",
         "required": [
@@ -5322,7 +6597,8 @@
                 "type": "null"
               },
               {
-                "$ref": "#/components/schemas/RestoreMode"
+                "$ref": "#/components/schemas/RestoreMode",
+                "description": "Explicit planning clients retain the selected mode through admission."
               }
             ]
           },
@@ -5361,7 +6637,6 @@
       },
       "RegisterResponse": {
         "type": "object",
-        "description": "A feature-enabled registration acknowledges the admitted scan origin.",
         "required": [
           "ok"
         ],
@@ -5500,25 +6775,6 @@
           }
         }
       },
-      "RestoreAssetCapability": {
-        "type": "object",
-        "required": [
-          "policy"
-        ],
-        "properties": {
-          "max_depth_days": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int32",
-            "minimum": 0
-          },
-          "policy": {
-            "type": "string"
-          }
-        }
-      },
       "RestoreCapability": {
         "type": "object",
         "description": "This instance's wallet-restore (import) policy. The wallet uses it to adapt\nits import UX — hide/grey the restore-height field under `create-only`, warn\nwhen a chosen date exceeds the bound. `max_depth_days` is present only for\nthe `bounded` policy.",
@@ -5529,17 +6785,16 @@
           "pow_max_bits"
         ],
         "properties": {
-          "assets": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "additionalProperties": {
-              "$ref": "#/components/schemas/RestoreAssetCapability"
-            },
-            "propertyNames": {
-              "type": "string"
-            }
+          "cryptonote_planning": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RestorePlanningCapability",
+                "description": "Scoped planner for enabled XMR and WOW chains when Grin uses retained origins."
+              }
+            ]
           },
           "max_depth_days": {
             "type": [
@@ -5581,19 +6836,7 @@
           }
         }
       },
-      "RestoreLimitsQuery": {
-        "type": "object",
-        "required": [
-          "asset"
-        ],
-        "properties": {
-          "asset": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
-      },
-      "RestoreLimitsResponse": {
+      "RestoreLimits": {
         "type": "object",
         "required": [
           "version",
@@ -5627,8 +6870,7 @@
             "minimum": 0
           },
           "network": {
-            "type": "string",
-            "description": "Configured mainnet scope. No claim of independent node identity verification."
+            "type": "string"
           },
           "policy": {
             "type": "string"
@@ -5656,8 +6898,8 @@
         "type": "object",
         "required": [
           "asset",
-          "network",
           "mode",
+          "network",
           "policy",
           "tip_height",
           "minimum_start_height",
@@ -5750,8 +6992,7 @@
             }
           },
           "backend_url": {
-            "type": "string",
-            "description": "Configured canonical API URL, not proof of a client's chosen alias."
+            "type": "string"
           },
           "height_unit": {
             "type": "string"
@@ -5768,13 +7009,17 @@
         "required": [
           "version",
           "deferred_import",
-          "date_selection"
+          "date_selection",
+          "privacy_view_key"
         ],
         "properties": {
           "date_selection": {
             "type": "boolean"
           },
           "deferred_import": {
+            "type": "boolean"
+          },
+          "privacy_view_key": {
             "type": "boolean"
           },
           "version": {
@@ -5789,7 +7034,8 @@
         "required": [
           "asset",
           "mode",
-          "scan_key"
+          "scan_key",
+          "view_key"
         ],
         "properties": {
           "asset": {
@@ -5808,6 +7054,10 @@
             ],
             "format": "int64",
             "minimum": 0
+          },
+          "view_key": {
+            "type": "string",
+            "description": "The private view key is forwarded to the selected scanner to read its origin."
           }
         },
         "additionalProperties": false
@@ -5945,8 +7195,7 @@
           "key_image",
           "tx_pub_key",
           "out_index",
-          "mixin",
-          "subaddr_index"
+          "mixin"
         ],
         "properties": {
           "amount": {
@@ -5966,8 +7215,15 @@
             "minimum": 0
           },
           "subaddr_index": {
-            "$ref": "#/components/schemas/SubaddrIndexDto",
-            "description": "Subaddress index of the output BEING SPENT (`(0, 0)` = primary address),\ntaken from the spend record itself.\n\nLoad-bearing for the balance: the wallet recomputes this output's key\nimage to tell a real spend from a ring decoy, and the key image depends\non the subaddress index. Without it a subaddress spend is recomputed\nagainst the primary index, the key images never match, the spend is\ndismissed as a decoy, and the amount is never subtracted - the balance\nover-reports forever. It is deliberately NOT the enclosing transaction's\n`subaddr_index`, which is the change index and would be just as wrong."
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SubaddrIndexDto",
+                "description": "Subaddress index of the output BEING SPENT (`(0, 0)` = primary address),\ntaken from the spend record itself.\n\nLoad-bearing for the balance: the wallet recomputes this output's key\nimage to tell a real spend from a ring decoy, and the key image depends\non the subaddress index. Without it a subaddress spend is recomputed\nagainst the primary index, the key images never match, the spend is\ndismissed as a decoy, and the amount is never subtracted - the balance\nover-reports forever. It is deliberately NOT the enclosing transaction's\n`subaddr_index`, which is the change index and would be just as wrong."
+              }
+            ]
           },
           "tx_pub_key": {
             "type": "string"
@@ -6300,8 +7556,7 @@
           "timestamp",
           "tx_hash",
           "rct",
-          "spend_key_images",
-          "subaddr_index"
+          "spend_key_images"
         ],
         "properties": {
           "amount": {
@@ -6336,8 +7591,15 @@
             "description": "Key images seen on-chain that may correspond to this output being spent."
           },
           "subaddr_index": {
-            "$ref": "#/components/schemas/SubaddrIndexDto",
-            "description": "Subaddress index this output was received at (`(0, 0)` = primary address)."
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SubaddrIndexDto",
+                "description": "Scanner-reported index. Absent when unknown. `(0, 0)` is the primary address."
+              }
+            ]
           },
           "timestamp": {
             "type": "string"
@@ -6477,6 +7739,45 @@
           "vout": {
             "type": "integer",
             "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "UtxoReceiveCapability": {
+        "type": "object",
+        "required": [
+          "activity_multi",
+          "max_addresses"
+        ],
+        "properties": {
+          "activity_multi": {
+            "type": "boolean"
+          },
+          "allocation_max_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "allocation_scope": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "allocation_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_addresses": {
+            "type": "integer",
             "minimum": 0
           }
         }
