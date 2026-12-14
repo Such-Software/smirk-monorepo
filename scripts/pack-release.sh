@@ -63,8 +63,10 @@ build_variant() {           # build_variant <chrome|firefox>
   local recovery_args=()
   if [[ "$variant" == chrome ]]; then
     case "$VERSION" in
+      0.3.0|0.3.1|0.3.2) ;;
       0.3.3) recovery_args+=(--v032-chrome-recovery) ;;
       0.3.4) recovery_args+=(--v034-chrome-recovery) ;;
+      *) recovery_args+=(--chrome-upgrade-recovery) ;;
     esac
   fi
   node scripts/check-public-native-product.mjs "$DIST" ${recovery_args[@]+"${recovery_args[@]}"}

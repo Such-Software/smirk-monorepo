@@ -31,6 +31,11 @@ export function checkChromeReleaseRecovery(value) {
  const funded=JSON.parse(readFileSync(new URL('../packages/core/src/internal/v033-chrome-funded-followers.json',import.meta.url),'utf8'));
  need([funded.donor,...funded.successors].some(row=>matchesChromeRecoveryTuple(row,value)),'Chrome binaries have no qualified run-21020 funded follower recovery tuple');
 }
+export function checkChromeUpgradeRecovery(value) {
+ checkChromeReleaseRecovery(value);
+ const funded=JSON.parse(readFileSync(new URL('../packages/core/src/internal/v034-chrome-funded-followers.json',import.meta.url),'utf8'));
+ need(funded.successors.some(row=>matchesChromeRecoveryTuple(row,value)),'Chrome binaries have no qualified v0.3.4 funded follower recovery tuple');
+}
 export function provenanceNativeTuple(value) {return Object.fromEntries(tupleKeys.map(key=>[key,value[key]]));}
 export function publicNativeTuple(original,walletWasmSha256,walletJavascriptSha256) {
  return {selector:original.selector,bindingsVersion:original.bindingsVersion,sourceManifestSha256:original.sourceManifest.sha256,
@@ -127,11 +132,12 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  try {
   const recoveryCheck=process.argv[3];
   need((process.argv.length===3 || process.argv.length===4) &&
-   (recoveryCheck===undefined || recoveryCheck==='--v032-chrome-recovery' || recoveryCheck==='--v034-chrome-recovery'),
+   (recoveryCheck===undefined || recoveryCheck==='--v032-chrome-recovery' || recoveryCheck==='--v034-chrome-recovery' || recoveryCheck==='--chrome-upgrade-recovery'),
    'expected staged frontend directory and optional Chrome recovery check');
   const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
   const value=checkPublicNativeProduct(process.argv[2],publicNativeEnvironment(root));
-  if(recoveryCheck==='--v034-chrome-recovery')checkChromeReleaseRecovery(value);
+  if(recoveryCheck==='--chrome-upgrade-recovery')checkChromeUpgradeRecovery(value);
+  else if(recoveryCheck==='--v034-chrome-recovery')checkChromeReleaseRecovery(value);
   else if(recoveryCheck==='--v032-chrome-recovery')checkChromeFollowerSuccessor(value);
   console.log('Verified staged public native product.');
  }

@@ -4,7 +4,7 @@ import {mkdtempSync,readFileSync,writeFileSync,mkdirSync,rmSync,symlinkSync,exis
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createHash} from 'node:crypto';
-import {assertPublicNativeProvenance,checkChromeFollowerSuccessor,checkChromeReleaseRecovery,checkPublicNativeProduct,checkPublicNativeArchive} from '../check-public-native-product.mjs';
+import {assertPublicNativeProvenance,checkChromeFollowerSuccessor,checkChromeReleaseRecovery,checkChromeUpgradeRecovery,checkPublicNativeProduct,checkPublicNativeArchive} from '../check-public-native-product.mjs';
 import {publicProvenance,writePublicNativeArchive,hash} from './public-native-fixture.mjs';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -40,6 +40,15 @@ test('v0.3.4 Chrome retains the funded follower and receipt-only transitions for
   assert.doesNotThrow(()=>checkChromeReleaseRecovery(provenance(row)));
   for(const field of Object.keys(selected))
    assert.throws(()=>checkChromeReleaseRecovery({...provenance(row),[field]:'0'.repeat(64)}),/no qualified/);
+ }
+ const current=load('v034-chrome-funded-followers.json');
+ assert.ok(current.successors.length);
+ assert.doesNotThrow(()=>checkChromeReleaseRecovery(provenance(current.donor)));
+ assert.throws(()=>checkChromeUpgradeRecovery(provenance(current.donor)),/v0.3.4 funded/);
+ for(const row of current.successors){
+  assert.doesNotThrow(()=>checkChromeUpgradeRecovery(provenance(row)));
+  for(const field of Object.keys(selected))
+   assert.throws(()=>checkChromeUpgradeRecovery({...provenance(row),[field]:'0'.repeat(64)}),/no qualified/);
  }
  const old=funds.map(provenance).find(row=>Object.keys(selected).some(key=>row[key]!==selected[key]));
  assert.ok(old);

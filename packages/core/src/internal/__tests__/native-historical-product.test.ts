@@ -1,9 +1,10 @@
 import successors from '../v032-chrome-follower-successors.json' with {type:'json'};
+import fundedV034 from '../v034-chrome-funded-followers.json' with {type:'json'};
 import fundedV033 from '../v033-chrome-funded-followers.json' with {type:'json'};
 import receiptTargets from '../v033-chrome-receipt-successors.json' with {type:'json'};
 import test from 'node:test';import assert from 'node:assert/strict';
 import {currentHistoricalFollowerSupport} from '../native-ordinary-follower-admission';
-import {sameNativeHistoricalTuple,nativeHistoricalTupleMatches,currentNativeHistoricalProduct,assertNativeHistoricalProduct,assertNativeSavedFollowerProduct,matchesV033FundedFollowerProducts,matchesV033ClaimReceiptProducts,matchesV032FundedFollowerProducts} from '../native-historical-product';
+import {sameNativeHistoricalTuple,nativeHistoricalTupleMatches,currentNativeHistoricalProduct,assertNativeHistoricalProduct,assertNativeSavedFollowerProduct,matchesV034FundedFollowerProducts,matchesV033FundedFollowerProducts,matchesV033ClaimReceiptProducts,matchesV032FundedFollowerProducts} from '../native-historical-product';
 const policy=currentHistoricalFollowerSupport('browser')!;
 const old=policy.source,fresh={...old,walletWasmDigest32:'f'.repeat(64)};
 test('retained generation supports its exact tuple and surface only, with no source data rewrite',()=>{
@@ -116,24 +117,29 @@ test('21009 BTC receipt admission requires both exact products, original Chrome 
 });
 
 
-test('run 21020 original Chrome follower archives require their exact wrapper, pair and qualified successor',()=>{
- assert.equal(fundedV033.donor.sourceCommit40,'59a2fdd57450b735597577c2a86e96143a95c421');
- assert.ok(fundedV033.successors.length>0);
- for(const row of fundedV033.successors){
+for(const [version,funded,matches,commit] of [
+ ['0.3.3',fundedV033,matchesV033FundedFollowerProducts,'59a2fdd57450b735597577c2a86e96143a95c421'],
+ ['0.3.4',fundedV034,matchesV034FundedFollowerProducts,'78d881465fd56884cbc91c988bf3668414bec9b1'],
+] as const){
+ test(version+' original Chrome follower archives require their exact wrapper, pair and qualified successor',()=>{
+ assert.equal(funded.donor.sourceCommit40,commit);
+ assert.ok(funded.successors.length>0);
+ for(const row of funded.successors){
   for(const pair of [LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets('btc','xmr')]){
    const algorithmId='BasicSwap/'+pair.id.toUpperCase()+'/follower-recovery/v1';
-   const donor={...fundedV033.donor,algorithmId},target={...row,algorithmId};
-   assert.ok(matchesV033FundedFollowerProducts('follower','browser',donor,target,pair));
+   const donor={...funded.donor,algorithmId},target={...row,algorithmId};
+   assert.ok(matches('follower','browser',donor,target,pair));
    for(const key of Object.keys(donor)){
-    assert.equal(matchesV033FundedFollowerProducts('follower','browser',{...donor,[key]:'f'.repeat(64)},target,pair),false,key);
-    if(key!=='sourceCommit40')assert.equal(matchesV033FundedFollowerProducts('follower','browser',donor,{...target,[key]:'f'.repeat(64)},pair),false,key);
+    assert.equal(matches('follower','browser',{...donor,[key]:'f'.repeat(64)},target,pair),false,key);
+    if(key!=='sourceCommit40')assert.equal(matches('follower','browser',donor,{...target,[key]:'f'.repeat(64)},pair),false,key);
    }
    for(const other of [nativePairFromAssets('ltc','xmr'),nativePairFromAssets('btc','wow')])
-    assert.equal(matchesV033FundedFollowerProducts('follower','browser',donor,target,other),false);
+    assert.equal(matches('follower','browser',donor,target,other),false);
    for(const role of ['leader','reverse-maker','reverse-requester'] as const)
-    assert.equal(matchesV033FundedFollowerProducts(role,'browser',donor,target,pair),false);
-   assert.equal(matchesV033FundedFollowerProducts('follower','desktop',donor,target,pair),false);
+    assert.equal(matches(role,'browser',donor,target,pair),false);
+   assert.equal(matches('follower','desktop',donor,target,pair),false);
    assert.throws(()=>assertNativeSavedFollowerProduct('follower','browser',donor,target,pair,false));
   }
  }
 });
+}

@@ -1,3 +1,4 @@
+import v034Funded from './v034-chrome-funded-followers.json' with {type:'json'};
 import v033Funded from './v033-chrome-funded-followers.json' with {type:'json'};
 import receiptSuccessors from './v033-chrome-receipt-successors.json' with {type:'json'};
 import successorProducts from './v032-chrome-follower-successors.json' with {type:'json'};
@@ -56,6 +57,10 @@ export function matchesV033FundedFollowerProducts(role:NativeHistoricalRole,surf
  expected:unknown,loaded:unknown,pair:NativeChainPair):boolean {
  return matchesFundedChromeFollower(role,surface,expected,loaded,pair,v033Funded.donor,v033Funded.successors);
 }
+export function matchesV034FundedFollowerProducts(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
+ expected:unknown,loaded:unknown,pair:NativeChainPair):boolean {
+ return matchesFundedChromeFollower(role,surface,expected,loaded,pair,v034Funded.donor,v034Funded.successors);
+}
 function matchesFundedChromeFollower(role:NativeHistoricalRole,surface:NativeHistoricalSurface,
  expected:unknown,loaded:unknown,pair:NativeChainPair,donor:NativeHistoricalTuple & {sourceCommit40:string},successors:readonly NativeHistoricalTuple[]):boolean {
  if(role!=='follower'||surface!=='browser'||(pair!==LEGACY_NATIVE_CHAIN_PAIR && pair!==nativePairFromAssets('btc','xmr'))
@@ -93,7 +98,8 @@ export function assertNativeSavedFollowerProduct(role:NativeHistoricalRole,surfa
  if(fundedSameProfile&&matchesV033ClaimReceiptProducts(role,surface,expected,loaded,pair)
   &&currentChromeWalletPage()&&currentNativeHistoricalProduct(role,surface,loaded,pair))return 'receipt-only';
  if(fundedSameProfile&&(matchesV032FundedFollowerProducts(role,surface,expected,loaded,pair)
-  ||matchesV033FundedFollowerProducts(role,surface,expected,loaded,pair))
+  ||matchesV033FundedFollowerProducts(role,surface,expected,loaded,pair)
+  ||matchesV034FundedFollowerProducts(role,surface,expected,loaded,pair))
   &&currentChromeWalletPage()&&currentNativeHistoricalProduct(role,surface,loaded,pair))return;
  assertNativeHistoricalProduct(role,surface,expected,loaded,pair);
 }
