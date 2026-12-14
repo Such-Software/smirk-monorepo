@@ -121,7 +121,7 @@ function outboxFixture() {
   const storage = new InMemoryStorage();
   const to = ethereumAddress(crypto.getRandomValues(new Uint8Array(64)));
   const sent: {raw: string; hash: string}[] = [];
-  const state = { estimate:{} as Record<string, unknown>, lookup:null as object|null, active:true, account:{...raw}, stage:'unknown', lose:false, wrong:false };
+  const state = { estimate:{} as Record<string, unknown>, lookup:null as object|null, active:true, account:{...raw}, stage:'unknown', fee:'0x5208', lose:false, wrong:false };
   function open() {
     return ethereumPayments({
       seed, storage, current() { if (!state.active) throw Error('locked'); },
@@ -136,7 +136,7 @@ function outboxFixture() {
         state.lookup = body;
         const mined = ['included','reverted','finalized','failed'].includes(state.stage);
         return {hash:state.wrong ? 'wrong' : sent[0]!.hash, stage:state.stage,
-          fee:mined ? '0x5208' : null, block:mined ? 444 : null};
+          fee:mined ? state.fee : null, block:mined ? 444 : null};
       },
     });
   }
@@ -159,7 +159,7 @@ test('lost relay survives restart encrypted and resends identical bytes only by 
   const disk = JSON.stringify(await storage.get(open().slot));
   for (const value of [to, saved.hash, sent[0]!.raw, saved.amount]) assert.ok(!disk.includes(value));
   await assert.rejects(open().send(review));
-  await assert.rejects(open().acknowledge(saved.hash));
+  await assert.rejects(open().acknowledge(saved));
   assert.equal(sent.length,1);
   state.lose = false;
   await open().retry(saved.hash);
@@ -168,23 +168,24 @@ test('lost relay survives restart encrypted and resends identical bytes only by 
   assert.equal(parseTransaction(sent[1]!.raw as `0x${string}`).maxFeePerGas,review.transaction.maxFeePerGas);
   state.stage = 'finalized';
   assert.equal((await open().status(saved.hash)).fee, formatEth(21000n));
-  await open().acknowledge(saved.hash);
+  await open().acknowledge(await open().status(saved.hash));
   assert.equal(await open().resume(),null);
 });
 
 test('retry rechecks receipt, including finality reached during confirmation', async () => {
   const {open,sent,state,to} = outboxFixture();
-  const {hash} = await open().send(await open().review(to,'0.001'));
+  const saved = await open().send(await open().review(to,'0.001'));
+  const {hash} = saved;
   assert.equal((await open().status(hash)).stage,'unknown');
   for (const stage of ['pending','included','reverted','finalized','failed','nonce_used','invalid']) {
     state.stage = stage;
     if (stage === 'invalid') await assert.rejects(open().retry(hash));
     else assert.equal((await open().retry(hash)).stage,stage);
-    if (!['finalized','failed','nonce_used'].includes(stage)) await assert.rejects(open().acknowledge(hash));
+    if (!['finalized','failed','nonce_used'].includes(stage)) await assert.rejects(open().acknowledge(saved));
   }
   state.wrong = true;
   state.stage = 'finalized';
-  await assert.rejects(open().acknowledge(hash));
+  await assert.rejects(open().acknowledge(saved));
   assert.equal((await open().resume())?.hash,hash);
   assert.equal(sent.length,1);
 });
@@ -265,4 +266,20 @@ test('bad or missing token balances stay unknown and cannot authorize sends', as
   state.account.balance = '0x0';
   await assert.rejects(open().send(review));
   assert.equal(sent.length,0);
+});
+
+test('a changed result or fee cannot clear a saved transfer during acknowledgement', async () => {
+  const {open,state,to,sent} = outboxFixture();
+  const {hash} = await open().send(await open().review(to,'0.001'));
+  state.stage = 'finalized';
+  const displayed = await open().status(hash);
+  for (const [stage, fee] of [['failed','0x5208'],['nonce_used','0x5208'],['finalized','0x5209']] as const) {
+    Object.assign(state,{stage,fee});
+    await assert.rejects(open().acknowledge(displayed), /result changed/);
+    assert.equal((await open().resume())?.hash,hash);
+  }
+  state.stage = 'failed';
+  await open().acknowledge(await open().status(hash));
+  assert.equal(await open().resume(),null);
+  assert.equal(sent.length,1);
 });

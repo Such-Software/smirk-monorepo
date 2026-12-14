@@ -24,7 +24,7 @@ import { atomicToText, parseAmount } from '../format';
 import { makerSettlementContext, makerSweepFeeCap } from '../native-maker-settlement-policy';
 
 import { EigenPrivateMakerPanel, EigenRegtestPanel } from '../eigenswap-regtest-panel';
-import { EigenMakerInventory, EigenQuotePanel } from '../eigenswap-quote-panel';
+import { EigenMakerInventory, EigenQuotePanel, hasEigenQuotes } from '../eigenswap-quote-panel';
 import { EigenRecoveryPanel } from '../eigenswap-recovery-panel';
 import type { EigenCheckpointReader } from '../eigenswap-checkpoint';
 
@@ -327,6 +327,10 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const defaultBrowsePay = !props.takerAuthoringAvailable && props.reverseRequesterAvailable ? 'utxo' : 'privacy';
  const defaultMakerPay = props.availability.state === 'unavailable' && props.reverseMakerAvailable ? 'privacy' : 'utxo';
  const pays = props.draft.pay ?? (section === 'browse' ? defaultBrowsePay : defaultMakerPay);
+ const showEigen = section === 'browse' && !tradeFixed && !unlocking && hasEigenQuotes();
+ const eigenPair = pair.id === 'btc-xmr' && pays === 'utxo';
+ const [openEigen, setOpenEigen] = useState(false);
+ useEffect(() => { if (!showEigen || !eigenPair) setOpenEigen(false); }, [showEigen, eigenPair]);
  const direction=(section==='browse'?pays==='privacy':pays==='utxo')?'ltc-for-wow' as const:'wow-for-ltc' as const;
  const effectiveDirection=view?.reverseMaker||view?.reverseRequester||view?.reverseLeader?'wow-for-ltc':section==='browse'&&view?.taker?'ltc-for-wow':direction;
  const [linkedOffer,setLinkedOffer]=useState<LinkedOffer|null>(null);
@@ -437,7 +441,14 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   {section!=='saved'&&tradeFixed&&<p data-testid="native-trade-summary" class="native-swap-card">You pay <strong>{fixedPay}</strong> · You receive <strong>{fixedReceive}</strong></p>}
   {section==='my-offers' && pair.id==='btc-xmr' && pays==='privacy' && !tradeFixed && !unlocking && props.eigenRecovery &&
     <Fragment key={props.eigenRecovery.walletId}><EigenMakerInventory read={props.eigenRecovery.availableMoneroFunding} /><EigenPrivateMakerPanel recovery={props.eigenRecovery} /></Fragment>}
-  {section==='browse'&&pair.id==='btc-xmr'&&pays==='utxo'&&!tradeFixed&&!unlocking&&<><EigenQuotePanel key={props.eigenRecovery?.walletId ?? 'locked'} funding={props.eigenRecovery?.availableBitcoinFunding} reader={props.eigenRecovery} /><EigenRegtestPanel key={props.eigenRecovery?.walletId ?? 'unbound'} recovery={props.eigenRecovery} /></>}
+  {showEigen && !eigenPair && <Button variant="secondary" testid="eigen-choose-pair"
+    disabled={Boolean(view?.busy || reverseActive || !props.draftScope)}
+    onClick={() => {
+      cancelScan();
+      setOpenEigen(true);
+      props.onDraftPatch(props.draftScope, {field:'pair', value:'btc-xmr', pay:'utxo'});
+    }}>Choose BTC → XMR for EigenSwap over Tor</Button>}
+  {section==='browse'&&eigenPair&&!tradeFixed&&!unlocking&&<><EigenQuotePanel initiallyOpen={openEigen} key={props.eigenRecovery?.walletId ?? 'locked'} funding={props.eigenRecovery?.availableBitcoinFunding} reader={props.eigenRecovery} onSaved={()=>{cancelScan();void navigate('swap/native/saved');}} /><EigenRegtestPanel key={props.eigenRecovery?.walletId ?? 'unbound'} recovery={props.eigenRecovery} /></>}
   {message && <p role="alert">{message}</p>}
   {view?.privateDepositObservation&&<textarea data-testid="native-p8-deposit-observation" readOnly value={JSON.stringify(view.privateDepositObservation)} rows={5}/>}
   {unlocking ? <div data-testid="native-full-unlock"><p>{extendMode?`Enter your password to keep the wallet unlocked while this swap runs (about ${Math.ceil((nativePairCompletionBudgetSeconds(pair)+1800)/3600)} hours). It locks again after that.`:'A normal wallet unlock is required here. This replaces scoped custody; it does not start or resume a swap.'}</p>
@@ -448,7 +459,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     const fee=action==='prepare-settlement'?parseAmount(pair.privacy,sweepFee):undefined;if(action==='prepare-settlement'&&(fee===null||fee===undefined||fee<=0n))return;
     report(invoke(manager=>manager.requestReverseLeader(action,{scopeKey:view.scopeKey,revision:view.revision},id,fee?.toString())));}} />
     :view?.reverseRequester?<NativeReverseRequesterPanel view={view.reverseRequester} sourceAvailable={view.reverseAvailability.requester} onAction={(action,id)=>{if(view)report(invoke(manager=>manager.requestReverseRequester(action,{scopeKey:view.scopeKey,revision:view.revision},id)));}} />
-    :<div class="native-offer-browser"><h2>Offers</h2>
+    :<div class="native-offer-browser"><h2>{showEigen && eigenPair ? 'Relay offers' : 'Offers'}</h2>
      {view?.offerScan !== 'scanning' && <Button testid="reverse-browse-scan" disabled={!pairQualified||!props.reverseRequesterAvailable||!swapWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||Boolean(view?.busy||view?.maker||view?.taker||view?.reverseMaker)} onClick={()=>{if(!props.reverseRequesterAvailable||!swapWalletReady||!props.onScanReverseOffers||!props.draft.relays.length||view?.busy||view?.maker||view?.taker||view?.reverseMaker)return;cancelScan();const controller=new AbortController();scanAbort.current=controller;report(()=>props.onScanReverseOffers!(props.draft.relays,controller.signal));}}>Find offers</Button>}
      {view?.offerScan==='scanning' && <Button variant="secondary" disabled={view.busy} onClick={()=>report(invoke(manager=>manager.stopOfferScan()))}>Stop search</Button>}
      <OfferSearchStatus state={view?.offerScan} count={view?.reverseOffers.length ?? 0}/>
@@ -456,7 +467,9 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
      <label>Offer relays (one per line)<textarea style={relayStyle} rows={2} data-testid="reverse-browse-relays" value={props.draft.relays.join('\n')} maxLength={BASICSWAP_MAX_RELAYS * 2048 + BASICSWAP_MAX_RELAYS - 1} disabled={view?.busy} onInput={event=>{const lines=event.currentTarget.value.split('\n');if(alive.current&&latest.current===props&&lines.length<=BASICSWAP_MAX_RELAYS&&lines.every(line=>line.length<=2048))props.onDraftPatch(props.draftScope,{field:'relays',value:Object.freeze(lines)});}} /></label>
       {!props.draft.relays.length&&<p role="status">No compatible swap relay is selected. Enter one here before scanning.</p>}
      </div></details>
-     {!props.reverseRequesterAvailable&&<p role="status">This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.</p>}
+     {!props.reverseRequesterAvailable && <p role="status">{showEigen && eigenPair
+       ? 'Relay offers are unavailable. Open EigenSwap above to check a maker’s quote over Tor.'
+       : 'This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.'}</p>}
      {props.reverseRequesterAvailable&&!swapWalletReady&&<p role="status">Use a fully unlocked persistent wallet with more than {Math.ceil(nativePairCompletionBudgetSeconds(pair)/60)} minutes remaining.</p>}
      {props.reverseRequesterAvailable&&props.availability.state==='needs-full-unlock'&&<Button variant="secondary" onClick={startUnlock}>Unlock fully</Button>}
      {props.reverseRequesterAvailable&&props.availability.state==='needs-persistent-window'&&<Button variant="secondary" onClick={()=>report(props.onOpenPersistent)}>Open persistent wallet</Button>}

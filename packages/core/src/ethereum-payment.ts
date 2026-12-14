@@ -152,9 +152,11 @@ export function ethereumPayments({storage, seed, current, post}: Context) {
       if (result.stage !== 'unknown') return result;
       return relay(await existing(hash));
     },
-    async acknowledge(hash: string) {
-      const {stage} = await status(hash);
+    async acknowledge(displayed: EthPayment) {
+      const {stage, fee} = await status(displayed.hash);
       if (stage !== 'finalized' && stage !== 'failed' && stage !== 'nonce_used') throw Error('Not finalized.');
+      // Never dismiss a different outcome from the one the user reviewed.
+      if (stage !== displayed.stage || fee !== displayed.fee) throw Error('ETH result changed.');
       current();
       await storage.remove(slot);
       if (await read()) throw Error('ETH checkpoint still present.');

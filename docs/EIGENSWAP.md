@@ -1,6 +1,6 @@
 # Eigenwallet XMR/BTC swap interoperability
 
-> Status: private-chain Desktop maker and taker settlement · Updated 2026-12-06 · Applies to: Smirk desktop and extension clients
+> Status: private-chain Desktop maker and taker settlement · Updated 2026-12-13 · Applies to: Smirk desktop and extension clients
 
 This document covers taking XMR/BTC offers from eigenwallet makers and making
 Smirk discoverable to eigenwallet takers on the same network. The behavioral specification
@@ -8,7 +8,7 @@ lives in [`eigenswap/spec/`](eigenswap/spec/README.md).
 [Outbound streams](TRANSPORTS.md) owns how the wallet reaches a maker.
 [Peer-to-peer swaps](P2P_SWAPS.md) owns the shared interaction and recovery
 contract. The private-chain Desktop build runs both roles against the reference
-5.0.4 peer. Public wallet execution and offline deadline monitoring remain open.
+5.0.4 peer. Mainnet settlement and offline deadline monitoring remain unverified.
 
 ## Decisions
 
@@ -106,14 +106,26 @@ observes on the wire.
 - Bitcoin transaction building (`crates/btc-ext`).
 - Durable swap storage, leases, the recovery file and consent dialogs.
 
-## Desktop quote inspection
+## Desktop BTC to XMR swaps
 
-In Smirk Desktop, enable Tor in Settings. Open **Peer-to-peer swaps → Browse**,
-select BTC to pay and XMR to receive, then open **Check an eigenswap quote**.
-Paste the maker multiaddress and peer ID from your maker listing. Smirk
-authenticates that peer and displays its quoted price, BTC range and refund
-deposit ratio. Quote inspection has no direct network fallback and cannot
-start or fund a trade.
+The trading flow is experimental. Our end-to-end settlement tests use the
+separate private-chain build described below. The offline video demonstrates
+the Desktop interface with simulated responses.
+
+Enable Tor in Desktop Settings. Open **Peer-to-peer swaps → Browse** and
+choose BTC to pay and XMR to receive. Expand **EigenSwap**, enter the maker
+multiaddress and peer ID, then select **Check quote over Tor**. This checks
+the peer, price, limits and deposit. There is no direct network fallback.
+
+With an unlocked wallet and a supported connection, enter the BTC amount
+and lock fee in satoshis, then choose **Review swap**. Verify the network,
+maker, amounts, fees, deposit at risk and refund deadlines. **Confirm lock**
+authorizes the Bitcoin lock. The XMR sweep fee reduces the final payout.
+
+Keep Desktop unlocked and the swap open. Save an encrypted recovery file.
+Your seed alone cannot restore the swap. If submission is uncertain, open
+**Saved swaps → Saved EigenSwaps** and choose **Open swap** for the original
+order before considering another trade. Closing Desktop stops monitoring.
 
 ## Desktop checkpoint inspection
 
@@ -121,8 +133,7 @@ With the wallet fully unlocked, select **Saved swaps → Saved eigenswaps** to
 verify an encrypted engine checkpoint and preview its saved stage and agreed
 amounts. **Restore this swap** writes the verified archive to the wallet
 store. On macOS, choosing a folder enables checkpoint copies for that desktop
-session. These operations work offline. Live wallet execution and monitoring
-remain pending.
+session. Checking the file offline does not establish current chain state.
 
 A native producer uses `eigenswap_core::checkpoint::wallet_key` and
 `checkpoint::seal` with the same wallet and the swap's durable record, state
@@ -153,8 +164,8 @@ to resume transaction submission under the same approved terms. The test payout 
 
 This flow is available only with `eigen-regtest` and
 `packages/desktop/src-tauri/tauri.eigen-regtest.conf.json`. The regtest app
-uses a separate local profile. Release builds provide quote and checkpoint
-inspection.
+uses a separate local profile. The release build excludes these private-chain
+controls.
 
 ## Private-chain Desktop maker offers
 

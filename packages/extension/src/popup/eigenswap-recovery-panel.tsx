@@ -1,11 +1,11 @@
 import { EigenRegtestPanel } from './eigenswap-regtest-panel';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { EigenCheckpointReader, EigenFolderStatus, SavedEigenTrade, VerifiedEigenFile } from './eigenswap-checkpoint';
-import { atomicToText } from './format';
+import { EigenProgress, EigenSummary, useEigenSettlement } from './eigenswap-journey';
 
 export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
   const [ids, setIds] = useState<string[]>([]);
-  const [trade, setTrade] = useState<SavedEigenTrade | null>(null);
+  const [selected, setTrade] = useState<SavedEigenTrade | null>(null);
   const [folder, setFolder] = useState<EigenFolderStatus | null>(null);
   const [verifiedFile, setVerifiedFile] = useState<VerifiedEigenFile | null>(null);
   const [chainRead,setChainRead]=useState<{id:string;message:string}|null>(null);
@@ -13,22 +13,10 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   useEffect(() => () => { generation.current++; }, []);
-  const resumeId=trade?.ordinary_execution && !trade.terminal ? trade.swap_id : undefined;
-  useEffect(()=>{
-    if(!resumeId)return;
-    let active=true;
-    let timer:ReturnType<typeof setTimeout>|undefined;
-    async function poll(){
-      try{
-        const current=await reader.resumeOrdinary(resumeId!);
-        if(active){setTrade(current);setError('');if(!current.terminal)timer=setTimeout(poll,2000);}
-      }catch{
-        if(active){setError('Waiting for the wallet nodes and maker. Your swap is saved.');timer=setTimeout(poll,8000);}
-      }
-    }
-    void poll();
-    return ()=>{active=false;clearTimeout(timer);};
-  },[resumeId,reader.walletId]);
+  const [open, setOpen] = useState(false);
+  const resumeId = open && !verifiedFile && selected?.ordinary_execution && !selected.terminal ? selected.swap_id : undefined;
+  const status = useEigenSettlement(reader, resumeId);
+  const trade = status?.trade ?? selected;
   async function run(work: () => Promise<void>) {
     if (busy) return;
     const token = generation.current;
@@ -37,14 +25,25 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
     catch (e) { if (token === generation.current) setError(e instanceof Error ? e.message : 'The saved swap could not be verified.'); }
     finally { if (token === generation.current) setBusy(false); }
   }
-  return <details class="native-swap-card" onToggle={e => {
+  return <details class="native-swap-card eigen" data-testid="eigen-recovery" onToggle={e => {
+    setOpen(e.currentTarget.open);
     if (e.currentTarget.open) void run(async () => {
       setIds(await reader.list());
       if (reader.folder) setFolder(await reader.folder('status'));
     });
   }}>
-    <summary>Saved eigenswaps · BTC to XMR</summary>
-    <p>Inspect a Smirk eigenswap engine checkpoint. Open a saved swap to inspect its recovery details.</p>
+    <EigenSummary saved/>
+    <div class="eigen-stack">
+    <p>Opening an active swap resumes approved transactions. Keep this panel open until settlement.</p>
+    {open && !busy && !error && !ids.length && <p>No saved swaps on this wallet.</p>}
+    <div class="eigen-actions" role="group" aria-label="Saved swaps">
+      {ids.map(id => <button type="button" key={id} disabled={busy} onClick={() => {
+        void run(async () => {
+          setTrade(null); setVerifiedFile(null); setChainRead(null);
+          setTrade(await reader.read(id));
+        });
+      }}>Open swap {id.slice(0, 8)}…{id.slice(-4)}</button>)}
+    </div>
     {reader.folder && <details>
       <summary>Backup folder{folder?.needsAttention ? ' · Check folder' : ''}</summary>
       <p>{folder?.enabled
@@ -61,19 +60,18 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
         setFolder(await reader.folder!('retry'));
       })}>Retry copy</button></p>}
     </details>}
-    {ids.map(id => <button type="button" key={id} disabled={busy} onClick={() => {
-      void run(async () => { setVerifiedFile(null); setTrade(await reader.read(id)); });
-    }}>Open swap {id.slice(0, 8)}…{id.slice(-4)}</button>)}
-    <label>Check a backup file <input type="file" disabled={busy} onChange={e => {
+    <label>Check a backup file <input data-testid="eigen-file" type="file" disabled={busy} onChange={e => {
       const file = e.currentTarget.files?.[0]; e.currentTarget.value = '';
       if (file) void run(async () => {
-        setVerifiedFile(null); setTrade(null);
+        setVerifiedFile(null); setTrade(null); setChainRead(null);
         const preview = await reader.verify(file);
         setTrade(preview.trade); setVerifiedFile(preview);
       });
     }}/></label>
-    {trade && <div role="status">
-      <p>Saved stage · {trade.stage.replace(/-/g, ' ')}</p>
+    {trade && <div class="eigen-stack">
+      <EigenProgress trade={trade} preview={!!verifiedFile}/>
+      {status?.error && <p role="alert">{status.error}</p>}
+      <p>Swap ID<code>{trade.swap_id}</code></p>
       {trade.funding_recovery && <>
         <p>Bitcoin lock ({trade.funding_recovery.network}) · <code>{trade.funding_recovery.txid}</code></p>
         {['Mainnet','Regtest'].includes(trade.funding_recovery.network) && trade.funding_recovery.spends && !verifiedFile && <>
@@ -88,11 +86,11 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
         </>}
         <p>Monero payout · <code>{trade.funding_recovery.payout}</code></p>
       </>}
-      <p>Agreed locks · {atomicToText(trade.btc_lock_sat, 'btc')} BTC for {atomicToText(trade.xmr_lock_piconero, 'xmr')} XMR before sweep fees.</p>
+      {!verifiedFile && !trade.terminal && !trade.ordinary_execution && <p>Check the original Desktop profile for the execution record. This view shows the saved state.</p>}
     </div>}
-    {trade && !trade.terminal && !verifiedFile && <EigenRegtestPanel key={trade.swap_id} recovery={reader} savedId={trade.swap_id} />}
+    {trade && !trade.ordinary_execution && !trade.terminal && !verifiedFile && <EigenRegtestPanel key={trade.swap_id} recovery={reader} savedId={trade.swap_id} />}
     {verifiedFile && <div>
-      <p role="status">Backup verified for this wallet.</p>
+      <p role="status">Backup verified for this wallet. Check current chain activity before restoring. Restoration can resume approved transactions.</p>
       <button type="button" disabled={busy} onClick={() => void run(async () => {
         const restored = await verifiedFile.restore();
         setTrade(restored); setVerifiedFile(null); setIds(await reader.list());
@@ -100,5 +98,6 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
       })}>Restore this swap</button>
     </div>}
     {error && <p role="alert">{error}</p>}
+    </div>
   </details>;
 }

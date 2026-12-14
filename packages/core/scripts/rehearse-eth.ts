@@ -53,12 +53,12 @@ async function run() {
     await request('include', {});
     const included = await open().status(hash);
     assert(included.stage === 'included' && included.fee);
-    await assert.rejects(open().acknowledge(hash), /Not finalized/);
+    await assert.rejects(open().acknowledge(included), /Not finalized/);
     await request('finalize', {});
     const final = await open().retry(hash);
     assert(final.stage === 'finalized' && final.fee === included.fee);
     assert.equal(broadcasts, 1);
-    await open().acknowledge(hash);
+    await open().acknowledge(final);
     assert.equal(await open().resume(), null);
     await request('verify', {hash, fee: '0x' + parseEth(final.fee).toString(16)});
   } finally {

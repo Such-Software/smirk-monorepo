@@ -10,6 +10,35 @@ below. It excludes the ordinary backend-dependent browser suite, packaged-wallet
 release suite and live financial lanes. Historical GitHub E2E workflows are not
 evidence that the current release passed integration.
 
+## Desktop EigenSwap
+
+Run `node packages/e2e/demo/eigenswap.mjs --check` for the offline quote,
+review, cancellation, uncertain relay and settlement screens. Run
+`node packages/e2e/demo/eigenswap-layout.mjs` to check keyboard interaction,
+hit targets and recovery across themes and window sizes. The layout test
+also checks that previewing a file does not start settlement.
+
+Use `node packages/e2e/demo/eigenswap.mjs --capture` for a labeled simulation
+with the real controls. The recorder accepts no wallet or network input.
+It uses fixed examples and checks each frame before recording. The video
+does not establish that a trade settled. Check the maker and taker against
+the [private chains](../../docs/EIGENSWAP.md) separately.
+
+## Previous release upgrade
+
+Run from a client checkout with the 0.3.5 commit available locally.
+
+```sh
+node packages/e2e/scripts/privacy-unsigned.mjs --upgrade-from /path/to/smirk-wallet-chrome-v0.3.5.zip /path/to/unpacked-0.3.6
+```
+
+The script checks the published ZIP digest and loads the matching historical
+source for fault injection. For each interruption it closes Chromium, replaces
+the extension at the same path, checks the extension ID and both runtime
+versions, and repeats the recovery checks below. It deletes only its temporary
+profiles and copies. A wrong archive, missing source or unchanged version fails
+the test. See [Ethereum upgrade and recovery](ETHEREUM.md) for the Anvil run.
+
 ## Packaged themes
 
 Run `npm run test:packaged-themes -w @smirk/e2e` on a built Chrome extension.

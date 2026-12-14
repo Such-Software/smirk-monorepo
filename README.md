@@ -1,6 +1,6 @@
 # Smirk Monorepo
 
-> Status: stable · Updated 2026-09-27 · Applies to: Smirk client source
+> Status: stable · Updated 2026-12-13 · Applies to: Smirk client source
 
 Open-source client code for the Smirk multi-currency wallet: Rust crates for chain-specific cryptography, a wasm-bindgen wrapper, and the TypeScript packages that power the browser extension and the desktop app.
 
@@ -9,7 +9,7 @@ Start with [the documentation map](docs/README.md), [build instructions](docs/BU
 
 ## Status
 
-The desktop and browser extension source targets the v0.3.4 release.
+The desktop and browser extension source targets the v0.3.6 release.
 
 | Component | Status |
 |---|---|
@@ -84,8 +84,14 @@ phrases use a different format.
 
 When the selected backend advertises ETH support, the Ethereum row opens a
 separate screen. Checking the balance shares the address with that server.
-The offline WASM signer supports simple mainnet transfers for testing.
-Sending and receipt tracking are still under development.
+ETH, USDC, USDT and DAI payments require a server that advertises transfer
+support. The wallet stores the signed transaction before submission. Reopen
+the same account to check its receipt if the response is lost. See the
+[isolated upgrade test](packages/e2e/ETHEREUM.md) for the tested scope.
+
+Desktop includes an experimental [BTC-to-XMR EigenSwap](docs/EIGENSWAP.md)
+flow. Settlement and refunds have been exercised on private chains. Live
+settlement and unattended recovery are unverified.
 
 ## Build
 

@@ -1,0 +1,62 @@
+/* Shared by Desktop's direct maker flow and the saved checkpoint view. */
+.native-swap-card.eigen {
+  container-type: inline-size;
+  font-size: 15px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  --eigen-line: var(--smirk-border-strong, var(--smirk-border, #535358));
+  --eigen-tint: color-mix(in srgb, var(--smirk-accent) 10%, var(--smirk-bg));
+  --eigen-radius: var(--smirk-radius, 8px);
+}
+.native-swap-card.eigen[open] { border-color: var(--smirk-accent); }
+.eigen *, .eigen *::before, .eigen *::after { min-width: 0; box-sizing: border-box; }
+.native-swap-card.eigen :is(h2, p) { margin: 0; }
+.native-swap-card.eigen summary { min-height: 44px; }
+.eigen > summary { list-style: none; display: flex; align-items: center; gap: 10px; }
+.eigen > summary::-webkit-details-marker { display: none; }
+.eigen > summary::after {
+  content: ''; width: 9px; height: 9px; margin: 0 8px 4px auto; flex-shrink: 0;
+  border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg);
+}
+.eigen[open] > summary::after { transform: rotate(225deg); margin-block: 5px 0; }
+.eigen-brand, .eigen-actions, .eigen-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+}
+.eigen-brand strong { font-size: 18px; }
+.eigen-coins { display: inline-flex; flex-shrink: 0; }
+.eigen-coins img { border-radius: 50%; box-shadow: 0 0 0 2px var(--smirk-bg-elevated, var(--smirk-bg)); }
+.eigen-coins img + img { margin-left: -6px; }
+.eigen-row { justify-content: space-between; }
+.eigen-stack, .eigen-columns, .eigen-steps, .eigen-amount {
+  display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr);
+}
+.eigen-stack:focus { outline: none; }
+.eigen-steps { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; font-size: 14px; }
+.eigen-steps span { border-top: 4px solid var(--eigen-line); padding-top: 5px; }
+.eigen-steps span[data-active="true"] { border-color: var(--smirk-accent); }
+.eigen-steps [aria-current] { font-weight: 750; }
+.eigen-amount, .eigen-status {
+  gap: 2px; padding: 14px; border-radius: var(--eigen-radius); background: var(--eigen-tint);
+}
+.eigen-amount strong { font-size: 22px; line-height: 1.3; }
+.eigen-status { border-inline-start: 4px solid var(--smirk-accent); }
+.eigen-status[data-settled="true"] { border-inline-start-color: var(--smirk-positive); }
+.eigen-stack.eigen-terms { gap: 6px; }
+.eigen-terms > .eigen-row:nth-child(2) { padding-bottom: 8px; border-bottom: 1px solid var(--eigen-line); }
+.eigen code { display: block; margin-block: 4px; font-size: 14px; overflow-wrap: anywhere; user-select: all; }
+.eigen-note, .eigen [role="alert"] { padding: 10px 12px; border-radius: var(--eigen-radius); border: 1px solid var(--eigen-line); }
+.eigen [role="alert"] { border-color: var(--smirk-negative, currentColor); }
+.native-swap-card.eigen button {
+  font: inherit; font-weight: 650; color: inherit; background: var(--smirk-bg); cursor: pointer;
+  border-radius: var(--eigen-radius); border: 1px solid var(--eigen-line); margin: 0;
+}
+.eigen .eigen-actions button { flex: 1 1 150px; }
+.native-swap-card.eigen button.eigen-primary {
+  flex-grow: 2; color: var(--smirk-accent-fg, #fff); background: var(--smirk-accent); border-color: transparent;
+}
+.native-swap-card.eigen button:hover:enabled { border-color: currentColor; }
+.native-swap-card.eigen button:disabled { cursor: not-allowed; opacity: .6; }
+@container (min-width: 460px) {
+  .eigen-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .eigen-amount strong { font-size: 24px; }
+}

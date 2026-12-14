@@ -15,6 +15,11 @@ the public `smirk-backend-core` repo and aren't echoed here.
 
 ## [Unreleased]
 
+- In Desktop, review a BTC-to-XMR EigenSwap over Tor. Check the maker, total Bitcoin cost, deposit and refund deadlines before confirming. Reopen a saved swap to follow settlement or check an uncertain lock.
+- Ethereum keeps the payment saved if the result or fee changes while you acknowledge it. Sending ETH, USDC, USDT or DAI requires a transfer-enabled server.
+
+## [0.3.5]
+
 - Reopen an interrupted Monero or Wownero payment and release an unsigned reservation after reselecting the same server. Signed payments stay protected.
 - Home and Settings fit the browser popup across all 12 themes. Game Boy uses pixel lettering for headings and tabs. Monero has copper rings and Wownero has a pink and gold sunset.
 - Choose a balance equivalent in another currency or turn it off. New wallets can use a 24-word recovery phrase. The default remains 12 words.

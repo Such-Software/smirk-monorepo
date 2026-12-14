@@ -1,0 +1,157 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { h, render } from 'preact';
+import { act } from 'preact/test-utils';
+import { buttonsByText, byTestId, click, installMiniDom, miniDocument, type MiniElement } from '../../../../ui/src/components/__tests__/mini-dom';
+import type { EigenCheckpointReader, SavedEigenTrade } from '../eigenswap-checkpoint';
+import { depositNotice, eigenEstimate } from '../eigenswap-quote-panel';
+import { EigenProgress, EigenReview } from '../eigenswap-journey';
+import { EigenRecoveryPanel } from '../eigenswap-recovery-panel';
+
+const quote = {makerPeer:'maker', priceSatPerXmr:'300000', minSat:'10000', maxSat:'100000000', depositRatio:'0.01'};
+const saved: SavedEigenTrade = {
+  version: 1, swap_id: 'ab'.repeat(16), stage:'checking-lock-broadcast', terminal:false, ordinary_execution:true,
+  btc_lock_sat:'1000000', xmr_lock_piconero:'2500000000000',
+};
+
+test('BTC decimal preview matches the coordinator integer floor and rejects out-of-range amounts and fractional fees', () => {
+  assert.match(depositNotice('0.01'), /1%/);
+  assert.match(depositNotice('0.000001'), /0\.0001%/);
+  assert.match(depositNotice('0'), /No deposit/);
+  const estimate = eigenEstimate(quote, '0.01000001', '300');
+  assert.equal(estimate.issue, '');
+  assert.equal(estimate.principal, 1000001n);
+  assert.equal(estimate.xmr, 3333336666666n);
+  for (const amount of ['0', '0.00009999', '0.010000001', '1.01', '1e-2', '-1']) assert.ok(eigenEstimate(quote, amount, '1').issue);
+  for (const fee of ['0', '0.5', '1e4', '-1', '', '9007199254740992']) assert.ok(eigenEstimate(quote, '0.1', fee).issue);
+});
+
+test('final review shows total without double-counting the deposit or alternate path fees and uses the installed network', () => {
+  const teardown = installMiniDom();
+  const root = miniDocument.createElement('div');
+  const answers: boolean[] = [];
+  try {
+    for (const network of ['Mainnet', 'Regtest'] as const) {
+      act(() => render(h(EigenReview, {
+        network, maker: 'maker identity', decide: answer => answers.push(answer),
+        terms:{action:'approve', txid:'simulation', principal:'1000000', xmr:'2500000000000', deposit:'10000',
+          fee:'500', redeemFee:'350', refundFee:'360', earlyRefundFee:'340', punishFee:'330'},
+      }), root as unknown as Element));
+      assert.match(root.textContent, /0.010005 BTC/);
+      assert.match(root.textContent, /2.5 XMR/);
+      assert.ok(root.textContent.includes(network));
+      assert.ok(root.textContent.includes('maker identity'));
+      assert.ok(root.textContent.includes(network === 'Mainnet' ? '30 Bitcoin blocks' : '106 Bitcoin blocks'));
+      for (const fee of [350,360,340,330,500,10000]) assert.ok(root.textContent.includes(fee.toLocaleString('en-US') + ' sat'));
+    }
+    assert.deepEqual(answers, []);
+    click(byTestId(root, 'eigen-decline')!);
+    assert.deepEqual(answers, [false]);
+  } finally { render(null, root as unknown as Element); teardown(); }
+});
+
+test('a terminal snapshot is not proof of payout and a partial refund is never shown as final', () => {
+  const teardown = installMiniDom();
+  const root = miniDocument.createElement('div');
+  try {
+    for (const [stage, terminal, label] of [
+      ['checking-maker-payment',false,'Verifying'], ['cancel-due',false,'cancellation is due'],
+      ['partial-refund-sent',false,'Waiting for partial refund'], ['refunded',true,'Bitcoin refund confirmed'],
+      ['punished',false,'Bitcoin lost'], ['future-stage',true,'Unknown swap stage'], ['complete',true,'XMR payout confirmed'],
+    ] as const) {
+      act(() => render(h(EigenProgress, {trade:{...saved, stage, terminal}}), root as unknown as Element));
+      assert.ok(root.textContent.includes(label));
+      assert.equal(root.textContent.includes('XMR payout confirmed'), stage === 'complete');
+      assert.equal(!!byTestId(root, 'eigen-receipt'), terminal);
+    }
+  } finally { render(null, root as unknown as Element); teardown(); }
+});
+
+function dispatch(element: MiniElement, type: string) {
+  for (const [name, handlers] of element.listeners) {
+    if (name.toLowerCase() !== type) continue;
+    for (const handler of handlers) handler.call(element, {type:name, currentTarget:element, target:element,
+      defaultPrevented:false, preventDefault(){}, stopPropagation(){}});
+  }
+}
+
+test('backup inspection is read-only even for an executable trade and a late poll cannot replace the preview', async () => {
+  const teardown = installMiniDom();
+  const root = miniDocument.createElement('div');
+  const calls: string[] = [];
+  const preview = {...saved, stage:'awaiting-cancel'};
+  let release!: (trade: SavedEigenTrade) => void;
+  const reader = {
+    walletId:'fixture',
+    async list() { return [saved.swap_id]; },
+    async read() { return saved; },
+    async verify() { return {trade:preview, restore:async () => { calls.push('restore'); return preview; }}; },
+    async resumeOrdinary() {
+      calls.push('resume');
+      if (calls.length === 1) return new Promise<SavedEigenTrade>(resolve => { release = resolve; });
+      return {...saved, stage:'refunded', terminal:true};
+    },
+  } as unknown as EigenCheckpointReader;
+  try {
+    act(() => render(h(EigenRecoveryPanel, {reader}), root as unknown as Element));
+    const panel = byTestId(root, 'eigen-recovery')!;
+    await act(async () => { Object.assign(panel, {open:true}); dispatch(panel,'toggle'); });
+    const settle = () => act(() => new Promise<void>(resolve => setTimeout(resolve, 0)));
+    await settle();
+    await act(async () => { assert.ok(click(buttonsByText(root, /Open swap/)[0]!)); });
+    await settle();
+    assert.deepEqual(calls, ['resume']);
+    const input = byTestId(root, 'eigen-file')!;
+    await act(async () => { Object.assign(input, {files:[{}]}); dispatch(input,'change'); });
+    await settle();
+    await act(async () => { release({...saved, stage:'complete', terminal:true}); });
+    assert.match(root.textContent, /Backup preview/);
+    assert.match(root.textContent, /cancellation window/);
+    assert.doesNotMatch(root.textContent, /XMR payout confirmed/);
+    assert.deepEqual(calls, ['resume']);
+    await act(async () => { click(buttonsByText(root, /Restore this swap/)[0]!); });
+    await settle();
+    assert.deepEqual(calls, ['resume','restore','resume']);
+    assert.match(root.textContent, /Bitcoin refund confirmed/);
+  } finally { render(null, root as unknown as Element); teardown(); }
+});
+
+test('Browse exposes EigenSwap only with the Desktop reader and selects the correct pair without contacting a maker', async () => {
+  const { InMemoryStorage, SessionStateStore, RouteController } = await import('@smirk/core');
+  const { StateProvider } = await import('@smirk/ui');
+  const { NativeSwapRoute } = await import('../routes/native-swap');
+  const { installEigenQuoteReader } = await import('../eigenswap-quote-panel');
+  const { initialNativeDraftState, patchNativeDraftState } = await import('../native-swap-draft-state');
+  const teardown = installMiniDom();
+  const root = miniDocument.createElement('div');
+  const store = new SessionStateStore(new InMemoryStorage());
+  const router = new RouteController(store);
+  const scope = {fingerprint:'fixture', backendUrl:'https://fixture.invalid', apiStyle:'namespaced' as const, apiEpoch:1};
+  let draft = initialNativeDraftState(scope);
+  let calls = 0;
+  const show = () => act(() => render(h(StateProvider, {store, router, children:h(NativeSwapRoute, {
+    manager:null, recoveryOpeningAvailable:false, recoveryOpeningReason:'unavailable', availability:{state:'unavailable'},
+    draft:draft.draft, draftScope:scope, backendLabel:'Fixture', followerRecoveryAvailable:false, takerAuthoringAvailable:false,
+    onOpenFollowerRecovery:async()=>{}, onScanOffers:async()=>{}, onInitialize:async()=>{}, onFullUnlock:async()=>{},
+    onCancelUnlock(){}, onOpenPersistent:async()=>{}, onLoadRecoveries:async()=>{},
+    onDraftPatch(_scope, patch) { draft = patchNativeDraftState(draft,scope,patch); },
+  })}), root as unknown as Element));
+  try {
+    show();
+    await act(async () => { await router.navigate('swap/native/browse'); });
+    await act(() => new Promise<void>(resolve => setTimeout(resolve, 0)));
+    assert.equal(byTestId(root, 'eigen-choose-pair'), null);
+    installEigenQuoteReader(async () => { calls++; return quote; });
+    show();
+    assert.ok(byTestId(root,'eigen-choose-pair'));
+    assert.ok(click(byTestId(root,'eigen-choose-pair')!));
+    show();
+    assert.equal(draft.draft.pair, 'btc-xmr');
+    assert.equal(draft.draft.pay, 'utxo');
+    assert.ok(byTestId(root,'eigen-quote')?.hasAttribute('open'));
+    assert.ok(byTestId(root,'eigen-check-quote'));
+    assert.doesNotMatch(root.textContent, /This swap direction is not available/);
+    assert.match(root.textContent, /Relay offers are unavailable/);
+    assert.equal(calls, 0);
+  } finally { render(null, root as unknown as Element); teardown(); }
+});

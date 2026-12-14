@@ -10,6 +10,7 @@ let invokeSetup:SetupInvoke|undefined;
 type WalletNetwork = 'Mainnet' | 'Regtest';
 let walletNetwork:WalletNetwork='Mainnet';
 export function installEigenSetup(invoke:SetupInvoke,network:WalletNetwork='Mainnet'){invokeSetup=invoke;walletNetwork=network;}
+export function eigenSetupNetwork(){return invokeSetup ? walletNetwork : undefined;}
 export function canSetup(){return Boolean(invokeSetup);}
 function deferred<T>() {
   let resolve!:(value:T)=>void,reject!:(error:unknown)=>void;

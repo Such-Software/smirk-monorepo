@@ -83,7 +83,7 @@ for (const viewport of [{width:320,height:560},{width:380,height:600},{width:101
         expect(input.transfer?.token ?? 'ETH').toBe(asset);
         receipts++;
         return route.fulfill({headers,json:receipts === 1 ? {hash,stage:'unknown',block:null,fee:null} :
-          {hash,stage:'finalized',block:34568,fee:'0x5208'}});
+          {hash,stage:receipts === 2 ? 'finalized' : 'failed',block:34568,fee:'0x5208'}});
       }
       return route.abort();
     });
@@ -128,6 +128,11 @@ for (const viewport of [{width:320,height:560},{width:380,height:600},{width:101
     await click('Review retry');
     await click('Resend identical transfer');
     await expect(page.getByText('Transfer finalized')).toBeVisible();
+    await click('Acknowledge result');
+    await expect(page.getByRole('alert')).toHaveText('Saved · result unverified');
+    await expect(page.getByText('Transfer finalized')).toHaveCount(0);
+    await click('Check status');
+    await expect(page.getByText('Transfer failed · fee charged')).toBeVisible();
     await click('Acknowledge result');
     await expect(page.getByRole('button',{name:'Check ETH balance'})).toBeVisible();
     expect(attempts).toBe(1);

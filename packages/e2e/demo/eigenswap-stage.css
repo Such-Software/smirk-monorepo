@@ -1,0 +1,76 @@
+/* Surrounding video titles only. The panel uses Smirk's shipped theme and styles. */
+#scene {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: 42% 58%;
+  align-items: center;
+  height: 100%;
+  background:
+    radial-gradient(ellipse at 63% 105%, #45328c70, transparent 55%),
+    radial-gradient(ellipse at 82% 15%, #4732846b, transparent 53%),
+    #0e0d15;
+}
+#scene::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  background: radial-gradient(#d8bfff22 0.75px, transparent 1px) 0 0 / 18px 18px;
+  mask-image: linear-gradient(90deg, transparent 20%, black);
+}
+#orbits {
+  position: absolute;
+  z-index: -1;
+  width: 940px;
+  height: 940px;
+  left: 435px;
+  top: calc(50% - 470px);
+  border-radius: 50%;
+  background: repeating-radial-gradient(circle closest-side, transparent 0 55px, #b9a1ff24 56px, transparent 57px);
+}
+#story { margin-left: 68px; }
+#brand, #badge { position: absolute; display: flex; align-items: center; gap: 12px; }
+#brand { top: 54px; font-size: 26px; font-weight: 700; letter-spacing: -1px; }
+#brand span { font-size: 20px; font-weight: 450; color: #c5c1db; letter-spacing: 0; }
+#badge {
+  bottom: 54px;
+  padding: 10px 16px;
+  border-radius: 22px;
+  box-shadow: inset 0 0 0 1px #c9b5ff54;
+  background: #241c38;
+  font-size: 17px;
+  color: #efe6ff;
+  font-weight: 550;
+}
+#badge::before { content: ''; width: 9px; height: 9px; background: #bf9aff; border-radius: 50%; }
+#pair { margin: 0 0 28px; font-size: 22px; font-weight: 550; color: #d4c8ff; }
+#pair b { padding: 0 6px; color: #ae8afa; }
+#title { font-size: 74px; letter-spacing: -4px; font-weight: 720; line-height: 1; }
+#chapters { display: flex; gap: 7px; margin: 36px 0 22px; }
+#chapters i { height: 6px; width: 64px; border-radius: 6px; background: #3d3856; }
+#chapters i.lit { background: #ad89ff; }
+#caption { font-size: 30px; font-weight: 500; line-height: 1.3; letter-spacing: -0.55px; height: 84px; text-wrap: balance; color: #dcd9ec; }
+#frame { margin: 0 52px 0 28px; border-radius: var(--smirk-radius-lg); box-shadow: 0 24px 85px #03020b99; }
+#pointer {
+  display: none;
+  position: absolute;
+  pointer-events: none;
+  z-index: 10;
+  left: 0;
+  top: 0;
+  width: 25px;
+  height: 25px;
+  filter: drop-shadow(0px 2px 3px #05051abb);
+}
+#pointer.hit::after {
+  content: '';
+  position: absolute;
+  left: -18px;
+  top: -18px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 2px solid #e9dcff;
+  background: #ba96ff44;
+}

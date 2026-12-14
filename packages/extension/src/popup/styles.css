@@ -1,3 +1,5 @@
+@import './eigenswap.css';
+
 /*
  * Token fallbacks. Real values come from `applyTheme()` in @smirk/ui
  * which sets `--smirk-*` custom properties on `<html>` at boot and on

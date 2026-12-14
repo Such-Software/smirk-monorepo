@@ -85,7 +85,7 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
       await navigator.locks.request(payments.slot, {signal}, async () => {
         current();
         if (action === 'done' && payment) {
-          await payments.acknowledge(payment.hash);
+          await payments.acknowledge(payment);
           setPayment(undefined);
           setAccount(undefined);
           setTo('');
@@ -114,6 +114,12 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
         }
       });
     } catch {
+      if (!signal.aborted && payment && (action === 'status' || action === 'done')) {
+        const {stage: _stage, fee: _fee, ...unverified} = payment;
+        setPayment(unverified);
+        setError('Saved · result unverified');
+        return;
+      }
       if (!signal.aborted) setError(action === 'review' ? 'Check recipient, amount and ETH for fees. Use an ordinary wallet address.' :
         action === 'send' || action === 'retry' ? 'Stopped. Check the transfer before trying again.' :
         'Ethereum unavailable. Check your connection and unlock again.');
@@ -163,8 +169,8 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
     </div>
     {!wallet.seed ? <span>Unlock with your password to check Ethereum.</span> :
       review || payment ? <>
-        {payment && <strong role="status">{retrying ? 'Retry the same transfer?' :
-          payment.stage ? stages[payment.stage] : 'Saved · check status'}</strong>}
+        {payment && <strong role={error ? 'alert' : 'status'}>{error || (retrying ? 'Retry the same transfer?' :
+          payment.stage ? stages[payment.stage] : 'Saved · check status')}</strong>}
         <strong style={{fontSize:review ? 21 : 16}}>{hidden ? '••••' : value} {asset}</strong>
         <div>Recipient <span style={identifier}>{target}</span></div>
         <div>{payment?.fee ? 'Fee' : 'Maximum fee'} · {hidden ? '••••' : payment?.fee ?? limit} ETH</div>
@@ -243,6 +249,6 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
         </Button>
       </>}
     {busy && !payment && <span role="status">Checking Ethereum…</span>}
-    {error && <span role="alert">{error}</span>}
+    {error && !payment && <span role="alert">{error}</span>}
   </section>;
 }
