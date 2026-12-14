@@ -42,41 +42,92 @@ export const litecoinArt = backdrop('litecoin', `
     <path d="m417 242 41 203" stroke="white" stroke-opacity=".8" stroke-width="2"/>
   </g>`);
 
-export const moneroArt = backdrop('monero', `
-  <defs>
-    <radialGradient id="ember" cx="100%" cy="100%" r="70%">
-      <stop stop-color="#f77832" stop-opacity=".15"/>
-      <stop offset=".65" stop-color="#a44f32" stop-opacity=".05"/>
-      <stop offset="1" stop-color="#a44f32" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="etch" x1="0%" y1="80%" x2="100%" y2="35%">
-      <stop stop-color="#a8aaa8" stop-opacity="0"/>
-      <stop offset=".42" stop-color="#a8aaa8" stop-opacity=".12"/>
-      <stop offset="1" stop-color="#ffa063" stop-opacity=".32"/>
-    </linearGradient>
-    <path id="contour" d="M-24 548C118 548 162 517 235 464S354 350 410 346s90 28 174-38"/>
-  </defs>
-  <path fill="url(#ember)" d="M0 0h560v560H0z"/>
-  <g stroke="url(#etch)" stroke-width="1.5">
-    <use href="#contour"/><use href="#contour" y="12"/><use href="#contour" y="24"/>
-    <use href="#contour" y="36"/><use href="#contour" y="60"/><use href="#contour" y="72"/>
-    <use href="#contour" y="84"/><use href="#contour" y="96"/>
-  </g>
-  <use href="#contour" y="48" stroke="#ed8851" stroke-width="2" opacity=".24"/>`);
+// Keep the artwork in the balance header. A clear middle band leaves
+// even a long local-currency amount or an offline warning legible.
+function panorama(id: string, drawing: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 120" fill="none">${drawing}</svg>`;
+  return `
+    .smirk-theme-${id} .smirk-home .smirk-unified-balance {
+      isolation: isolate;
+      position: relative;
+      overflow: hidden;
+      background: var(--smirk-bg-elevated);
+      border: 1px solid var(--smirk-border);
+      border-radius: var(--smirk-radius-lg);
+    }
+    .smirk-theme-${id} .smirk-home .smirk-unified-balance::before {
+      content: '';
+      pointer-events: none;
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      background: url("data:image/svg+xml,${encodeURIComponent(svg)}") center center / cover no-repeat;
+    }
+    .smirk-theme-${id} .smirk-home .smirk-action-button {
+      border: 1px solid var(--smirk-border) !important;
+      background: var(--smirk-bg-elevated) !important;
+    }
+    .smirk-theme-${id} .smirk-home .smirk-action-button:hover {
+      border-color: var(--smirk-accent) !important;
+    }
+    .smirk-theme-${id} .smirk-bottom-nav__tab--active {
+      box-shadow: inset 0 3px var(--smirk-accent);
+    }
+  `;
+}
 
-export const wowneroArt = backdrop('wownero', `
-  <g stroke="#ffc44d" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" opacity=".14">
-    <g transform="translate(320 300) rotate(12)">
-      <path d="M-68-25-78-92-23-61Q0-72 27-57L81-87 69-15Q96 65 27 95Q-45 113-76 51Z"/>
-      <path d="m-62-48-4-21 24 17 m85 1 22-16-4 24 M-44 3q15-12 27 0 M23 0q14-11 25 2 M-21 40q20-19 42-1l-19 17Z M1 56v16m-25-4q24 20 48-1"/>
+export const moneroArt = panorama('monero', `
+  <defs>
+    <g id="rings" stroke="#ff913f">
+      <circle r="23" stroke-width="1.6" opacity=".7"/>
+      <circle r="30" opacity=".5"/><circle r="37" stroke-dasharray="1 3" opacity=".65"/>
+      <circle r="45" opacity=".36"/><circle r="53" opacity=".2"/><circle r="62" opacity=".1"/>
+      <path d="M0-45a45 45 0 0 1 45 45M-30 0a30 30 0 0 0 30 30" stroke-width="2"/>
+      <circle cx="0" cy="-45" r="3" fill="#ff913f"/>
+      <circle cx="-30" cy="0" r="2" fill="#ff913f"/>
     </g>
-    <g transform="translate(118 155) rotate(-20)">
-      <rect x="-75" y="-40" width="150" height="80" rx="9"/>
-      <rect x="-61" y="-27" width="122" height="54" rx="5"/>
-      <ellipse rx="23" ry="29"/><path d="M8-15q-27-9-20 7 4 6 18 9 14 14-12 15M0-24v48"/>
-    </g>
-    <circle cx="460" cy="160" r="31"/><path d="m451 147 19 25m0-25-19 25"/>
-  </g>`);
+  </defs>
+  <g transform="translate(32 50)">
+    <use href="#rings"/>
+    <circle r="17" fill="#fff"/>
+    <path d="M-16 5a17 17 0 1 1 32 0h-5V-9L0 2-11-9V5Z" fill="#ff691e"/>
+    <path d="M-14 9h7V0l7 7 7-7v9h7a17 17 0 0 1-28 0Z" fill="#4b5056"/>
+  </g>
+  <use href="#rings" transform="translate(369 70) rotate(-75) scale(1.5)" opacity=".68"/>`);
+
+export const wowneroArt = panorama('wownero', `
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#261139"/><stop offset="1" stop-color="#60205b"/>
+    </linearGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#ffdc21"/><stop offset="1" stop-color="#ff2ad4"/>
+    </linearGradient>
+    <path id="star" d="M0-5 1-1 5 0 1 1 0 5-1 1-5 0-1-1Z"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h360v120H0z"/>
+  <g fill="#ffde52">
+    <use href="#star" x="24" y="24"/><use href="#star" x="64" y="48"/>
+    <use href="#star" x="305" y="25"/><use href="#star" x="342" y="67"/>
+    <circle cx="81" cy="20" r="1.5"/><circle cx="321" cy="54" r="1.5"/>
+  </g>
+  <g transform="translate(34 59) rotate(-12)">
+    <circle r="21" fill="url(#sun)" stroke="#ff67ca"/>
+    <path d="M-19-6h9V6L0-3 10 6V-6h9" stroke="white" stroke-width="2.4"/>
+    <path d="M-17 11h34M-14 15h28" stroke="#60205b" stroke-width="2"/>
+  </g>
+  <g fill="#291035" stroke="#ee48c5" stroke-width="1.2">
+    <path d="M-5 51 18 77 39 70 104 120H-5z"/>
+    <path d="M257 120 311 64 325 76 364 30V120Z"/>
+  </g>
+  <path d="m279 110 32-46-5 22 19-10 17-4 22-42M0 97l39-27-7 21 53 24" stroke="#f955ca" opacity=".65"/>`) + `
+  .smirk-theme-wownero .smirk-home .smirk-action-button span:first-child,
+  .smirk-theme-wownero .settings-links svg { color: #ffda51 !important; }
+  .smirk-theme-wownero .smirk-bottom-nav__tab--active {
+    box-shadow: inset 0 3px #ffda51;
+    color: #ffda51 !important;
+  }
+`;
 
 export const grinArt = backdrop('grin', `
   <g stroke="#ffe348" stroke-width="6" stroke-linecap="round" opacity=".13">

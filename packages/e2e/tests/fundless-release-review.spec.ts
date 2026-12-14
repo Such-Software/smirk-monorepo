@@ -56,6 +56,7 @@ test('fresh wallet, coin Send shortcut, independent password settings and grace 
     const originalExpiry = await expiry();
 
     stage = 'password settings default off and cancellation preserves them';
+    await page.getByTestId('settings-security-nav').click();
     const sends = page.getByTestId('require-password-sends');
     const signing = page.getByTestId('require-password-signing');
     await expect(sends).not.toBeChecked();
@@ -88,6 +89,7 @@ test('fresh wallet, coin Send shortcut, independent password settings and grace 
     await expect(page.getByTestId('lockscreen-password-input')).toHaveCount(0);
     expect(await expiry()).toBe(originalExpiry);
     await page.getByTestId('nav-tab-settings').click();
+    await page.getByTestId('settings-security-nav').click();
     await expect(page.getByTestId('require-password-sends')).toBeChecked();
     await expect(page.getByTestId('require-password-signing')).not.toBeChecked();
 
@@ -103,6 +105,7 @@ test('fresh wallet, coin Send shortcut, independent password settings and grace 
     const other = await context.newPage();
     await other.goto(`chrome-extension://${extensionId}/popup.html`);
     await expect(other.getByTestId('bottom-nav')).toBeVisible();
+    await page.getByTestId('settings-back').click();
     await page.getByTestId('settings-lock-now-btn').click();
     await expect(page.getByTestId('lockscreen-password-input')).toBeVisible();
     await expect(other.getByTestId('lockscreen-password-input')).toBeVisible();

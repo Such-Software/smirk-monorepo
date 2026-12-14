@@ -1,6 +1,6 @@
 {
   "name": "@smirk/swap",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "Swap adapters for Trocador trades, THORChain vault deposits, and backend-mediated NonLogs orders.",
   "type": "module",
   "main": "./dist/index.js",

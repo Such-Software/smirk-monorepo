@@ -26,23 +26,16 @@ interface TabConfig {
 }
 
 const BASE_TABS: TabConfig[] = [
-  { id: 'home', label: 'Home', icon: '⌂' },
-  { id: 'swap', label: 'Swap', icon: '⇄' },
-  { id: 'inbox', label: 'Inbox', icon: '✉' },
-  { id: 'settings', label: 'Settings', icon: '⚙' },
+  { id: 'home', label: 'Home', icon: 'M3 10 12 3l9 7v10h-6v-6H9v6H3Z' },
+  { id: 'swap', label: 'Swap', icon: 'M3 8h17l-5-5M21 16H4l5 5' },
+  { id: 'inbox', label: 'Inbox', icon: 'M3 5h18v14H3zM3 6l9 7 9-7' },
+  { id: 'settings', label: 'Settings', icon: 'M4 6h5m4 0h7M4 12h10m4 0h2M4 18h2m4 0h10M9 4h4v4H9zM14 10h4v4h-4zM6 16h4v4H6z' },
 ];
 
-// `◯` (U+25EF, GREAT CIRCLE): same Geometric Shapes Unicode block
-// as the other nav glyphs (House, Envelope, Gear, Arrow pair) so
-// the cross-platform font story is consistent. Smoke-tested on
-// Linux/WebKitGTK. Move all nav icons to inline SVG together if a
-// future platform regresses.
-const BROWSE_TAB: TabConfig = { id: 'browse', label: 'Browse', icon: '◯' };
-const CONNECTIONS_TAB: TabConfig = { id: 'connections', label: 'Connections', icon: '↔' };
+const BROWSE_TAB: TabConfig = { id: 'browse', label: 'Browse', icon: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2q-9 10 0 20 9-10 0-20' };
+const CONNECTIONS_TAB: TabConfig = { id: 'connections', label: 'Connections', icon: 'M8 4 4 8l4 4M4 8h12m0 4 4 4-4 4m4-4H8' };
 
-// `☷` would clash with theme glyphs; `≋` (U+224B) reads as a "feed/stream" of
-// posts and sits in the Math Operators block that renders cross-platform.
-const FEED_TAB: TabConfig = { id: 'feed', label: 'Feed', icon: '≋' };
+const FEED_TAB: TabConfig = { id: 'feed', label: 'Feed', icon: 'M5 18h.01M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16' };
 
 /**
  * Browse tab renders only when an embedded-browser controller is
@@ -163,7 +156,10 @@ export function BottomNav({ orientation = 'horizontal', badges, connections = fa
                 justifyContent: 'center',
               }}
             >
-              {t.icon}
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"
+                stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d={t.icon} />
+              </svg>
               {badges && (badges[t.id] ?? 0) > 0 && (
                 <span
                   aria-label={`${badges[t.id]} pending`}

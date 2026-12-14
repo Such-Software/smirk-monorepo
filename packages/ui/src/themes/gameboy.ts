@@ -50,19 +50,12 @@ export const gameboyTheme: Theme = {
     negative: '#0f380f',
     warning: '#0f380f',
 
-    // Pixel-feel monospace stack. The extension bundles Press Start 2P
-    // (NES-era 8x8 bitmap font, OFL-licensed) under /fonts/; see the
-    // @font-face declaration in the CSS payload. Falls back to any
-    // pixel-monospace the system has, then to generic monospace if a
-    // shell ships this theme without the bundled font.
-    fontFamily:
-      "'Press Start 2P', 'Pixel Operator', 'ProFont for Powerline', ProFont, 'Courier New', monospace",
-    fontFamilyMono:
-      "'Press Start 2P', 'Pixel Operator', 'ProFont for Powerline', ProFont, 'Courier New', monospace",
-    // Pixel fonts read tiny at their natural size; bump the base so
-    // the 8x8 glyphs are legible inside the popup.
-    fontSizeBase: '10px',
-    fontSizeSmall: '8px',
+    // Pixel type is reserved for display text. Addresses and amounts must
+    // retain their case and fit in the same columns as the other themes.
+    fontFamily: "ui-monospace, 'SF Mono', Consolas, 'Liberation Mono', monospace",
+    fontFamilyMono: "ui-monospace, 'SF Mono', Consolas, 'Liberation Mono', monospace",
+    fontSizeBase: '14px',
+    fontSizeSmall: '12px',
 
     // The LCD pixel grid is square. No rounding.
     radius: '0',
@@ -97,22 +90,6 @@ export const gameboyTheme: Theme = {
       image-rendering: -moz-crisp-edges;
       image-rendering: crisp-edges;
     }
-    .smirk-theme-gameboy * {
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-    }
-    /* Restore the asset display-name + balance from being shouty: the
-       wallet shows mixed-case addresses and numerics that shouldn't
-       all-caps. */
-    .smirk-theme-gameboy input,
-    .smirk-theme-gameboy textarea,
-    .smirk-theme-gameboy [data-no-uppercase],
-    .smirk-theme-gameboy code,
-    .smirk-theme-gameboy pre {
-      text-transform: none;
-      letter-spacing: 0;
-    }
-
     /* Headline balance: chunky pixel-step double frame; thick dark
        border with a one-shade-lighter gap, then an outer dark ring.
        Reads like the LCD-era 4-pixel inset bezels on real Game Boy UI. */
@@ -131,23 +108,22 @@ export const gameboyTheme: Theme = {
 
     /* Buttons: chunky 3-pixel border + an outer dark halo for that
        stepped pixel-art look. Invert on press. */
-    .smirk-theme-gameboy button:not(.smirk-headline-action) {
+    .smirk-theme-gameboy button:not(.smirk-headline-action, .smirk-bottom-nav__tab, .smirk-balance-card, .smirk-eth-row) {
       background: #9bbc0f;
       color: #0f380f;
       border: 3px solid #0f380f;
       border-radius: 0;
       font-family: var(--smirk-font-family);
-      font-size: 9px;
+      font-size: 14px;
       cursor: pointer;
-      text-transform: uppercase;
-      letter-spacing: 0.06em;
-      box-shadow: 0 0 0 1px #8bac0f, 0 0 0 2px #0f380f;
+      letter-spacing: 0;
+      box-shadow: inset 0 -2px 0 #8bac0f;
     }
-    .smirk-theme-gameboy button:not(.smirk-headline-action):hover:not(:disabled) {
+    .smirk-theme-gameboy button:not(.smirk-headline-action, .smirk-bottom-nav__tab, .smirk-balance-card, .smirk-eth-row):hover:not(:disabled) {
       background: #8bac0f;
     }
-    .smirk-theme-gameboy button:not(.smirk-headline-action):active:not(:disabled),
-    .smirk-theme-gameboy button:not(.smirk-headline-action):focus-visible {
+    .smirk-theme-gameboy button:not(.smirk-headline-action, .smirk-bottom-nav__tab, .smirk-balance-card, .smirk-eth-row):active:not(:disabled),
+    .smirk-theme-gameboy button:not(.smirk-headline-action, .smirk-bottom-nav__tab, .smirk-balance-card, .smirk-eth-row):focus-visible {
       background: #0f380f;
       color: #9bbc0f;
       outline: none;
@@ -192,6 +168,33 @@ export const gameboyTheme: Theme = {
       color: #9bbc0f !important;
     }
 
+    .smirk-theme-gameboy .settings-links button,
+    .smirk-theme-gameboy .settings-menu details,
+    .smirk-theme-gameboy .settings-options select {
+      background-color: #9bbc0f;
+      box-shadow: inset 0 -3px #8bac0f;
+      border: 2px solid #0f380f;
+    }
+    .smirk-theme-gameboy .settings-options select { background-color: #8bac0f; }
+    .smirk-theme-gameboy .settings-title button {
+      background: #0f380f !important;
+      color: #9bbc0f !important;
+      box-shadow: none !important;
+    }
+    .smirk-theme-gameboy .smirk-shell-header button,
+    .smirk-theme-gameboy .settings-links button { box-shadow: none !important; }
+    .smirk-theme-gameboy .smirk-bottom-nav[aria-orientation=horizontal] {
+      container-type: inline-size;
+    }
+    @container (max-width: 355px) {
+      .smirk-theme-gameboy .smirk-bottom-nav[aria-orientation=horizontal] button > span:last-child {
+        font: bold 12px/1.3 var(--smirk-font-family) !important;
+        text-transform: none !important;
+      }
+    }
+    .smirk-theme-gameboy .settings-title h2::before { content: '▸ '; }
+    .smirk-theme-gameboy .settings-links button:focus-visible svg { color: inherit; }
+
     /* Bottom nav: dark-green ink bar across the bottom, like the
        DMG's built-in status strip. */
     .smirk-theme-gameboy .smirk-bottom-nav {
@@ -200,7 +203,7 @@ export const gameboyTheme: Theme = {
     }
     .smirk-theme-gameboy .smirk-bottom-nav__tab {
       background: transparent;
-      color: #306230 !important;
+      color: #0f380f !important;
       border: none;
       border-right: 1px solid #306230;
       border-radius: 0;
@@ -211,6 +214,24 @@ export const gameboyTheme: Theme = {
     .smirk-theme-gameboy .smirk-bottom-nav__tab--active {
       background: #0f380f !important;
       color: #9bbc0f !important;
+    }
+    .smirk-theme-gameboy .settings-title h2,
+    .smirk-theme-gameboy .smirk-unified-balance > div:nth-child(2) {
+      font-family: 'Press Start 2P', monospace;
+      font-size: 11px !important;
+      line-height: 1.5;
+      font-weight: 400;
+    }
+    .smirk-theme-gameboy .settings-links button,
+    .smirk-theme-gameboy .settings-menu summary,
+    .smirk-theme-gameboy .settings-options select {
+      letter-spacing: 0;
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .smirk-theme-gameboy .smirk-bottom-nav[aria-orientation=horizontal] button > span:last-child {
+      font: 400 8px/1.75 'Press Start 2P', monospace;
+      text-transform: uppercase;
     }
   `,
 };

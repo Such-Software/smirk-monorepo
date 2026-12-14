@@ -234,7 +234,7 @@ function Header({ label, iconUrl, onPopOut, onOpenInTab, onLock, extra, identity
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '8px 12px',
+        padding: '4px 12px',
         borderBottom: '1px solid rgba(255,255,255,0.08)',
         flexShrink: 0,
         gap: 8,
@@ -297,11 +297,11 @@ function ShellActions({
     >
       {extra}
       {onOpenInTab && (
-        <ShellIconButton onClick={onOpenInTab} label="Open in a browser tab" glyph="⧉" />
+        <ShellIconButton onClick={onOpenInTab} label="Open in a browser tab" glyph="M8 8h13v13H8zM4 16H3V3h13v1" />
       )}
-      {onPopOut && <ShellIconButton onClick={onPopOut} label="Open in its own window" glyph="⤢" />}
+      {onPopOut && <ShellIconButton onClick={onPopOut} label="Open in its own window" glyph="M14 3h7v7m0-7-9 9M9 5H4v15h15v-5" />}
       {onLock && (
-        <ShellIconButton onClick={onLock} label="Lock wallet" glyph="🔒" style={{ marginLeft: 4 }} />
+        <ShellIconButton onClick={onLock} label="Lock wallet" glyph="M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 5v2" style={{ marginLeft: 4 }} />
       )}
     </div>
   );
@@ -335,7 +335,10 @@ function ShellIconButton({
         ...style,
       }}
     >
-      {glyph}
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"
+        stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d={glyph} />
+      </svg>
     </button>
   );
 }

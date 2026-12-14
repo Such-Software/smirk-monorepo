@@ -48,17 +48,12 @@ export const amigaTheme: Theme = {
     negative: '#b50000',
     warning: '#884000',
 
-    // Topaz was the Workbench system bitmap font; the extension bundles
-    // Press Start 2P (OFL, /fonts/) as the closest permissively-licensed
-    // pixel substitute; see the @font-face in the CSS payload. If a
-    // user has a real Topaz on the system, that wins via the front of
-    // the stack.
-    fontFamily:
-      "'Topaz-8', 'Topaz', 'PxPlus IBM VGA8', 'Press Start 2P', 'Courier New', monospace",
-    fontFamilyMono:
-      "'Topaz-8', 'Topaz', 'Press Start 2P', 'Courier New', monospace",
-    fontSizeBase: '10px',
-    fontSizeSmall: '8px',
+    // Pixel type is reserved for display text. Addresses and amounts must
+    // retain their case and fit in the same columns as the other themes.
+    fontFamily: "ui-monospace, 'SF Mono', Consolas, 'Liberation Mono', monospace",
+    fontFamilyMono: "ui-monospace, 'SF Mono', Consolas, 'Liberation Mono', monospace",
+    fontSizeBase: '14px',
+    fontSizeSmall: '12px',
 
     // Workbench drew only orthogonal rectangles. No rounding.
     radius: '0',
@@ -201,6 +196,23 @@ export const amigaTheme: Theme = {
     .smirk-theme-amiga .smirk-bottom-nav__tab--active {
       background: #ff8800 !important;
       color: #000000 !important;
+    }
+    .smirk-theme-amiga .settings-title h2,
+    .smirk-theme-amiga .smirk-unified-balance > div:nth-child(2) {
+      font-family: 'Press Start 2P', monospace;
+      font-size: 11px !important;
+      line-height: 1.5;
+      font-weight: 400;
+    }
+    .smirk-theme-amiga .settings-links button,
+    .smirk-theme-amiga .settings-menu summary,
+    .smirk-theme-amiga .settings-options select {
+      letter-spacing: 0;
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .smirk-theme-amiga .smirk-bottom-nav[aria-orientation=horizontal] button > span:last-child {
+      font: bold 13px/1.25 var(--smirk-font-family);
     }
   `,
 };

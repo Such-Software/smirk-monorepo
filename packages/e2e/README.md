@@ -1,6 +1,6 @@
 # Wallet browser integration tests
 
-> Status: active · Updated 2026-10-27 · Applies to: Smirk client source
+> Status: active · Updated 2026-12-13 · Applies to: Smirk client source
 
 Playwright drives the real MV3 extension against an explicitly selected backend.
 The suite supplies release evidence for the scenarios that execute. It does not
@@ -9,6 +9,13 @@ Gitea CI runs fundless lane guards and the BasicSwap browser suite described
 below. It excludes the ordinary backend-dependent browser suite, packaged-wallet
 release suite and live financial lanes. Historical GitHub E2E workflows are not
 evidence that the current release passed integration.
+
+## Packaged themes
+
+Run `npm run test:packaged-themes -w @smirk/e2e` on a built Chrome extension.
+Set `EXTENSION_DIST` to check an unpacked release. The test opens a disposable
+wallet at 380 × 600, selects each registered theme, checks Home and Settings
+for overflow and visits every Settings panel, including Connection options.
 
 ## Interrupted XMR and WOW payments
 

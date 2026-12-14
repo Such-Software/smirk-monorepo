@@ -114,6 +114,7 @@ function defineScenarios(): void {
       await unlock(footage, alice, home);
 
       await tabRoot(footage, home, 'settings');
+      await footage.tap(home.getByTestId('settings-sites-nav'), 'open connected sites');
       const sites = home.getByTestId('settings-connected-sites');
       await sites.scrollIntoViewIfNeeded();
       await expect(sites, 'smirk.cash is not listed under connected sites').toContainText(new URL(WEBSITE_URL).host, { timeout: 15_000 });

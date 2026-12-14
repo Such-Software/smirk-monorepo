@@ -42,7 +42,7 @@ import { DesktopAutoLockChoices } from './desktop-autolock-choices';
  * how long usable keys stay resident.
  */
 const AUTO_LOCK_OPTIONS: Array<{ value: number; label: string }> = [
-  { value: 0, label: 'Immediately (most secure)' },
+  { value: 0, label: 'On close' },
   { value: 10, label: '10 minutes' },
   { value: 60, label: '1 hour' },
   { value: 240, label: '4 hours' },
@@ -344,10 +344,10 @@ function ConnectedSiteRow({
           style={{
             flexShrink: 0,
             padding: '4px 10px',
-            background: 'rgba(239, 68, 68, 0.10)',
-            border: '1px solid rgba(239, 68, 68, 0.4)',
+            background: 'var(--smirk-bg-elevated)',
+            border: '1px solid var(--smirk-negative)',
             borderRadius: 6,
-            color: '#ef4444',
+            color: 'var(--smirk-negative)',
             fontFamily: 'inherit',
             fontSize: 11,
             cursor: busy ? 'wait' : 'pointer',
@@ -459,6 +459,7 @@ export function SettingsRouter({
   }
   return (
     <SettingsStub
+      key={route.current}
       wallet={wallet}
       onLock={onLock}
       onForgetComplete={onForgetComplete}
@@ -866,11 +867,11 @@ function ExportKeysPanel({ wallet }: { wallet: UnlockedWallet }) {
         <div
           style={{
             padding: '8px 10px',
-            background: 'rgba(239, 68, 68, 0.10)',
-            border: '1px solid rgba(239, 68, 68, 0.4)',
+            background: 'var(--smirk-bg-elevated)',
+            border: '1px solid var(--smirk-negative)',
             borderRadius: 6,
             fontSize: 11,
-            color: '#ef4444',
+            color: 'var(--smirk-negative)',
             lineHeight: 1.4,
           }}
         >
@@ -884,9 +885,9 @@ function ExportKeysPanel({ wallet }: { wallet: UnlockedWallet }) {
           style={{
             alignSelf: 'flex-start',
             padding: '6px 12px',
-            background: 'rgba(239, 68, 68, 0.10)',
+            background: 'var(--smirk-bg-elevated)',
             border: '1px solid rgba(239, 68, 68, 0.5)',
-            color: '#ef4444',
+            color: 'var(--smirk-negative)',
             borderRadius: 6,
             fontFamily: 'inherit',
             fontSize: 12,
@@ -908,7 +909,7 @@ function ExportKeysPanel({ wallet }: { wallet: UnlockedWallet }) {
           background: 'rgba(239, 68, 68, 0.08)',
           borderRadius: 4,
           fontSize: 10,
-          color: '#ef4444',
+          color: 'var(--smirk-negative)',
           opacity: 0.85,
         }}
       >
@@ -1027,67 +1028,23 @@ function KeyRow({
   );
 }
 
-/**
- * Compact nav row used in Settings to deep-link into sub-screens
- * (Sent Tips, future: per-asset RPC config, etc.). Two lines
- * (label + hint) with a chevron at the right and a hover affordance.
- */
-function SettingsNavRow({
-  label,
-  hint,
-  onClick,
-  testid,
-}: {
-  label: string;
-  hint: string;
-  onClick: () => void;
-  testid?: string;
-}) {
-  return (
-    <section style={{ marginTop: 20 }}>
-      <button
-        onClick={onClick}
-        data-testid={testid}
-        style={{
-          width: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '10px 12px',
-          background: 'rgba(255,255,255,0.04)',
-          border: '1px solid rgba(255,255,255,0.12)',
-          borderRadius: 8,
-          color: 'inherit',
-          cursor: 'pointer',
-          fontFamily: 'inherit',
-          textAlign: 'left',
-        }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-          <span style={{ fontSize: 13, fontWeight: 500 }}>{label}</span>
-          <span
-            style={{
-              fontSize: 11,
-              color: 'var(--smirk-fg-muted)',
-              lineHeight: 1.3,
-            }}
-          >
-            {hint}
-          </span>
-        </div>
-        <span style={{ opacity: 0.5, fontSize: 14 }}>›</span>
-      </button>
-    </section>
-  );
-}
-
+const settingsLinks = [
+  ['assets', 'Visible assets', 'M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5'],
+  ['security', 'Security', 'M12 2 3 6v6q1 7 9 10 8-3 9-10V6zM8 12l3 3 5-6'],
+  ['sent-tips', 'Sent tips', 'M3 9h18v5H3zM5 14v7h14v-7M12 9v12M12 9C1 9 5-3 12 9c7-12 11 0 0 0'],
+  ['old-addresses', 'Older addresses', 'M3 4v6h6M3 10a9 9 0 1 1 1 7M12 7v6l4 2'],
+  ['nostr', 'Nostr identity', 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM4 21a8 7 0 0 1 16 0'],
+  ['sites', 'Connected sites', 'M9 15l6-6M7 12l-2 2a4 4 0 0 0 6 6l3-3M17 12l2-2a4 4 0 0 0-6-6l-3 3'],
+  ['backend', 'Backend', 'M3 4h18v6H3zM3 14h18v6H3zM7 7h1M7 17h1'],
+  ['recovery', 'Recovery phrase', 'M14 13a6 6 0 1 0-3-3L3 18v3h4v-3h3v-2zM17 7h.01'],
+] as const;
 
 function SettingsStub({ wallet, onLock, onForgetComplete }: {
   wallet: UnlockedWallet;
   onLock: () => Promise<void>;
   onForgetComplete: () => Promise<void>;
 }) {
-  const { navigate } = useRoute();
+  const { navigate, route } = useRoute();
   const sessionState = useSessionState();
   const autoLockMinutes = sessionState.ui.autoLockMinutes ?? 0;
 
@@ -1130,80 +1087,114 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
     if (minutes === 0) await clearCachedActiveNostrKey();
   };
 
-  return (
-    <div>
-      <h2 style={{ fontSize: 16, marginTop: 0 }}>Settings</h2>
-      <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 16 }}>
-        Balance equivalent
-        <select data-testid="balance-unit" style={{ ...settingsInputStyle, width: 'auto', minHeight: 48, fontSize: 16 }}
-          value={displayUnit(sessionState.ui.denomination)}
-          onChange={e => {
-            const next = displayUnit(e.currentTarget.value);
-            void store.update(s => { s.ui.denomination = next; });
-          }}>
-          {units.map(value => <option key={value} value={value}>{value}</option>)}
-        </select>
-      </label>
-
-      <section style={{ marginTop: 16 }}>
-        {IS_DESKTOP ? (
-          <DesktopAutoLockChoices
-            value={autoLockMinutes}
-            options={[
-              { value: 0, label: 'Immediately when you switch apps' },
-              { value: DESKTOP_AUTO_LOCK_MINUTES, label: '5 minutes of inactivity' },
-              ...AUTO_LOCK_OPTIONS.slice(1).map(option => ({ ...option, label: option.label + ' of inactivity' })),
-            ]}
-            onChange={(minutes) => void setAutoLock(minutes)}
-          />
-        ) : (
-          <>
-            <label htmlFor="settings-autolock" style={{ display: 'block', fontSize: 12, opacity: 0.8, marginBottom: 6 }}>
-              Auto-lock wallet after
-            </label>
-            <select
-              id="settings-autolock"
-              data-testid="settings-autolock-select"
-              value={String(autoLockMinutes)}
-              onChange={(e) => void setAutoLock(Number(e.currentTarget.value))}
-              style={{
-                width: '100%',
-                padding: '8px 10px',
-                background: 'rgba(255,255,255,0.04)',
-                color: 'inherit',
-                border: '1px solid rgba(255,255,255,0.12)',
-                borderRadius: 6,
-                fontFamily: 'inherit',
-                fontSize: 13,
-              }}
-            >
-              {AUTO_LOCK_OPTIONS.map(option => (
-                <option
-                  key={option.value}
-                  value={String(option.value)}
-                  data-testid={option.value === 0 ? 'settings-autolock-immediately' : undefined}
-                >
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </>
-        )}
-        {!IS_DESKTOP && autoLockMinutes !== 0 && (
-          <p
+  const back = (
+    <button class="settings-back" data-testid="settings-back" onClick={() => void navigate('settings')}>
+      ‹ Settings
+    </button>
+  );
+  // Routes remount on navigation so password fields, revealed words and
+  // destructive confirmations never carry over between panels.
+  if (route.current === 'settings/assets') {
+    return <div class="wallet-settings">{back}<AssetsVisibilityPanel sessionState={sessionState} /></div>;
+  }
+  if (route.current === 'settings/security') {
+    return <div class="wallet-settings">
+      {back}
+      <SecurityPanel wallet={wallet} />
+      <section style={{ marginTop: 28, paddingTop: 16, borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+        <h3 style={{ fontSize: 13, fontWeight: 600, margin: '0 0 6px', opacity: 0.85 }}>
+          Danger zone
+        </h3>
+        <p style={{ fontSize: 11, opacity: 0.55, margin: '0 0 10px', lineHeight: 1.4 }}>
+          Deleting this wallet wipes its encrypted keystore from this device. You
+          can only recover with your recovery phrase.
+        </p>
+        {!forgetOpen ? (
+          <button
+            onClick={() => setForgetOpen(true)}
             style={{
-              fontSize: 11,
-              opacity: 0.55,
-              margin: '6px 0 0',
-              lineHeight: 1.4,
+              padding: '8px 14px',
+              background: 'var(--smirk-bg-elevated)',
+              border: '1px solid var(--smirk-negative)',
+              borderRadius: 6,
+              color: 'var(--smirk-negative)',
+              fontFamily: 'inherit',
+              fontSize: 13,
+              cursor: 'pointer',
             }}
           >
-            Keeps signing keys in browser memory for the selected period.
-            Reopening Smirk does not extend it.
-          </p>
+            Forget this wallet…
+          </button>
+        ) : (
+          <ForgetWalletFlow
+            onCancel={() => setForgetOpen(false)}
+            onConfirmed={onForgetComplete}
+          />
         )}
-        </section>
+      </section>
+    </div>;
+  }
+  if (route.current === 'settings/sites') {
+    return <div class="wallet-settings">
+      {back}
+      {/* Extension only. The toggle controls whether window.smirk is injected
+          into web pages, which is a content-script concern; the desktop app
+          has no content scripts and never injects anything. Rendered there it
+          persisted as checked and changed nothing, so it told a privacy-minded
+          user they had disabled an exposure that never existed. A control that
+          reports a protection it does not provide is worse than its absence.
+          Same gating the auto-lock callout above already uses. */}
+      {browserController && (
+      <section style={{ marginTop: 20 }}>
+        <label
+          style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 10,
+            fontSize: 13,
+            cursor: injectDisabled === null ? 'default' : 'pointer',
+            lineHeight: 1.35,
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={injectDisabled === true}
+            disabled={injectDisabled === null}
+            onChange={(e) =>
+              void toggleInjectDisabled((e.target as HTMLInputElement).checked)
+            }
+            style={{ marginTop: 2 }}
+          />
+          <span>
+            Disable <code style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>window.smirk</code> on websites
+          </span>
+        </label>
+        <p
+          style={{
+            fontSize: 11,
+            opacity: 0.55,
+            margin: '6px 0 0 24px',
+            lineHeight: 1.4,
+          }}
+        >
+          Prevents websites from detecting Smirk is installed. Breaks
+          dapp integrations (smirk.cash login, tip claims, etc.).
+          Takes effect on next page load for each tab.
+        </p>
+      </section>
+      )}
 
+      {/* Connected sites: the off-switch for every standing dapp grant.
+          Sits next to the injection toggle because both answer the same
+          question (what can websites do with this wallet), and it is what
+          makes the broad host permission defensible. */}
+      <ConnectedSitesPanel />
+
+    </div>;
+  }
+  if (route.current === 'settings/recovery') {
+    return <div class="wallet-settings">
+      {back}
         {/* Reveal requires the password and current live session. Temporary
           * decryption does not replace signing keys or renew the grace period.
           * The displayed phrase stays in component state, never storage. */}
@@ -1318,6 +1309,72 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
           )}
         </section>
 
+    </div>;
+  }
+  return (
+    <div class="wallet-settings settings-menu">
+      <div class="settings-title">
+        <h2>Settings</h2>
+        <button onClick={() => void onLock()} data-testid="settings-lock-now-btn">Lock wallet now</button>
+      </div>
+      <div class="settings-options">
+        <label>Theme
+          <select id="settings-theme" value={themeId} title={getTheme(themeId)?.description}
+            onChange={e => void setThemeId(e.currentTarget.value)}>
+            {listThemes().map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+        </label>
+        <label>Balance equivalent
+          <select data-testid="balance-unit" value={displayUnit(sessionState.ui.denomination)}
+            onChange={e => {
+              const next = displayUnit(e.currentTarget.value);
+              void store.update(s => { s.ui.denomination = next; });
+            }}>
+            {units.map(value => <option key={value} value={value}>{value}</option>)}
+          </select>
+        </label>
+        {!IS_DESKTOP && <label>Auto-lock
+          <select id="settings-autolock" data-testid="settings-autolock-select" value={String(autoLockMinutes)}
+            onChange={e => void setAutoLock(Number(e.currentTarget.value))}>
+            {AUTO_LOCK_OPTIONS.map(option => (
+              <option key={option.value} value={String(option.value)}
+                data-testid={option.value === 0 ? 'settings-autolock-immediately' : undefined}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>}
+      </div>
+      {!IS_DESKTOP && autoLockMinutes !== 0 && (
+        <small class="settings-grace">Keys stay in memory until timeout.</small>
+      )}
+      <div class="settings-links">
+        {settingsLinks.map(([id, label, path]) => (
+          <button key={id} type="button" data-testid={`settings-${id}-nav`}
+            onClick={() => void navigate('settings/' + id)}>
+            <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
+              stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d={path} />
+            </svg>
+            <span>{label}</span>
+          </button>
+        ))}
+        {getBrowserStatusController() && <button data-testid="settings-connections-nav"
+          onClick={() => void navigate('connections')}>Connections</button>}
+      </div>
+      {!IS_DESKTOP && <ExtensionConnectionOptions />}
+      {IS_DESKTOP && (
+          <DesktopAutoLockChoices
+            value={autoLockMinutes}
+            options={[
+              { value: 0, label: 'Immediately when you switch apps' },
+              { value: DESKTOP_AUTO_LOCK_MINUTES, label: '5 minutes of inactivity' },
+              ...AUTO_LOCK_OPTIONS.slice(1).map(option => ({ ...option, label: option.label + ' of inactivity' })),
+            ]}
+            onChange={(minutes) => void setAutoLock(minutes)}
+          />
+      )}
+      <small data-testid="settings-build-identity">{buildIdentity(APP_VERSION)}</small>
         {browserController && (
         // Desktop-only: surface the v0.3.0 known limitations a user
         // would otherwise blame on a bug. Notifications are silent
@@ -1333,7 +1390,7 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
           }}
         >
           <div style={{ fontSize: 12, opacity: 0.8, marginBottom: 4 }}>
-            Desktop limitations (v0.3.0)
+            Desktop notifications
           </div>
           <ul
             style={{
@@ -1345,235 +1402,12 @@ function SettingsStub({ wallet, onLock, onForgetComplete }: {
             }}
           >
             <li>
-              Tip-arrival notifications are silent (no OS-level
-              alerts). Check the Inbox tab for new tips.
+              Check Inbox for tips. Desktop notifications are silent.
             </li>
           </ul>
         </section>
       )}
 
-      <section style={{ marginTop: 20 }}>
-        <label htmlFor="settings-theme"
-          style={{
-            display: 'block',
-            fontSize: 12,
-            color: 'var(--smirk-fg-muted)',
-            marginBottom: 6,
-          }}
-        >
-          Theme
-        </label>
-        <select id="settings-theme"
-          aria-describedby="settings-theme-description"
-          value={themeId}
-          onChange={(e) => void setThemeId((e.target as HTMLSelectElement).value)}
-          style={{
-            width: '100%',
-            minHeight: 44,
-            height: 44,
-            padding: '8px 10px',
-            background: 'var(--smirk-bg-sunken)',
-            color: 'var(--smirk-fg)',
-            border: '1px solid var(--smirk-border-strong)',
-            borderRadius: 'var(--smirk-radius)',
-            fontFamily: 'inherit',
-            fontSize: 13,
-          }}
-        >
-          {listThemes().map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-            </option>
-          ))}
-        </select>
-        <p id="settings-theme-description" style={{ margin: '8px 0 0', color: 'var(--smirk-fg-muted)', fontSize: 13, lineHeight: 1.5 }}>
-          {getTheme(themeId)?.description ?? 'Choose a look for this wallet.'}
-        </p>
-      </section>
-
-      {/* Assets visibility: let the user curate which coins appear
-          on Home, in choosers, and in balance polling. Hiding an
-          asset never destroys access; the wallet still owns the keys.
-          See docs/MULTI_ASSET_ARCHITECTURE.md for the long-form
-          rationale + the polling cost savings. */}
-      <AssetsVisibilityPanel sessionState={sessionState} />
-
-      {/* Extension only. The toggle controls whether window.smirk is injected
-          into web pages, which is a content-script concern; the desktop app
-          has no content scripts and never injects anything. Rendered there it
-          persisted as checked and changed nothing, so it told a privacy-minded
-          user they had disabled an exposure that never existed. A control that
-          reports a protection it does not provide is worse than its absence.
-          Same gating the auto-lock callout above already uses. */}
-      {browserController && (
-      <section style={{ marginTop: 20 }}>
-        <label
-          style={{
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: 10,
-            fontSize: 13,
-            cursor: injectDisabled === null ? 'default' : 'pointer',
-            lineHeight: 1.35,
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={injectDisabled === true}
-            disabled={injectDisabled === null}
-            onChange={(e) =>
-              void toggleInjectDisabled((e.target as HTMLInputElement).checked)
-            }
-            style={{ marginTop: 2 }}
-          />
-          <span>
-            Disable <code style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' }}>window.smirk</code> on websites
-          </span>
-        </label>
-        <p
-          style={{
-            fontSize: 11,
-            opacity: 0.55,
-            margin: '6px 0 0 24px',
-            lineHeight: 1.4,
-          }}
-        >
-          Prevents websites from detecting Smirk is installed. Breaks
-          dapp integrations (smirk.cash login, tip claims, etc.).
-          Takes effect on next page load for each tab.
-        </p>
-      </section>
-      )}
-
-      {/* Connected sites: the off-switch for every standing dapp grant.
-          Sits next to the injection toggle because both answer the same
-          question (what can websites do with this wallet), and it is what
-          makes the broad host permission defensible. */}
-      <ConnectedSitesPanel />
-
-      {/* Security section: fingerprint display, change-password
-          flow, export-raw-keys panel. Three audit-flagged TODOs
-          rolled into one Settings group. */}
-      <SecurityPanel wallet={wallet} />
-
-      {/* Cross-asset Sent Tips entry point. Per-asset history covers
-          the day-to-day case (a few rows per coin); this is for
-          finding a forgotten clawback-eligible tip across all 5
-          chains in one view. Same affordances as the per-asset
-          rows (Clawback + Discard Draft) but in a single list. */}
-      <SettingsNavRow
-        label="Sent Tips"
-        hint="Cross-asset list of every tip you've sent + inline clawback"
-        onClick={() => void navigate('settings/sent-tips')}
-        testid="settings-sent-tips-nav"
-      />
-
-      {/* Coins and tips left at addresses earlier Smirk versions used for the
-          same phrase. */}
-      <SettingsNavRow
-        label="Older addresses and tips"
-        hint="Find and move funds left at addresses earlier Smirk versions used"
-        onClick={() => void navigate('settings/old-addresses')}
-        testid="settings-old-addresses-nav"
-      />
-
-      {/* Nostr identity: link the seed-derived npub for "Sign in with Nostr"
-          (NIP-98) on any Smirk-compatible backend (Identity Phase 1). */}
-      <SettingsNavRow
-        label="Nostr identity"
-        hint="Link your seed-derived npub to sign in with Nostr"
-        onClick={() => void navigate('settings/nostr')}
-        testid="settings-nostr-nav"
-      />
-
-
-      {!IS_DESKTOP && <ExtensionConnectionOptions />}
-      {getBrowserStatusController() && (
-        <SettingsNavRow
-          label="Connections"
-          hint="Manage Tor and connections to the browser extension"
-          onClick={() => void navigate('connections')}
-          testid="settings-connections-nav"
-        />
-      )}
-
-      {/* Backend selection: point the wallet at a self-hosted smirk-backend or
-          another operator's for max privacy (self-sovereign). */}
-      <SettingsNavRow
-        label="Backend"
-        hint="Choose which backend the wallet talks to (run your own for max privacy)"
-        onClick={() => void navigate('settings/backend')}
-        testid="settings-backend-nav"
-      />
-
-      <button
-        onClick={() => void onLock()}
-        data-testid="settings-lock-now-btn"
-        style={{
-          marginTop: 20,
-          padding: '8px 14px',
-          background: 'rgba(255,255,255,0.05)',
-          border: '1px solid rgba(255,255,255,0.12)',
-          borderRadius: 6,
-          color: 'inherit',
-          fontFamily: 'inherit',
-          fontSize: 13,
-          cursor: 'pointer',
-        }}
-      >
-        Lock wallet now
-      </button>
-
-      {/* Which build is this. The version alone cannot answer it: it changes
-          on release, not per build, so three weeks of binaries all reported
-          0.3.0 and a stale one was twice diagnosed as a code defect. The
-          commit is the only identifier that changes when the bytes do, and a
-          bug report is worth far more with it than without. Selectable, so it
-          can be copied into a report rather than transcribed from a photo. */}
-      <p
-        data-testid="settings-build-identity"
-        style={{
-          marginTop: 18,
-          fontSize: 11,
-          opacity: 0.45,
-          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-          userSelect: 'text',
-        }}
-      >
-        {buildIdentity(APP_VERSION)}
-      </p>
-
-      <section style={{ marginTop: 28, paddingTop: 16, borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-        <h3 style={{ fontSize: 13, fontWeight: 600, margin: '0 0 6px', opacity: 0.85 }}>
-          Danger zone
-        </h3>
-        <p style={{ fontSize: 11, opacity: 0.55, margin: '0 0 10px', lineHeight: 1.4 }}>
-          Deleting this wallet wipes its encrypted keystore from this device. You
-          can only recover with your recovery phrase.
-        </p>
-        {!forgetOpen ? (
-          <button
-            onClick={() => setForgetOpen(true)}
-            style={{
-              padding: '8px 14px',
-              background: 'rgba(239, 68, 68, 0.10)',
-              border: '1px solid rgba(239, 68, 68, 0.4)',
-              borderRadius: 6,
-              color: '#ef4444',
-              fontFamily: 'inherit',
-              fontSize: 13,
-              cursor: 'pointer',
-            }}
-          >
-            Forget this wallet…
-          </button>
-        ) : (
-          <ForgetWalletFlow
-            onCancel={() => setForgetOpen(false)}
-            onConfirmed={onForgetComplete}
-          />
-        )}
-      </section>
     </div>
   );
 }
@@ -1616,7 +1450,7 @@ function ForgetWalletFlow({
       }}
     >
       <div>
-        <div style={{ fontSize: 13, fontWeight: 600, color: '#ef4444', marginBottom: 6 }}>
+        <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--smirk-negative)', marginBottom: 6 }}>
           ⚠ Forget this wallet
         </div>
         <p style={{ fontSize: 12, opacity: 0.85, lineHeight: 1.5, margin: 0 }}>

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Smirk Wallet",
-  "version": "0.3.4",
-  "description": "Bitcoin, Litecoin, Monero, Wownero and Grin wallet with Nostr. Your spending keys stay on your device.",
+  "version": "0.3.5",
+  "description": "Bitcoin, Litecoin, Monero, Wownero and Grin wallet with Ethereum balances and Nostr. Your spending keys stay on your device.",
   "permissions": [
     "declarativeNetRequestWithHostAccess",
     "storage",
@@ -11,7 +11,9 @@
     "clipboardRead",
     "clipboardWrite"
   ],
-  "optional_permissions": ["nativeMessaging"],
+  "optional_permissions": [
+    "nativeMessaging"
+  ],
   "host_permissions": [
     "<all_urls>"
   ],

@@ -14,7 +14,7 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 // A separate empty browser profile for each case. Seed the real ledger on an
 // inert extension page. Only the packaged popup can perform a successful release.
 const temp = await mkdtemp(join(tmpdir(), 'smirk-unsigned-'));
-const ext = resolve(process.argv[2] || process.env.EXTENSION_DIST || join(root, 'packages/extension/dist'));
+const ext = resolve(process.argv.slice(2).find(arg => arg !== '--themes') || process.env.EXTENSION_DIST || join(root, 'packages/extension/dist'));
 const aliases = Object.fromEntries(
   ['native-first-leader-platform', 'native-ordinary-leader-platform', 'ready-backup-file-platform'].map((name) => [
     '@smirk/internal/' + name,
@@ -128,6 +128,18 @@ async function exercise(asset, script, phase, reselect) {
   }
   try {
     let p = await open(true);
+    if (phase === 'themes') {
+      await p.evaluate(() => window.probe.cache());
+      await p.goto(new URL('popup.html?ctx=popup', p.url()).href);
+      await p.getByTestId('lockscreen-password-input').fill(password);
+      await p.getByRole('button', { name: 'Unlock', exact: true }).click();
+      await p.getByTestId('nav-tab-home').click();
+      await p.getByTestId('nav-tab-home').click();
+      await (await import('./packaged-themes.mjs')).checkThemes(p);
+      assert.equal(relays, 0);
+      assert.equal(pageErrors, 0);
+      return;
+    }
     await p.evaluate((phase) => {
       window.interrupt = phase;
       window.pending = window.probe.start();
@@ -209,13 +221,14 @@ async function exercise(asset, script, phase, reselect) {
 }
 try {
   const script = await bundle();
-  for (const asset of ['xmr', 'wow']) {
+  if (process.argv.includes('--themes')) await exercise('xmr', script, 'themes', false);
+  else for (const asset of ['xmr', 'wow']) {
     await exercise(asset, script, 'PreparingStarted', true);
     await exercise(asset, script, 'Reserved', false);
     await exercise(asset, script, 'Signed', false);
   }
 } catch (error) {
-  console.error('Payment recovery test failed at', failureSite(error) ?? 'setup');
+  console.error(process.argv.includes('--themes') ? 'Packaged theme check failed at' : 'Payment recovery test failed at', failureSite(error) ?? 'setup');
   process.exitCode = 1;
 } finally {
   await rm(temp, { recursive: true, force: true });

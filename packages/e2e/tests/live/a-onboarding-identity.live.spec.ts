@@ -405,6 +405,7 @@ function defineScenarios(): void {
     const page = await openHome(footage, alice);
     await tabRoot(footage, page, 'settings');
 
+    await footage.tap(page.getByTestId('settings-security-nav'), 'settings-security-nav');
     const policies = [
       ['require-password-sends', 'password for every send'],
       ['require-password-signing', 'password for signing'],
@@ -422,6 +423,7 @@ function defineScenarios(): void {
       }
     }
 
+    await footage.tap(page.getByTestId('settings-back'), 'settings-back');
     await settingsSection(footage, page, 'settings-backend-nav', 'settings-backend-screen', 'Backend screen');
     await expect(page.getByTestId('backend-current')).toContainText(new URL(BACKEND_URL).host);
     await footage.result(page, 'backend in use');
@@ -453,12 +455,15 @@ function defineScenarios(): void {
     }
     await footage.result(page, 'build stamp');
 
+    await footage.tap(page.getByTestId('settings-sites-nav'), 'settings-sites-nav');
     const sites = page.getByTestId('settings-connected-sites');
     await sites.scrollIntoViewIfNeeded();
     await expect(sites).not.toContainText('Loading…', { timeout: 15_000 });
     await expect(sites).toContainText(/No sites are connected|Revoke|smirk|http/i);
     await footage.result(page, 'connected sites');
 
+    await footage.tap(page.getByTestId('settings-back'), 'return to settings');
+    await footage.tap(page.getByTestId('settings-recovery-nav'), 'settings-recovery-nav');
     const field = page.getByTestId('settings-reveal-password');
     await field.scrollIntoViewIfNeeded();
     await expect(field).toHaveAttribute('type', 'password');

@@ -159,7 +159,8 @@ test('capture the wallet surfaces used in store listings', async ({
   // rejected, which is why `<all_urls>` is justified. The store listing argues
   // that a site reaches nothing without an explicit grant and that a user can
   // withdraw one; this is the screen that shows it, so it needs its own frame.
-  // It sits below the fold on the Settings screen, so 08 does not include it.
+  // Connected sites has its own panel in Settings.
+  await page.getByTestId('settings-sites-nav').click();
   const connected = page.getByTestId('settings-connected-sites');
   if (await connected.isVisible({ timeout: 10_000 }).catch(() => false)) {
     await connected.scrollIntoViewIfNeeded();

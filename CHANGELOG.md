@@ -1,6 +1,6 @@
 # Changelog
 
-> Status: stable · Updated 2026-12-02 · Applies to: Smirk client source
+> Status: stable · Updated 2026-12-13 · Applies to: Smirk client source
 
 All notable user-facing changes to Smirk Wallet.
 
@@ -14,6 +14,13 @@ Backend changes that don't affect wallet behavior land separately in
 the public `smirk-backend-core` repo and aren't echoed here.
 
 ## [Unreleased]
+
+- Reopen an interrupted Monero or Wownero payment and release an unsigned reservation after reselecting the same server. Signed payments stay protected.
+- Home and Settings fit the browser popup across all 12 themes. Game Boy uses pixel lettering for headings and tabs. Monero has copper rings and Wownero has a pink and gold sunset.
+- Choose a balance equivalent in another currency or turn it off. New wallets can use a 24-word recovery phrase. The default remains 12 words.
+- Check Ethereum, USDC, USDT and DAI balances on a compatible server.
+
+## [0.3.4]
 
 - Request a fresh Bitcoin or Litecoin address, or a Monero or Wownero subaddress, on a server that supports it. Wallets using the same server can request addresses from separate devices.
 - Import can check saved Monero and Wownero scan origins or use an explicit block height when the backend advertises restore planning and its policy permits the height.

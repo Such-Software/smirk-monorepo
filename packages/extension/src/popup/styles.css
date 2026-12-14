@@ -405,3 +405,91 @@ html:not([data-surface="desktop"]) main:has(> .smirk-home) { padding-block: 4px 
   html:not([data-surface="desktop"]) :where(#root, #root *) { scrollbar-width: none; }
   html:not([data-surface="desktop"]) #root ::-webkit-scrollbar { display: none; }
 }
+
+/* The main panel owns vertical scrolling. Inputs include their own padding. */
+.wallet-settings, .wallet-settings *, .wallet-settings *::before, .wallet-settings *::after {
+  box-sizing: border-box;
+}
+.wallet-settings {
+  width: 100%;
+  max-width: 620px;
+  margin-inline: auto;
+  min-width: 0;
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.wallet-settings :is(input,select,button,textarea) { min-width: 0; max-width: 100%; }
+.wallet-settings :is(button,select,input:not([type=checkbox],[type=radio])) { min-height: 44px; }
+.wallet-settings :is(button,summary,select,input):focus-visible {
+  outline: 2px solid var(--smirk-border-strong) !important;
+  outline-offset: 2px;
+}
+.wallet-settings :is(input[type=checkbox],input[type=radio]) { accent-color: var(--smirk-accent); }
+.wallet-settings label:has(input[type=checkbox]) { min-height: 44px; align-items: center !important; }
+.wallet-settings :is(input[type=password],input[type=text],textarea) {
+  background: var(--smirk-bg-elevated) !important;
+  border: 1px solid var(--smirk-border-strong) !important;
+  color: var(--smirk-fg) !important;
+  font: 16px var(--smirk-font-family-mono) !important;
+}
+.wallet-settings p:not([role=alert]) { font-size: 14px !important; opacity: 1 !important; }
+.wallet-settings [data-testid=settings-revealed-phrase] { text-transform: none; }
+main:has(> .settings-menu) { padding-block: 6px !important; }
+.settings-menu, .settings-options, .settings-links { display: grid; gap: 4px; grid-template-columns: minmax(0,1fr); }
+.settings-title, .settings-options label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.settings-title h2 { font-size: 20px; margin: 0; }
+.settings-options label { font-weight: 500; }
+.settings-options select {
+  flex: 0 0 52%;
+  font: inherit;
+  padding: 0 8px;
+  color: var(--smirk-fg);
+  background-color: var(--smirk-bg-elevated);
+  border: 1px solid var(--smirk-border);
+  border-radius: var(--smirk-radius-sm);
+}
+.settings-links { grid-template-columns: repeat(2,minmax(0,1fr)); margin-block: 3px; gap: 5px; }
+.settings-menu :is(.settings-links,.settings-title) button,
+.wallet-settings .settings-back, .settings-menu details {
+  font: 550 14px/1.25 var(--smirk-font-family);
+  border: 1px solid var(--smirk-border);
+  border-radius: var(--smirk-radius);
+  color: var(--smirk-fg);
+  background: var(--smirk-bg-elevated);
+}
+.settings-menu :is(.settings-links,.settings-title) button, .wallet-settings .settings-back {
+  cursor: pointer;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 2px 8px;
+  text-align: left;
+}
+.settings-menu .settings-links svg { flex: none; color: var(--smirk-accent); }
+.settings-menu :is(.settings-links,.settings-title) button:hover,
+.wallet-settings .settings-back:hover, .settings-menu details:hover {
+  border-color: var(--smirk-accent);
+}
+.settings-menu details { padding-inline: 12px; }
+.settings-menu summary { min-height: 44px; line-height: 1.4; padding-block: 11px; }
+.settings-menu summary::marker { color: var(--smirk-accent); }
+.settings-menu details p { font-weight: 400; line-height: 1.45; margin: 4px 0 12px; }
+.settings-grace { font-size: 13px; color: var(--smirk-fg-muted); }
+.settings-menu [data-testid=settings-build-identity] {
+  font: 12px/1.5 var(--smirk-font-family-mono);
+  color: var(--smirk-fg-muted);
+  text-align: center;
+  user-select: text;
+}
+.smirk-bottom-nav[aria-orientation=horizontal] .smirk-bottom-nav__tab {
+  min-width: 0;
+  padding: 6px 1px !important;
+  line-height: 1.2;
+}
+.smirk-bottom-nav[aria-orientation=horizontal] .smirk-bottom-nav__tab > span:last-child {
+  font-family: system-ui,sans-serif;
+  font-size: 12px;
+  letter-spacing: 0;
+  text-transform: none;
+}
