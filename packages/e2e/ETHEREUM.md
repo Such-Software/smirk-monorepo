@@ -52,3 +52,27 @@ The fixture injects an encrypted keystore and offline authentication.
 Browser requests reach the backend transaction routines through private
 pipes. The test does not cover onboarding, production HTTP routing, live
 gateway permissions, store installation or mainnet propagation.
+
+## Fractional amounts and alternate seed lengths
+
+Run the command below from the backend after the packaged upgrade test.
+Keep both package paths set. Use the candidate for the first launch as
+well to exercise its own signing flow. This requires the expanded
+rehearsal in both repositories.
+
+```sh
+ETH_REHEARSAL_PREVIOUS="$ETH_REHEARSAL_CANDIDATE" ETH_REHEARSAL_EXPANDED=1 \
+  cargo test --locked --offline --lib mainnet_contracts_offline -- --ignored --nocapture
+```
+
+Expect 15 more Chromium launches. ETH and USDC use 24 words. USDT and DAI
+use 12. Check the printed versions, the fractional transfer announcement,
+four successes and the DAI revert. The browser checks signed bytes against
+the amounts below. Rust independently checks the mined balances in atomic
+units, including values above the JavaScript safe integer limit.
+
+| Asset | Amount |
+| --- | ---: |
+| ETH | 0.012345678901234567 |
+| USDC and USDT | 1.234567 |
+| DAI | 1.234567890123456789 |

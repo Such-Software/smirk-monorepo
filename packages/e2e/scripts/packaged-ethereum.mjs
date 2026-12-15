@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium, expect } from '@playwright/test';
-import { keccak256, parseTransaction, recoverTransactionAddress, formatUnits, getAddress } from 'viem';
+import { keccak256, parseTransaction, recoverTransactionAddress, formatUnits, parseUnits, getAddress } from 'viem';
 import { mnemonicToAccount } from 'viem/accounts';
 import { generateMnemonicPhrase } from '../../core/dist/hd.js';
 import { createKeystore } from '../../core/dist/keystore.js';
@@ -37,12 +37,16 @@ const contracts = {
 };
 let step = 'setup';
 async function run() {
-  const {asset, revert} = await read();
+  const {asset, revert, expanded = false} = await read();
+  assert.equal(expanded,process.env.ETH_REHEARSAL_EXPANDED === '1','Browser and backend rehearsal modes disagree.');
   const outcome = revert ? 'Transfer failed · fee charged' : 'Transfer finalized';
   assert(asset === 'ETH' || Object.hasOwn(contracts, asset));
   const decimals = ['USDC','USDT'].includes(asset) ? 6 : 18;
-  const value = formatUnits(1n, decimals);
-  const words = ['ETH','USDC'].includes(asset) ? 12 : 24;
+  const amounts = { ETH:'0.012345678901234567', USDC:'1.234567', USDT:'1.234567', DAI:'1.234567890123456789' };
+  const value = expanded ? amounts[asset] : formatUnits(1n, decimals);
+  const units = parseUnits(value,decimals);
+  const twelveWords = expanded ? ['USDT','DAI'] : ['ETH','USDC'];
+  const words = twelveWords.includes(asset) ? 12 : 24;
   const password = randomUUID(), mnemonic = generateMnemonicPhrase(words);
   const key = await createKeystore(mnemonic, password);
   const from = mnemonicToAccount(mnemonic).address;
@@ -77,12 +81,12 @@ async function run() {
       limit = formatUnits(tx.gas * tx.maxFeePerGas,18);
       if (asset === 'ETH') {
         assert.equal(getAddress(tx.to),to);
-        assert.equal(tx.value,1n);
+        assert.equal(tx.value,units);
         assert(!tx.data || tx.data === '0x');
       } else {
         assert.equal(tx.to.toLowerCase(),contracts[asset]);
         assert.equal(tx.value ?? 0n,0n);
-        assert.equal(tx.data,'0xa9059cbb' + to.slice(2).toLowerCase().padStart(64,'0') + '1'.padStart(64,'0'));
+        assert.equal(tx.data,'0xa9059cbb' + to.slice(2).toLowerCase().padStart(64,'0') + units.toString(16).padStart(64,'0'));
       }
       assert.equal((await request(action,body)).hash,hash);
       return route.abort(); // Node accepted it. The browser never receives the reply.
