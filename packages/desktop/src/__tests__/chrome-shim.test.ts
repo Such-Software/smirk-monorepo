@@ -153,6 +153,13 @@ test('runtime.getManifest reports its desktop boundary without inventing MV3 ide
   assert.throws(() => runtime.getManifest(), /unavailable on desktop/);
 });
 
+test('desktop cannot verify the originating browser tab for a linked login', async () => {
+  installChromeShim();
+  const chromeGlobal = (globalThis as { chrome?: Record<string, unknown> }).chrome!;
+  const tabs = chromeGlobal['tabs'] as { get: (id: number) => Promise<unknown> };
+  await assert.rejects(tabs.get(42), /browser tab lookup is unavailable on desktop/i);
+});
+
 test('opening an extension wallet tab rejects with a desktop-specific cause', async () => {
   installChromeShim();
   const chromeGlobal = (globalThis as { chrome?: Record<string, unknown> }).chrome!;

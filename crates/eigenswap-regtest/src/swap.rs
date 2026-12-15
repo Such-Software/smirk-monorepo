@@ -381,7 +381,7 @@ fn fee_hint(failure: &SetupFailure) -> Option<&'static str> {
         failure,
         SetupFailure::Refused(SetupRefusal::Fee(FeeRefusal::FeeRateOutOfRange { .. }))
     )
-    .then_some("The fee estimates disagree. Check both sources before requesting a fresh quote.")
+    .then_some("The fee estimates disagree. This is retryable after checking both sources. The acceptance window is never widened.")
 }
 
 /// Runs quote and setup and makes the swap durable. Returns the record,

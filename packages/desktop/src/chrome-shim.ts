@@ -285,6 +285,9 @@ export function installChromeShim(): void {
       },
     },
     tabs: {
+      async get(_tabId: number): Promise<never> {
+        throw new Error('Browser tab lookup is unavailable on desktop.');
+      },
       async getCurrent(): Promise<undefined> { return undefined; },
       async update(): Promise<never> {
         throw new Error('Browser tab selection is unavailable in the desktop wallet.');

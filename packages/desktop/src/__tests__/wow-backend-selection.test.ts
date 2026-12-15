@@ -29,11 +29,11 @@ async function fixture(){
  const pick=(name:string,tree=ast)=>{const n=tree.statements.find(x=>ts.isFunctionDeclaration(x)&&x.name?.text===name);assert.ok(n);return n.getText(tree).replace(/^export /,'');};
  const feeSource=await readFile(new URL('../../../extension/src/popup/send-fee-consent.ts',import.meta.url),'utf8'),feeAst=ts.createSourceFile('send-fee-consent.ts',feeSource,ts.ScriptTarget.Latest,true);
  const hash=feeAst.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(declaration=>ts.isIdentifier(declaration.name)&&declaration.name.text==='hash'));assert.ok(hash);
- const js=ts.transpileModule(hash.getText(feeAst)+'\n'+pick('captureSendFeeScope',feeAst)+'\n'+pick('preflightPrivacyBackendSelection')+'\n'+pick('send')+'\nreturn send;',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const js=ts.transpileModule(hash.getText(feeAst)+'\n'+pick('captureSendFeeScope',feeAst)+'\n'+pick('preflightPrivacyBackendSelection')+'\n'+pick('send')+'\nreturn { send, preflightPrivacyBackendSelection };',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  class OtherRefusal extends Error {}
  const read=async (...args:Parameters<typeof readEffectiveBackendConfig>)=>{const value=await readEffectiveBackendConfig(...args);afterRead();return value;};
- const send=new Function('assertOperationSession','api','readEffectiveBackendConfig','storage','WowLedgerRefusal','utxoRecipientOutputBytes','ltcSpendLedger','sendAuthorized','LtcLedgerRefusal','PaymentFeeRefusal','chainProviders','utxoProviderGeneration','lwsProviderGeneration','sha256','bytesToHex',js)(()=>{},api,read,storage,WowLedgerRefusal,()=>null,{},async(_wallet:unknown,_fields:unknown,_exclude:unknown,_control:unknown,_lease:unknown,_operationAuthorized:unknown,feeScope:{current():void})=>{assert.ok(Object.isFrozen(feeScope));feeScope.current();authorized++;return {ok:true,txid:"fixture-transaction"};},OtherRefusal,PaymentFeeRefusal,chainProviders,utxoProviderGeneration,lwsProviderGeneration,sha256,bytesToHex);
- return {storage,send,api,rows,get authorized(){return authorized;},unavailable(){readFailure=true;},change(next:string,style='namespaced'){url=next;dialect=style;generation++;},onRead(fn:()=>void){afterRead=fn;}};
+ const {send,preflightPrivacyBackendSelection}=new Function('assertOperationSession','api','readEffectiveBackendConfig','storage','WowLedgerRefusal','utxoRecipientOutputBytes','ltcSpendLedger','sendAuthorized','LtcLedgerRefusal','PaymentFeeRefusal','chainProviders','utxoProviderGeneration','lwsProviderGeneration','sha256','bytesToHex',js)(()=>{},api,read,storage,WowLedgerRefusal,()=>null,{},async(_wallet:unknown,_fields:unknown,_exclude:unknown,_control:unknown,_lease:unknown,_operationAuthorized:unknown,feeScope:{current():void})=>{assert.ok(Object.isFrozen(feeScope));feeScope.current();authorized++;return {ok:true,txid:"fixture-transaction"};},OtherRefusal,PaymentFeeRefusal,chainProviders,utxoProviderGeneration,lwsProviderGeneration,sha256,bytesToHex);
+ return {storage,send,preflightPrivacyBackendSelection,api,rows,get authorized(){return authorized;},unavailable(){readFailure=true;},change(next:string,style='namespaced'){url=next;dialect=style;generation++;},onRead(fn:()=>void){afterRead=fn;}};
 }
 const fields={fromAssetId:'wow',amountAtomic:1n,toAddress:'synthetic',feeRateSatPerVb:1,sweep:false};
 test('fresh official default admits WOW and XMR without writing a selection', async () => {
@@ -97,7 +97,15 @@ test('existing custom backend is never rewritten and mismatches or malformed rec
 });
 test('unreadable selection and a backend change during read remain fail closed',async()=>{
  const f=await fixture();f.unavailable();const unavailable=await f.send({},fields);assert.equal(unavailable.ok,false);assert.match(unavailable.error,/Could not read/);assert.equal(f.authorized,0);
- const g=await fixture();await g.storage.set(BACKEND_CONFIG_KEY,{...fallback,chosenAt:1});g.onRead(()=>g.change('https://other.invalid/api/v1'));const changed=await g.send({},fields);assert.equal(changed.ok,false);assert.match(changed.error,/routing_changed/);assert.equal(g.authorized,0);
+ const g=await fixture();await g.storage.set(BACKEND_CONFIG_KEY,{...fallback,chosenAt:1});g.onRead(()=>g.change('https://other.invalid/api/v1'));
+ await assert.rejects(g.preflightPrivacyBackendSelection({}), (err: unknown) =>
+   err instanceof WowLedgerRefusal && err.cause === 'routing_changed');
+ // The dispatcher deliberately keeps internal refusal codes out of the UI.
+ g.change(fallback.url);
+ const changed=await g.send({},fields);
+ assert.equal(changed.ok,false);
+ assert.equal(changed.error,'WOW payment unavailable. Check Activity before trying again.');
+ assert.equal(g.authorized,0);
 });
 
 
