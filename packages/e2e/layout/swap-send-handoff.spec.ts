@@ -164,12 +164,14 @@ async function serve(context: BrowserContext): Promise<{ quotes: URLSearchParams
 
 test('Open Send after a THORChain confirm prefills the binding deposit, and Send signs exactly it with its memo', async ({ browserName }) => {
   test.skip(browserName !== 'chromium', 'loads an unpacked extension, which only Chromium does');
-  const context = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'smirk-swap-send-')), {
-    headless: !process.env.HEADED,
-    channel: 'chromium',
-    args: [`--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`],
-  });
+  const profile = mkdtempSync(join(tmpdir(), 'smirk-swap-send-'));
+  let context: BrowserContext | undefined;
   try {
+    context = await chromium.launchPersistentContext(profile, {
+      headless: !process.env.HEADED,
+      channel: 'chromium',
+      args: [`--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`],
+    });
     const { quotes, hosts } = await serve(context);
     let [worker] = context.serviceWorkers();
     if (!worker) worker = await context.waitForEvent('serviceworker');
@@ -233,6 +235,10 @@ test('Open Send after a THORChain confirm prefills the binding deposit, and Send
     expect(await page.evaluate(() => window.__submitted.length)).toBe(0);
     expect([...hosts].sort(), 'only the wallet server and the THORChain gateway were asked').toEqual([BACKEND_HOST, GATEWAY_HOST].sort());
   } finally {
-    await context.close();
+    try {
+      await context?.close();
+    } finally {
+      rmSync(profile, { recursive: true, force: true });
+    }
   }
 });

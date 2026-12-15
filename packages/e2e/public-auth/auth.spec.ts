@@ -1,3 +1,4 @@
+import { openServerPicker } from '../fixtures/onboarding-server.js';
 import { randomBytes } from 'node:crypto';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -85,7 +86,7 @@ test('released public origin explicit auth denial and account continuity only', 
     const wallet = await context.newPage();
     await wallet.goto(`chrome-extension://${extensionId}/popup.html?ctx=tab`);
     noteStep('Select private backend before fresh wallet');
-    await wallet.getByTestId('onboarding-choose-backend').click();
+    await openServerPicker(wallet);
     await wallet.getByTestId('backend-url-input').fill(backend);
     await wallet.getByTestId('backend-connect-btn').click();
     await wallet.getByTestId('backend-use-btn').click();

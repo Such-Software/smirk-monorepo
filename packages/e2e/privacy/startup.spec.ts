@@ -1,3 +1,4 @@
+import { openServerPicker } from '../fixtures/onboarding-server.js';
 import { mkdtempSync, chmodSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,7 +29,7 @@ test('cold Create handoff opens a welcome tab without a network request', async 
 
 test('community reveal, prefill and Use stay offline; explicit Check requests only that candidate', async ({ startup }) => {
   const page = await startup.installTab();
-  await page.getByTestId('onboarding-choose-backend').click();
+  await openServerPicker(page);
   await page.getByTestId('backend-community-toggle').click();
   await page.getByTestId('backend-community-choice').filter({ hasText: 'moon.vote' }).click();
   await expect(page.getByTestId('backend-url-input')).toHaveValue('https://api.moon.vote/api/v1');

@@ -1,3 +1,4 @@
+import { openServerPicker } from '../fixtures/onboarding-server.js';
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -44,7 +45,7 @@ test('local independent app invoice display and explicit denial, without settlem
     const wallet = await context.newPage();
     await wallet.goto(`chrome-extension://${extensionId}/popup.html?ctx=tab`);
     stage = 'select disposable backend before wallet creation';
-    await wallet.getByTestId('onboarding-choose-backend').click();
+    await openServerPicker(wallet);
     await wallet.getByTestId('backend-url-input').fill(process.env.FUNDLESS_BACKEND_URL!);
     await wallet.getByTestId('backend-connect-btn').click();
     await wallet.getByTestId('backend-use-btn').click();

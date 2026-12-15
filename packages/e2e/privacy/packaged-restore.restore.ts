@@ -46,7 +46,12 @@ async function enterRestoreReview(startup: StartupPrivacyBrowser, caps: object, 
     await route.fulfill({ status, json: caps, headers: { 'access-control-allow-origin': '*' } });
   });
   await page.getByTestId('onboarding-import-btn').click();
-  if (status === 200) await expect(page.getByTestId('import-policy-wow')).toBeVisible();
+  if (status === 200) {
+    const summary = caps === legacy ? 'import-restore-policy-legacy-warning' : 'import-policy-wow';
+    await expect(page.getByTestId(summary)).toBeVisible();
+  } else {
+    await expect(page.getByTestId('import-restore-policy-pending')).toBeVisible();
+  }
   await page.getByTestId('onboarding-import-warning-continue').click();
   // Published zero-entropy checksum vector, not an owner phrase. Only the
   // local mnemonic validator runs; password submission is never reached.
@@ -62,6 +67,8 @@ async function enterRestoreReview(startup: StartupPrivacyBrowser, caps: object, 
 test('packaged restore review enforces advertised per-asset choices locally', async ({ startup }) => {
   const { page, capabilitiesIntercepts } = await enterRestoreReview(startup, modern);
   await expect(page.getByTestId('restore-mode-xmr').locator('option[value="height"]')).toBeDisabled();
+  await page.locator('summary').filter({ hasText: 'About scan history' }).click();
+  await expect(page.getByTestId('import-policy-wow')).toBeVisible();
   await expect(page.getByTestId('import-policy-wow')).toContainText('365');
   await expect(page.getByTestId('restore-date-unavailable')).toBeVisible();
   await page.getByTestId('restore-mode-wow').selectOption('height');
@@ -95,13 +102,17 @@ test('packaged legacy policy blocks custom heights and unverified Grin resume', 
 
 test('packaged unavailable policy stays closed before any wallet creation', async ({ startup }) => {
   const { page, capabilitiesIntercepts } = await enterRestoreReview(startup, { error: 'offline public fixture' }, 503);
-  await expect(page.getByTestId('import-restore-policy-pending')).toBeVisible();
+  await expect(page.getByTestId('import-restore-retry-policy')).toBeVisible();
+  await expect(page.getByTestId('import-restore-retry-policy')).toBeEnabled();
+  await expect(page.locator('[data-testid^="restore-mode-"]')).toHaveCount(0);
   await expect(page.getByTestId('import-restore-continue')).toBeDisabled();
   await assertNoWallet(startup, capabilitiesIntercepts, 4);
   // The largest scheduled onboarding retry delay is 2400ms. Observe a longer
   // quiet window after the fourth refusal, with the same finite permit.
   await page.waitForTimeout(3000);
-  await expect(page.getByTestId('import-restore-policy-pending')).toBeVisible();
+  await expect(page.getByTestId('import-restore-retry-policy')).toBeVisible();
+  await expect(page.getByTestId('import-restore-retry-policy')).toBeEnabled();
+  await expect(page.locator('[data-testid^="restore-mode-"]')).toHaveCount(0);
   await expect(page.getByTestId('import-restore-continue')).toBeDisabled();
   await assertNoWallet(startup, capabilitiesIntercepts, 4);
 });

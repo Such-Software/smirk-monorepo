@@ -1,5 +1,5 @@
 // Installed Chrome qualification for a disposable, old-source forward LTC/WOW or BTC/XMR follower.
-// Run --check-refusal with two unpacked builds to verify the untrusted-file boundary alone.
+// Run --check-refusal with unpacked 0.3.2 or 0.3.5 and the candidate to verify the untrusted-file boundary alone.
 // A synthetic producer calls qualifyFundedUpgrade directly; profile secrets stay in memory.
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
@@ -118,20 +118,24 @@ async function run({
     broadcasts = 0,
     startupKeys;
   try {
-    stage = 'verify original v0.3.2 package artifacts';
-    for (const [file, digest] of [
-      ['popup.js', 'b9968dd548fac164c72978f4c2fb794053d9983f74b1d35b4b945b6a42ed7eb0'],
-      [
-        'native-swap/swap_core_bg.wasm',
-        'e046b6418de8d6b8547bc3d0e81ff9eaa6e8827d594a1b5a4a32c6ee21af7d1b',
-      ],
-    ])
-      assert.equal(
-        createHash('sha256')
-          .update(await readFile(join(baseline, file)))
-          .digest('hex'),
-        digest,
-      );
+    stage = 'verify pinned baseline package artifacts';
+    const version = JSON.parse(await readFile(join(baseline, 'manifest.json'), 'utf8')).version;
+    // The original signed-history fixture remains tied to 0.3.2. Only the
+    // untrusted-file test can use the later review UI and native product.
+    const reviewBaseline = !positive && version === '0.3.5';
+    assert.ok(reviewBaseline || version === '0.3.2');
+    const pins = reviewBaseline
+      ? [
+          ['popup.js', '9cb8e2f4f44cec46ec889c02a881dea0daac761344676fe48c31b6f65f8d71af'],
+          ['native-swap/swap_core_bg.wasm', 'bcb197b779a8360c0cdb7a343c5a2f7e95436c3b84fe9f53c0c4f52a2f2b1575'],
+        ]
+      : [
+          ['popup.js', 'b9968dd548fac164c72978f4c2fb794053d9983f74b1d35b4b945b6a42ed7eb0'],
+          ['native-swap/swap_core_bg.wasm', 'e046b6418de8d6b8547bc3d0e81ff9eaa6e8827d594a1b5a4a32c6ee21af7d1b'],
+        ];
+    for (const [file, digest] of pins) {
+      assert.equal(createHash('sha256').update(await readFile(join(baseline, file))).digest('hex'), digest);
+    }
     stage = 'start private recorder';
     proxy = await startPrivacyProxy();
     const packages = closedControl ? [baseline, candidate, closedControl] : [baseline, candidate];
@@ -341,7 +345,7 @@ async function run({
           page.getByTestId('legacy-swap-reminder').filter({ visible: true }).first(),
         ).toContainText('BTC/XMR');
       await page
-        .getByTestId(i ? 'review-legacy-swap' : 'native-resume-swap')
+        .getByTestId(i || reviewBaseline ? 'review-legacy-swap' : 'native-resume-swap')
         .filter({ visible: true })
         .first()
         .click();
