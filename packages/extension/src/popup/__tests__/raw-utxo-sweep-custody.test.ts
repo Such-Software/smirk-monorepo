@@ -219,3 +219,125 @@ test('a failed EigenSwap recovery write keeps the signed intent and prevents rel
    await assert.rejects(order.releaseBeforeIntent());
  } finally {await lease.close();}
 });
+
+// Keep the ordinary Desktop review, wallet, encrypted ledger and Bitcoin node in
+// one test. Mock the native channel, discovery and XMR. Adapt BTC to regtest RPC.
+// The installed private-chain run covers the actual maker and sealed archive.
+for (const lostReply of [false, true]) {
+  test(`Desktop EigenSwap review to mined lock, relay reply ${lostReply ? 'lost' : 'received'}`,
+    { skip: !process.env.SMIRK_EIGEN_REGTEST_BITCOIND, timeout: 45_000 }, async t => {
+      const { isolatedBitcoinNode } = await import('./eigenswap-bitcoin-node');
+      const { installEigenSetup, submitEigenSetup } = await import('../eigenswap-setup');
+      const { installEigenCheckpointReader, eigenCheckpointReader } = await import('../eigenswap-checkpoint');
+      const { api } = await import('@smirk/core');
+      const node = await isolatedBitcoinNode(t, process.env.SMIRK_EIGEN_REGTEST_BITCOIND!);
+      const f = await fixture(t, 'btc');
+      await storage.set(`smirk:utxo-addressbook:v1:${f.wallet.fingerprint}:btc`, {
+        version: 1, usedReceiveHigh: 0, receiveHigh: 0, changeNext: 0, changeUsedHigh: -1,
+      });
+      const owner = p2wpkh(f.wallet.keys.btc!.publicKey, { ...NETWORK, bech32: 'bcrt' });
+      const source = await node.rpc<string>('sendtoaddress', [owner.address, 0.0005], true);
+      await node.mine();
+      const scan = await node.rpc<{ height: number; unspents: { txid: string; vout: number; height: number; amount: number }[] }>(
+        'scantxoutset', ['start', ['addr(' + owner.address + ')']]);
+      assert.equal(scan.unspents.length, 1);
+      const coin = scan.unspents[0]!;
+      assert.equal(coin.txid, source);
+      const provider = chainProviders.utxo('btc');
+      const genesis = await node.rpc('getblockhash', [0]);
+      const header = await node.rpc('getblockheader', [genesis, false]);
+      t.mock.method(api, 'getBitcoinHeader', async (height: number) => ({ status: 200, data: { height, header } }));
+      t.mock.method(api, 'getCapabilities', async () => ({ status: 200, data: {} }));
+      t.mock.method(provider, 'getHeight', async () => ({ status: 200, data: { height: scan.height } }));
+      t.mock.method(chainProviders.lws('xmr'), 'getHeight', async () => ({ status: 200, data: { height: 100 } }));
+      t.mock.method(provider, 'listOutputs', async () => ({ status: 200, data: {
+        address: f.wallet.addresses.btc, asset: 'btc', utxos: [{ ...coin, value: Math.round(coin.amount * 1e8) }],
+      } }));
+      const events: string[] = [];
+      let expected = '', id = '', mined = '';
+      installEigenCheckpointReader(async request => {
+        assert.equal(hex.encode(request.slice(33, 49)), id);
+        const operation = request[0]!;
+        events.push('saved-' + operation);
+        if (operation === 5) {
+          assert.equal(request[81], 2);
+          assert.ok(hex.encode(request.slice(82, 104)) === hex.encode(owner.script));
+          const size = new DataView(request.buffer, request.byteOffset).getUint32(104);
+          assert.ok(hex.encode(request.slice(108, 108 + size)) === f.state().operations.at(-1)!.wire);
+          assert.equal(request[108 + size], 95);
+          return { swap_id: id, txid: expected };
+        }
+        assert.ok(hex.encode(request.slice(81)) === expected);
+        return { operation, txid: expected };
+      });
+      const reader = eigenCheckpointReader(walletKeystore, f.wallet)!;
+      t.mock.method(provider, 'broadcast', async (wire: string) => {
+        events.push('relay');
+        assert.equal(f.state().operations.at(-1)!.state, 'ExactBroadcastIntent');
+        assert.ok(f.state().operations.at(-1)!.wire === wire);
+        mined = await node.rpc<string>('sendrawtransaction', [wire]);
+        if (lostReply) throw Error('Reply lost after Bitcoin Core accepted the lock');
+        return { status: 200, data: { txid: mined } };
+      });
+      const publicKey = () => hex.encode(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey()));
+      const makerKey = publicKey(), takerKey = publicKey();
+      installEigenSetup(async (order, handle) => {
+        id = String(order.id);
+        const drafted = Promise.withResolvers<void>();
+        const signed = Promise.withResolvers<void>();
+        void handle({ action: 'fund', id, makerKey, takerKey, principal: '20000', ratePerKvb: '2000' }, async response => {
+          const draft = response as { unsignedTx: string; proofs: unknown[] };
+          assert.equal(draft.proofs.length, 1);
+          expected = hex.encode(sha256(sha256(hex.decode(draft.unsignedTx))).reverse());
+          events.push('draft');
+          drafted.resolve();
+        }).catch(drafted.reject);
+        await drafted.promise;
+        void handle({ action: 'approve', txid: expected, principal: '20000', fee: '310', deposit: '0',
+          xmr: '20000000000', redeemFee: '300', refundFee: '400', earlyRefundFee: '200', punishFee: '400' },
+        async wire => {
+          assert.equal(Transaction.fromRaw(hex.decode(String(wire))).id, expected);
+          events.push('signed');
+          signed.resolve();
+        }).catch(signed.reject);
+        await signed.promise;
+        return { archive: btoa('a'.repeat(128)), context: btoa('b'.repeat(100)) };
+      }, 'Regtest');
+      const run = (accept: boolean) => submitEigenSetup(reader, 'fixture', 'peer', {
+        makerPeer: 'peer', priceSatPerXmr: '1000000', minSat: '20000', maxSat: '20000', depositRatio: '0',
+      }, 20000, 310, new AbortController().signal, async terms => {
+        assert.equal(terms.txid, expected);
+        assert.equal(f.state().operations.at(-1)!.state, 'ReservedUnsigned');
+        events.push('review');
+        return accept;
+      });
+      // A decline releases the same input for a fresh order without a relay.
+      await assert.rejects(run(false), /Order canceled/);
+      assert.deepEqual(events, ['draft', 'review']);
+      assert.equal(f.state().operations.at(-1)!.state, 'ReleasedBeforeIntent');
+      assert.deepEqual(await node.rpc('getrawmempool'), []);
+      const declinedId = id;
+      events.length = 0;
+      if (lostReply) await assert.rejects(run(true), /uncertain/);
+      else assert.deepEqual(await run(true), { id, txid: expected });
+      assert.notEqual(id, declinedId);
+      assert.deepEqual(events, ['draft', 'review', 'signed', 'saved-5', 'saved-6', 'relay', ...(lostReply ? [] : ['saved-7'])]);
+      assert.equal(mined, expected);
+      assert.deepEqual(await node.rpc('getrawmempool'), [expected]);
+      assert.equal(f.state().operations.at(-1)!.state, lostReply ? 'Unknown' : 'Submitted');
+      await node.mine();
+      const proof = await node.rpc<{ confirmations: number; vin: {txid:string;vout:number}[]; vout: {value:number;scriptPubKey:{hex:string}}[] }>(
+        'getrawtransaction', [expected, true]);
+      assert.equal(proof.confirmations, 1);
+      assert.equal(proof.vin.length, 1);
+      assert.equal(proof.vin[0]!.txid, source);
+      assert.equal(proof.vin[0]!.vout, coin.vout);
+      assert.deepEqual(proof.vout.map(o => Math.round(o.value * 1e8)), [20000, 29690]);
+      assert.equal(proof.vout[0]!.scriptPubKey.hex, '0020' + hex.encode(sha256(hex.decode('21'+makerKey+'ad21'+takerKey+'ac'))));
+      assert.equal(proof.vout[1]!.scriptPubKey.hex, hex.encode(owner.script));
+      // Reopening the lease must not make an uncertain input spendable again.
+      const lease = await walletKeystore.beginUtxoSpend(f.wallet, 'btc');
+      try { assert.ok(lease.excludedInputs().has(source + ':' + coin.vout)); }
+      finally { await lease.close(); }
+    });
+}

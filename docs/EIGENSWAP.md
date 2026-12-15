@@ -143,6 +143,34 @@ different archive for the same slot is refused to preserve the saved copy.
 Freshness requires independent chain observations before an execution owner
 could resume the swap.
 
+## Test the ordinary wallet against Bitcoin Core
+
+From the repository root with the JS workspaces built, set
+`SMIRK_EIGEN_REGTEST_BITCOIND` to the absolute path of a trusted Bitcoin Core
+binary. The helper uses a new data directory, loopback RPC, disabled peer
+connections and disposable wallets. The mining tests skip when the variable
+is absent.
+
+```sh
+(
+  : "${SMIRK_EIGEN_REGTEST_BITCOIND:?Set the path to bitcoind}"
+  export SMIRK_EIGEN_REGTEST_BITCOIND
+  cd packages/extension || exit 1
+  node --import tsx --import ./src/popup/__tests__/browser-platform-loader.mjs \
+    --test src/popup/__tests__/raw-utxo-sweep-custody.test.ts \
+    src/popup/__tests__/eigenswap-*.test.ts src/popup/__tests__/eigenswap-*.test.tsx
+)
+```
+
+Check that the two Desktop review cases and the two-input lock test ran.
+Each review case declines the first order and reuses the released input for
+a fresh order. The tests require recovery and relay receipts in order, one
+transaction in the mempool, the correct mined lock and change, and a retained
+input after a lost relay reply. They exercise the ordinary wallet setup and
+encrypted ledger with in-memory storage. The native maker channel and Monero
+read are simulated. Run the installed two-wallet exercise separately to check
+native checkpoint storage, the actual peer exchange and the XMR payout.
+
 ## Private-chain desktop taker orders
 
 The dedicated Linux and macOS regtest build can start and advance a BTC-to-XMR
