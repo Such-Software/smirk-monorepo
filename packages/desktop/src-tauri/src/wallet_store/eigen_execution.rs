@@ -98,6 +98,9 @@ impl Execution {
             },
         ))
     }
+    pub fn restored(&self) -> bool {
+        self.entry.get("restored") == Some(&Value::Bool(true))
+    }
     pub fn selection_seed(&self, output: &[u8; 32]) -> Zeroizing<[u8; 32]> {
         checkpoint::sweep_selection_seed(&self.key, output)
     }
@@ -136,18 +139,16 @@ impl Execution {
         };
         let wire = checkpoint::seal_sweep_ring(&self.key, output, bytes, &mut OsRng)
             .map_err(|_| changed())?;
-        let entry = Value::String(STANDARD.encode(wire));
-        WalletStore::apply(
-            &mut state,
-            Mutation::Set {
-                items: Map::from_iter([(name.clone(), entry.clone())]),
-            },
+        execution_backup::commit(
+            state,
+            &self.slot,
+            &self.wallet,
+            self.record.swap_id(),
+            &self.key,
+            &self.entry,
+            Some((*output, wire)),
         )
         .map_err(|_| changed())?;
-        state.current().map_err(|_| changed())?;
-        if state.values.get(&name) != Some(&entry) {
-            return Err(changed());
-        }
         Ok(Some(Zeroizing::new(bytes.to_vec())))
     }
     pub fn runtime_context(&self) -> checkpoint::ExecutionContext {
@@ -196,18 +197,20 @@ impl Journal for Execution {
             &mut OsRng,
         )
         .map_err(|_| changed())?;
-        let entry = serde_json::json!({"archive":STANDARD.encode(archive),"context":STANDARD.encode(context)});
-        WalletStore::apply(
-            &mut state,
-            Mutation::Set {
-                items: Map::from_iter([(self.slot.clone(), entry.clone())]),
-            },
+        let mut entry = serde_json::json!({"archive":STANDARD.encode(archive),"context":STANDARD.encode(context)});
+        if self.restored() {
+            entry["restored"] = Value::Bool(true);
+        }
+        execution_backup::commit(
+            state,
+            &self.slot,
+            &self.wallet,
+            self.record.swap_id(),
+            &self.key,
+            &entry,
+            None,
         )
         .map_err(|_| changed())?;
-        state.current().map_err(|_| changed())?;
-        if state.values.get(&self.slot) != Some(&entry) {
-            return Err(changed());
-        }
         self.entry = entry;
         self.state = encoded;
         Ok(())

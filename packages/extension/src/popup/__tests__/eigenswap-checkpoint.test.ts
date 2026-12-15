@@ -68,3 +68,46 @@ test('maker approval requires the unlocked wallet payout and a positive amount b
   await assert.rejects(approveWalletMaker(owner,wallet,{...terms,walletAddress:'other-inventory'}), /unlocked Monero wallet/);
   await assert.rejects(approveWalletMaker(owner,wallet,{...terms,amount:'0'}), /amounts/);
 });
+
+test('execution files require authenticated funding, preserve wallet binding and keep the v1 size limit', async () => {
+  const seed = new Uint8Array(64).fill(0x73);
+  const wallet = {seed, fingerprint:bytesToHex(sha256(sha256(seed)))} as UnlockedWallet;
+  let current = wallet;
+  const owner = {assertUnlockedWallet(w: UnlockedWallet) { if (w !== current) throw Error('wallet changed'); }} as WalletKeystore;
+  const id = 'aa'.repeat(16);
+  const v1Limit = 100 + 4 * 1024 * 1024;
+  const v2Limit = v1Limit + 68 * 1024;
+  const archive = (magic:string, size:number) => {
+    const bytes = new Uint8Array(size);
+    bytes.set(new TextEncoder().encode(magic));
+    bytes.set(sha256(sha256(seed)),8);
+    bytes.fill(0xaa,40,56);
+    return new File([bytes], 'synthetic.eigenswap');
+  };
+  const calls:number[]=[];
+  let ordinary = true, funding = true;
+  installEigenCheckpointReader(async bytes => {
+    calls.push(bytes[0]!);
+    assert.equal(bytesToHex(bytes.subarray(1,33)),wallet.fingerprint);
+    assert.equal(bytesToHex(bytes.subarray(33,49)),id);
+    assert.equal(new TextDecoder().decode(bytes.subarray(81,89)),'SMIRKEI2');
+    return {version:1,swap_id:id,stage:'awaiting-cancel',terminal:false,btc_lock_sat:'123',xmr_lock_piconero:'789',
+      ordinary_execution:ordinary, funding_recovery:funding ? {network:'Regtest',txid:'ba'.repeat(32),payout:'X'.repeat(95)} : undefined};
+  });
+  const reader=eigenCheckpointReader(owner,wallet)!;
+  await assert.rejects(reader.verify(archive('SMIRKEI1',v1Limit+1)));
+  await assert.rejects(reader.verify(archive('SMIRKEI2',v2Limit+1)));
+  await assert.rejects(reader.verify(archive('SMIRKEI3',200)));
+  assert.deepEqual(calls,[]);
+  const file=await reader.verify(archive('SMIRKEI2',v2Limit));
+  assert.deepEqual(calls,[3]);
+  assert.equal((await file.restore()).ordinary_execution,true);
+  assert.deepEqual(calls,[3,2]);
+  ordinary=false;
+  await assert.rejects(reader.verify(archive('SMIRKEI2',256)), /execution/);
+  ordinary=true; funding=false;
+  await assert.rejects(reader.verify(archive('SMIRKEI2',256)), /execution/);
+  current = {...wallet};
+  await assert.rejects(file.restore(),/wallet changed/);
+  assert.deepEqual(calls,[3,2,3,3]);
+});

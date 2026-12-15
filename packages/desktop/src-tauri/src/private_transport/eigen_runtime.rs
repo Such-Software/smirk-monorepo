@@ -95,6 +95,10 @@ pub async fn tick(
     }
     let record = journal.record.clone();
     let graph = nodes.bitcoin_graph(&record).await?;
+    let policy = TakerPolicy {
+        release_history_incomplete: journal.restored(),
+        ..TakerPolicy::default()
+    };
     let mut events = VecDeque::from([Event::Resumed]);
     let mut pending_proof: Option<PendingTransferProof> = None;
     let needs_peer = matches!(
@@ -160,16 +164,9 @@ pub async fn tick(
         let Some(event) = events.pop_front() else {
             break;
         };
-        advance(
-            &record,
-            &TakerPolicy::default(),
-            journal,
-            &mut actions,
-            position,
-            event,
-        )
-        .await
-        .map_err(|_| bad())?;
+        advance(&record, &policy, journal, &mut actions, position, event)
+            .await
+            .map_err(|_| bad())?;
         for effect in actions.0.drain(..) {
             match effect {
                 Effect::BroadcastLock(tx) => {

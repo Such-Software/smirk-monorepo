@@ -120,9 +120,93 @@ test('backup inspection is read-only even for an executable trade and a late pol
     assert.deepEqual(calls, ['resume']);
     await act(async () => { click(buttonsByText(root, /Restore this swap/)[0]!); });
     await settle();
+    assert.deepEqual(calls, ['resume','restore']);
+    assert.match(root.textContent, /Open restored swap/);
+    assert.doesNotMatch(root.textContent, /Keep this swap open/);
+    await act(async () => { click(buttonsByText(root, /Open restored swap/)[0]!); });
+    await settle();
     assert.deepEqual(calls, ['resume','restore','resume']);
     assert.match(root.textContent, /Bitcoin refund confirmed/);
   } finally { render(null, root as unknown as Element); teardown(); }
+});
+
+test('closing the panel invalidates a pending Open and switching wallets drops the preview', async () => {
+  const teardown = installMiniDom();
+  const root = miniDocument.createElement('div');
+  const effects: string[] = [];
+  let resolveRead!: (trade: SavedEigenTrade) => void;
+  const reader = {
+    walletId:'first',
+    async list() { return [saved.swap_id]; },
+    async read() { return new Promise<SavedEigenTrade>(resolve => { resolveRead = resolve; }); },
+    async verify() { return {trade:saved, restore:async () => { effects.push('restore'); return saved; }}; },
+    async resumeOrdinary() { effects.push('resume'); return {...saved,terminal:true}; },
+  } as unknown as EigenCheckpointReader;
+  const show = (walletId:string) => act(() => render(h(EigenRecoveryPanel, {reader:{...reader,walletId}}), root as unknown as Element));
+  const settle = () => act(() => new Promise<void>(resolve => setTimeout(resolve, 0)));
+  async function toggle(open:boolean) {
+    const panel = byTestId(root,'eigen-recovery')!;
+    await act(async () => { Object.assign(panel,{open}); dispatch(panel,'toggle'); });
+    await settle();
+  }
+  try {
+    show('first');
+    await toggle(true);
+    await act(async () => { click(buttonsByText(root,/Open swap/)[0]!); });
+    // Chromium can coalesce rapid close and reopen into one late toggle.
+    const panel = byTestId(root,'eigen-recovery')!;
+    const summary = panel.firstChild as MiniElement;
+    Object.assign(panel,{firstElementChild:{contains:(el:MiniElement)=>el===summary}});
+    await act(async () => { click(summary); });
+    await act(async () => { resolveRead(saved); });
+    await settle();
+    assert.deepEqual(effects, []);
+    await toggle(true);
+    const input = byTestId(root,'eigen-file')!;
+    await act(async () => { Object.assign(input,{files:[{}]}); dispatch(input,'change'); });
+    await settle();
+    assert.match(root.textContent,/latest backup/);
+    assert.match(root.textContent,/original session/);
+    show('second');
+    await toggle(true);
+    assert.equal(buttonsByText(root,/Restore this swap/).length,0);
+    assert.doesNotMatch(root.textContent,/Backup preview/);
+    assert.deepEqual(effects,[]);
+  } finally { render(null, root as unknown as Element); teardown(); }
+});
+
+test('legacy backups restore as history and a stale read cannot activate a different ID', async () => {
+  const teardown = installMiniDom();
+  const root = miniDocument.createElement('div');
+  const events:string[] = [];
+  const history = {...saved, ordinary_execution:false};
+  const reader = {
+    walletId:'fixture',
+    async list() { return [history.swap_id]; },
+    async verify() { return {trade:history,restore:async () => { events.push('restore'); return history; }}; },
+    async read() { events.push('read'); return {...saved,swap_id:'cd'.repeat(16)}; },
+    async resumeOrdinary() { events.push('resume'); return {...saved,terminal:true}; },
+  } as unknown as EigenCheckpointReader;
+  const settle = () => act(() => new Promise<void>(resolve => setTimeout(resolve, 0)));
+  try {
+    act(() => render(h(EigenRecoveryPanel, {reader}), root as unknown as Element));
+    const panel = byTestId(root,'eigen-recovery')!;
+    await act(async () => { Object.assign(panel,{open:true}); dispatch(panel,'toggle'); });
+    await settle();
+    const input = byTestId(root,'eigen-file')!;
+    await act(async () => { Object.assign(input,{files:[{}]}); dispatch(input,'change'); });
+    await settle();
+    assert.match(root.textContent,/cannot resume an ordinary swap/);
+    assert.deepEqual(events,[]);
+    await act(async () => { click(buttonsByText(root,/Restore this swap/)[0]!); });
+    await settle();
+    assert.match(root.textContent,/Swap history restored/);
+    assert.deepEqual(events,['restore']);
+    await act(async () => { click(buttonsByText(root,/Open restored swap/)[0]!); });
+    await settle();
+    assert.match(root.textContent,/does not match your selection/);
+    assert.deepEqual(events,['restore','read']);
+  } finally { render(null,root as unknown as Element); teardown(); }
 });
 
 test('Browse exposes EigenSwap only with the Desktop reader and selects the correct pair without contacting a maker', async () => {

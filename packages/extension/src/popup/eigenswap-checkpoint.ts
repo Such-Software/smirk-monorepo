@@ -49,6 +49,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
     return wallet.seed;
   };
   const limit = 8 + 32 + 16 + 24 + 16 + 4 + 4 * 1024 * 1024;
+  const executionLimit = limit + 68 * 1024;
   const idPattern = /^[0-9a-f]{32}$/;
   const call = invoke;
   function recoveryKey(id: string) {
@@ -67,6 +68,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
       const result = await call(request); check();
       const trade = result as Partial<SavedEigenTrade> | null;
       if (!trade || trade.version !== 1 || trade.swap_id !== id ||
+          (trade.ordinary_execution !== undefined && typeof trade.ordinary_execution !== 'boolean') ||
           typeof trade.stage !== 'string' || typeof trade.terminal !== 'boolean' ||
           typeof trade.btc_lock_sat !== 'string' || !/^\d{1,20}$/.test(trade.btc_lock_sat) ||
           typeof trade.xmr_lock_piconero !== 'string' || !/^\d{1,20}$/.test(trade.xmr_lock_piconero)) {
@@ -84,14 +86,29 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
   }
   async function verify(file: File): Promise<VerifiedEigenFile> {
     check();
-    if (file.size > limit || file.size < 100) throw Error('Choose a Smirk encrypted eigenswap checkpoint.');
+    const invalid = 'Choose a Smirk encrypted eigenswap checkpoint.';
+    if (file.size > executionLimit || file.size < 100) throw Error(invalid);
     const bytes = new Uint8Array(await file.arrayBuffer());
-    if (new TextDecoder().decode(bytes.subarray(0, 8)) !== 'SMIRKEI1' || bytesToHex(bytes.subarray(8, 40)) !== fp) {
+    check();
+    const magic = new TextDecoder().decode(bytes.subarray(0, 8));
+    const execution = magic === 'SMIRKEI2';
+    if (bytes.length !== file.size || (!execution && (magic !== 'SMIRKEI1' || bytes.length > limit))) {
+      throw Error(invalid);
+    }
+    if (bytesToHex(bytes.subarray(8, 40)) !== fp) {
       throw Error('This checkpoint does not belong to the current wallet.');
     }
     const id = bytesToHex(bytes.subarray(40, 56));
-    const trade = await inspect(id, 3, bytes);
-    return { trade, restore: () => inspect(id, 2, bytes) };
+    // The header selects the size bound. Native authentication determines
+    // whether this wallet can use the sealed execution record.
+    async function open(operation: 2 | 3) {
+      const trade = await inspect(id, operation, bytes);
+      if (execution !== (trade.ordinary_execution === true) || (execution && !trade.funding_recovery)) {
+        throw Error('The saved execution context could not be verified.');
+      }
+      return trade;
+    }
+    return { trade: await open(3), restore: () => open(2) };
   }
   async function persistFundingRecovery(id:string, wire:string, expectedTxid:string, refundScript:string, payout:string, context:Uint8Array, archive:Uint8Array, network:0|2) {
       if (!idPattern.test(id) || !/^[0-9a-f]{64}$/.test(expectedTxid) ||

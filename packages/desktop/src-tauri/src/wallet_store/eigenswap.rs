@@ -99,7 +99,9 @@ fn arm_lock(
     {
         return Err(fail("eigenswap-wallet-changed"));
     }
-    if state.values.contains_key(&format!("{name}.live")) {
+    if state.values.contains_key(&format!("{name}.live"))
+        || state.values.contains_key(&format!("{name}.execution"))
+    {
         return Err(fail("eigenswap-checkpoint-already-present"));
     }
     let encoded = STANDARD.encode(archive);
@@ -162,6 +164,10 @@ fn record_relay(store: &WalletStore, op: u8, bytes: &[u8], now: u64) -> Result<V
         return Err(fail("eigenswap-wallet-changed"));
     }
     let advanced = store_state.values.get(&current);
+    if advanced.is_some_and(|entry| entry["restored"] == true) {
+        // Imported execution is driven only by resume and fresh chain evidence.
+        return Err(fail("eigenswap-relay-state-mismatch"));
+    }
     let archive = advanced
         .map(|v| &v["archive"])
         .or_else(|| store_state.values.get(&name))
@@ -227,16 +233,7 @@ fn record_relay(store: &WalletStore, op: u8, bytes: &[u8], now: u64) -> Result<V
             .map_err(|_| refused())?;
     let entry =
         serde_json::json!({"archive":STANDARD.encode(archive),"context":STANDARD.encode(context)});
-    WalletStore::apply(
-        &mut store_state,
-        Mutation::Set {
-            items: Map::from_iter([(current.clone(), entry.clone())]),
-        },
-    )?;
-    store_state.current()?;
-    if store_state.values.get(&current) != Some(&entry) {
-        return Err(fail("eigenswap-checkpoint-missing"));
-    }
+    execution_backup::commit(store_state, &current, wallet, &id, key, &entry, None)?;
     Ok(receipt)
 }
 
@@ -371,7 +368,7 @@ fn checkpoint_with_source(
     };
     if (!matches!(*op, READ | RESTORE | VERIFY) && !capture)
         || bytes.len() < 80
-        || bytes.len() > 80 + checkpoint::MAX_ARCHIVE
+        || bytes.len() > 80 + checkpoint::MAX_EXECUTION_BACKUP
     {
         return Err(refused());
     }
@@ -418,6 +415,11 @@ fn checkpoint_with_source(
         return Ok(public);
     }
     let saved;
+    let portable = if matches!(*op, RESTORE | VERIFY) && rest.starts_with(b"SMIRKEI2") {
+        Some(checkpoint::open_execution_backup(wallet, &id, key, rest).map_err(|_| refused())?)
+    } else {
+        None
+    };
     let archive = if *op == READ {
         if !rest.is_empty() {
             return Err(refused());
@@ -435,6 +437,8 @@ fn checkpoint_with_source(
         }
         saved = STANDARD.decode(encoded).map_err(|_| refused())?;
         &saved
+    } else if let Some(data) = &portable {
+        &data.archive
     } else {
         rest
     };
@@ -442,13 +446,14 @@ fn checkpoint_with_source(
         checkpoint::open(wallet, &id, key, archive).map_err(|_| refused())?;
     let mut public =
         serde_json::to_value(TradeView::from_record(&record, &position)).map_err(|_| refused())?;
-    if *op == READ && !state.values.contains_key(&live_name) {
-        if state.values.contains_key(&format!("{name}.execution")) {
+    if portable.is_some() || (*op == READ && !state.values.contains_key(&live_name)) {
+        let active = state.values.get(&format!("{name}.execution"));
+        if portable.is_some() || active.is_some() {
             public["ordinary_execution"] = Value::Bool(true);
         }
-        if let Some(stored) = state
-            .values
-            .get(&format!("{name}.execution"))
+        let sealed = if let Some(data) = &portable {
+            Some(data.context.clone())
+        } else if let Some(stored) = active
             .map(|v| &v["context"])
             .or_else(|| state.values.get(&format!("{name}.context")))
         {
@@ -456,7 +461,11 @@ fn checkpoint_with_source(
                 .as_str()
                 .filter(|v| v.len() <= checkpoint::MAX_CONTEXT.div_ceil(3) * 4)
                 .ok_or_else(refused)?;
-            let sealed = STANDARD.decode(encoded).map_err(|_| refused())?;
+            Some(STANDARD.decode(encoded).map_err(|_| refused())?)
+        } else {
+            None
+        };
+        if let Some(sealed) = sealed {
             let context = checkpoint::open_context(key, archive, record.profile().monero, &sealed)
                 .map_err(|_| refused())?;
             let graph = record.graph();
@@ -470,6 +479,13 @@ fn checkpoint_with_source(
         }
     }
     if *op == RESTORE {
+        if let Some(data) = &portable {
+            execution_backup::restore(state, &name, rest, data, wallet, &id)?;
+            return Ok(public);
+        }
+        if state.values.contains_key(&format!("{name}.execution")) {
+            return Err(fail("eigenswap-checkpoint-already-present"));
+        }
         if let Some(live) = state.values.get(&live_name) {
             if live["archive"].as_str() != Some(STANDARD.encode(archive).as_str()) {
                 return Err(fail("eigenswap-checkpoint-already-present"));
@@ -757,6 +773,24 @@ mod tests {
         drop(reopened);
         let reopened = WalletStore::open(&path, false).unwrap();
         assert!(record_relay(&reopened, BEGIN_RELAY, &req[1..], 0).is_err());
+        {
+            let state = reopened.locked().unwrap();
+            let first = state
+                .values
+                .iter()
+                .find(|(k, _)| k.ends_with(".execution.backup"))
+                .unwrap()
+                .1;
+            let body = STANDARD.decode(first.as_str().unwrap()).unwrap();
+            let data = checkpoint::open_execution_backup(wallet, &id, &key, &body).unwrap();
+            let (_, phase, _) = checkpoint::open(wallet, &id, &key, &data.archive).unwrap();
+            assert!(matches!(
+                phase,
+                machine::State::LockSigned {
+                    broadcast_started: true
+                }
+            ));
+        }
         let mut foreign = req.clone();
         *foreign.last_mut().unwrap() ^= 1;
         assert!(record_relay(&reopened, ACCEPT_RELAY, &foreign[1..], 0).is_err());
@@ -775,15 +809,39 @@ mod tests {
             use crate::wallet_store::eigen_execution::Execution;
             use eigenswap_core::driver::Journal;
             let store = reopened;
+            let backup = || {
+                let guard = store.locked().unwrap();
+                let (_, value) = guard
+                    .values
+                    .iter()
+                    .find(|(name, _)| name.ends_with(".execution.backup"))
+                    .unwrap();
+                STANDARD.decode(value.as_str().unwrap()).unwrap()
+            };
+            let original = backup();
+            #[cfg(target_os = "macos")]
+            let copies = tmp.path().join("copies");
+            #[cfg(target_os = "macos")]
+            backup_folder::attach_fixture(&store, &copies, &hex::encode(wallet));
             let (mut first, current) =
                 Execution::open(store.clone(), *wallet, id, key.clone()).unwrap();
             let (mut stale, _) = Execution::open(store.clone(), *wallet, id, key.clone()).unwrap();
-            let ring_scope=[19;32];
-            assert!(first.sweep_ring(&ring_scope,None).unwrap().is_none());
-            let ring=first.sweep_ring(&ring_scope,Some(b"synthetic ring")).unwrap().unwrap();
-            assert_eq!(ring.as_slice(),b"synthetic ring");
-            assert!(first.sweep_ring(&ring_scope,Some(b"replacement")).is_err());
-            assert_eq!(stale.sweep_ring(&ring_scope,None).unwrap().unwrap().as_slice(),ring.as_slice());
+            let ring_scope = [19; 32];
+            assert!(first.sweep_ring(&ring_scope, None).unwrap().is_none());
+            let ring = first
+                .sweep_ring(&ring_scope, Some(b"synthetic ring"))
+                .unwrap()
+                .unwrap();
+            assert_eq!(ring.as_slice(), b"synthetic ring");
+            assert!(first.sweep_ring(&ring_scope, Some(b"replacement")).is_err());
+            assert_eq!(
+                stale
+                    .sweep_ring(&ring_scope, None)
+                    .unwrap()
+                    .unwrap()
+                    .as_slice(),
+                ring.as_slice()
+            );
             first.persist(&current.state, &current.progress).unwrap();
             first
                 .persist(
@@ -792,11 +850,103 @@ mod tests {
                 )
                 .unwrap();
             assert!(stale.persist(&current.state, &current.progress).is_err());
-            let (_, saved) = Execution::open(store, *wallet, id, key.clone()).unwrap();
+            let (_, saved) = Execution::open(store.clone(), *wallet, id, key.clone()).unwrap();
             assert!(matches!(
                 saved.state,
                 eigenswap_core::machine::State::WaitCancel
             ));
+            // Lose the entire profile. Import just the latest portable file into
+            // a fresh wallet, then reopen the real execution without any backend.
+            let latest = backup();
+            assert_ne!(original, latest);
+            #[cfg(target_os = "macos")]
+            {
+                let files: Vec<_> = std::fs::read_dir(copies)
+                    .unwrap()
+                    .map(|e| std::fs::read(e.unwrap().path()).unwrap())
+                    .collect();
+                assert_eq!(files.len(), 3); // first replay, pinned ring, then WaitCancel
+                assert!(files.contains(&original) && files.contains(&latest));
+                let retry = tmp.path().join("retry");
+                backup_folder::attach_fixture(&store, &retry, &hex::encode(wallet));
+                let files: Vec<_> = std::fs::read_dir(retry)
+                    .unwrap()
+                    .map(|e| std::fs::read(e.unwrap().path()).unwrap())
+                    .collect();
+                assert_eq!(files, vec![latest.clone()]);
+            }
+            drop(first);
+            drop(stale);
+            drop(store);
+            let target = tmp.path().canonicalize().unwrap().join("replacement");
+            let restored = WalletStore::open(&target, false).unwrap();
+            restored
+                .mutate(Mutation::Set {
+                    items: Map::from_iter([(
+                        HEADER_KEY.into(),
+                        serde_json::json!({"fingerprint":hex::encode(wallet)}),
+                    )]),
+                })
+                .unwrap();
+            let before = restored.locked().unwrap().generation;
+            let checked = checkpoint_command(&restored, &request(VERIFY, &latest)).unwrap();
+            assert_eq!(checked["ordinary_execution"], true);
+            assert_eq!(checked["funding_recovery"]["payout"], payout);
+            assert!(checkpoint_command(&restored, &request(READ, &[])).is_err());
+            let mut bad = latest.clone();
+            *bad.last_mut().unwrap() ^= 1;
+            assert!(checkpoint_command(&restored, &request(RESTORE, &bad)).is_err());
+            assert_eq!(restored.locked().unwrap().generation, before);
+            for _ in 0..2 {
+                assert_eq!(
+                    checkpoint_command(&restored, &request(RESTORE, &latest)).unwrap(),
+                    checked
+                );
+            }
+            for stale in [&original[..], &archive[..]] {
+                assert!(checkpoint_command(&restored, &request(RESTORE, stale)).is_err());
+            }
+            assert_eq!(restored.locked().unwrap().generation, before + 1);
+            drop(restored);
+            let restored = WalletStore::open(&target, false).unwrap();
+            assert_eq!(
+                checkpoint_command(&restored, &request(READ, &[])).unwrap(),
+                checked
+            );
+            assert!(record_relay(&restored, BEGIN_RELAY, &req[1..], 0).is_err());
+            let (live, pos) = Execution::open(restored, *wallet, id, key.clone()).unwrap();
+            assert!(live.restored());
+            assert!(matches!(
+                pos.state,
+                eigenswap_core::machine::State::WaitCancel
+            ));
+            assert_eq!(
+                live.runtime_context().transport_secret.as_slice(),
+                context.transport_secret.as_slice()
+            );
+            assert_eq!(
+                live.sweep_ring(&ring_scope, None)
+                    .unwrap()
+                    .unwrap()
+                    .as_slice(),
+                ring.as_slice()
+            );
+            // Excess retained ring history must not strand an active swap or
+            // advertise a stale portable backup as the current one.
+            for scope in 20..=23 {
+                live.sweep_ring(&[scope; 32], Some(b"extra fixture"))
+                    .unwrap();
+            }
+            assert!(live.sweep_ring(&[23; 32], None).unwrap().is_some());
+            drop(live);
+            let reopened = WalletStore::open(&target, false).unwrap();
+            assert!(reopened
+                .locked()
+                .unwrap()
+                .values
+                .iter()
+                .any(|(k, v)| k.ends_with(".execution.backup") && v.is_null()));
+            assert!(Execution::open(reopened, *wallet, id, key.clone()).is_ok());
         }
     }
 

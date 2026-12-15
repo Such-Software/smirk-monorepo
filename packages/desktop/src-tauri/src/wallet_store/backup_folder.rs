@@ -8,6 +8,8 @@ pub struct FolderStatus {
     needs_attention: bool,
 }
 
+#[cfg(all(test, target_os = "macos", feature = "private-transport"))]
+pub(super) use mac::attach_fixture;
 #[cfg(target_os = "macos")]
 pub(super) use mac::Folder;
 #[cfg(target_os = "macos")]
@@ -39,7 +41,7 @@ pub async fn smirk_eigenswap_backup_folder(
 mod mac {
     use super::*;
     use base64::{engine::general_purpose::STANDARD, Engine};
-    use eigenswap_core::checkpoint::MAX_ARCHIVE;
+    use eigenswap_core::checkpoint::{MAX_ARCHIVE, MAX_EXECUTION_BACKUP};
     use sha2::{Digest, Sha256};
     use std::{
         ffi::{CStr, CString},
@@ -194,7 +196,7 @@ mod mac {
                 .lock()
                 .map_err(|_| fail("backup-folder-lock"))?;
             self.current()?;
-            if archive.is_empty() || archive.len() > MAX_ARCHIVE {
+            if archive.is_empty() || archive.len() > MAX_EXECUTION_BACKUP {
                 return Err(fail("backup-folder-size"));
             }
             let mut available = None;
@@ -254,9 +256,13 @@ mod mac {
             }
             outcome
         }
+        pub(in crate::wallet_store) fn mark_incomplete(&self) {
+            self.attention.store(true, Ordering::Release);
+        }
+
         pub(in crate::wallet_store) fn copy_one(&self, archive: &[u8]) {
             if self.publish(archive).is_err() {
-                self.attention.store(true, Ordering::Release);
+                self.mark_incomplete();
             }
         }
     }
@@ -291,6 +297,18 @@ mod mac {
                 .as_ref()
                 .is_some_and(|f| f.attention.load(Ordering::Acquire)),
         }
+    }
+
+    #[cfg(all(test, feature = "private-transport"))]
+    pub(in crate::wallet_store) fn attach_fixture(store: &WalletStore, dir: &Path, fp: &str) {
+        std::fs::create_dir(dir).unwrap();
+        let (epoch, revision) = {
+            let s = store.locked().unwrap();
+            (s.header_epoch, s.folder_revision)
+        };
+        let grant = Arc::new(Folder::open(dir, fp).unwrap());
+        let result = replay(store, fp, epoch, revision, Some(grant)).unwrap();
+        assert!(result.enabled && !result.needs_attention);
     }
 
     #[cfg(test)]
@@ -507,7 +525,16 @@ mod mac {
             let names: Vec<String> = state
                 .values
                 .keys()
-                .filter(|k| k.starts_with(&prefix))
+                // The initial funding, context and ring records are not
+                // independent backups. A journal with no portable copy below
+                // must show a warning rather than export its initial state.
+                .filter(|k| {
+                    k.starts_with(&prefix)
+                        && !k.ends_with(".context")
+                        && !k.ends_with(".execution.backup")
+                        && !k.contains(".execution.ring.")
+                        && !state.values.contains_key(&format!("{k}.execution"))
+                })
                 .cloned()
                 .collect();
             (folder, names)
@@ -525,12 +552,23 @@ mod mac {
                 let Some(value) = state.values.get(&name) else {
                     continue;
                 };
-                (if name.ends_with(".live") {
+                let execution = name.ends_with(".execution");
+                let (magic, limit) = if execution {
+                    (b"SMIRKEI2", MAX_EXECUTION_BACKUP)
+                } else {
+                    (b"SMIRKEI1", MAX_ARCHIVE)
+                };
+                (if execution {
+                    state
+                        .values
+                        .get(&format!("{name}.backup"))
+                        .and_then(Value::as_str)
+                } else if name.ends_with(".live") {
                     value.get("archive").and_then(Value::as_str)
                 } else {
                     value.as_str()
                 })
-                .filter(|v| v.len() <= MAX_ARCHIVE.div_ceil(3) * 4)
+                .filter(|v| v.len() <= limit.div_ceil(3) * 4)
                 .and_then(|v| STANDARD.decode(v).ok())
                 .filter(|bytes| {
                     let Some(id) = name
@@ -540,8 +578,8 @@ mod mac {
                     else {
                         return false;
                     };
-                    bytes.len() <= MAX_ARCHIVE
-                        && bytes.starts_with(b"SMIRKEI1")
+                    bytes.len() <= limit
+                        && bytes.starts_with(magic)
                         && bytes.get(8..40).is_some_and(|v| hex::encode(v) == fp)
                         && bytes.get(40..56).is_some_and(|v| hex::encode(v) == id)
                 })
