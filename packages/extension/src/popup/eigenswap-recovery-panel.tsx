@@ -50,12 +50,14 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
         ? 'Newly saved and restored checkpoints are copied here until Desktop quits.'
         : 'Choose a folder to copy this wallet’s saved checkpoints for this desktop session.'}</p>
       <p>Anyone with a file can see its wallet fingerprint and swap ID. A sync service also sees when it changes.</p>
-      <button type="button" disabled={busy} onClick={() => void run(async () => {
-        setFolder(await reader.folder!('choose'));
-      })}>{folder?.enabled ? 'Change backup folder' : 'Choose backup folder'}</button>
-      {folder?.enabled && <button type="button" disabled={busy} onClick={() => void run(async () => {
-        setFolder(await reader.folder!('disconnect'));
-      })}>Disconnect folder</button>}
+      <div class="eigen-actions">
+        <button type="button" disabled={busy} onClick={() => void run(async () => {
+          setFolder(await reader.folder!('choose'));
+        })}>{folder?.enabled ? 'Change backup folder' : 'Choose backup folder'}</button>
+        {folder?.enabled && <button type="button" disabled={busy} onClick={() => void run(async () => {
+          setFolder(await reader.folder!('disconnect'));
+        })}>Disconnect folder</button>}
+      </div>
       {folder?.needsAttention && <p role="alert">Your swap is saved on this device. Retry the folder copy, or choose another folder if this one is full. <button type="button" disabled={busy} onClick={() => void run(async () => {
         setFolder(await reader.folder!('retry'));
       })}>Retry copy</button></p>}

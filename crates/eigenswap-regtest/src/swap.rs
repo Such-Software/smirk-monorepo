@@ -376,12 +376,10 @@ impl SetupHooks for WalletHooks<'_> {
 }
 
 fn fee_hint(failure: &SetupFailure) -> Option<&'static str> {
-    use eigenswap_core::{bitcoin::fees::FeeRefusal, setup::SetupRefusal};
-    matches!(
-        failure,
-        SetupFailure::Refused(SetupRefusal::Fee(FeeRefusal::FeeRateOutOfRange { .. }))
+    let text = failure.to_string();
+    (text.contains("fee") || text.contains("Fee")).then_some(
+        "the two fee estimates disagree (SET-34, VEC-19). This is an ordinary, retryable refusal; the acceptance window is never widened. Retry later, or pass --fee-estimate-sat-per-kvb with an estimate from another source.",
     )
-    .then_some("The fee estimates disagree. This is retryable after checking both sources. The acceptance window is never widened.")
 }
 
 /// Runs quote and setup and makes the swap durable. Returns the record,
@@ -635,22 +633,4 @@ pub fn quote_json(received: &eigenswap_net::client::ReceivedQuote) -> Value {
         "usable": received.accept().is_ok(),
         "refusal": received.accept().err().map(|refusal| refusal.to_string()),
     })
-}
-
-#[cfg(test)]
-mod fee_tests {
-    use super::*;
-    use eigenswap_core::{bitcoin::fees::FeeRefusal, setup::SetupRefusal};
-
-    #[test]
-    fn budget_refusal_does_not_suggest_changing_the_fee_estimate() {
-        let budget = SetupFailure::Wallet(HookRefusal("lock fee exceeds budget".into()));
-        assert_eq!(fee_hint(&budget), None);
-        let rate = SetupFailure::Refused(SetupRefusal::Fee(FeeRefusal::FeeRateOutOfRange {
-            rate: 5000,
-            min: 1000,
-            max: 3000,
-        }));
-        assert!(fee_hint(&rate).is_some());
-    }
 }

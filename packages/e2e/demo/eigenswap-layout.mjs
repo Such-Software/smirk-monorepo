@@ -56,6 +56,15 @@ async function audit(page, step) {
       await document.fonts.ready;
       if (panel.scrollWidth > panel.clientWidth + 1) findings.push(theme + ' horizontal overflow');
       const targets = [...panel.querySelectorAll('input, button, summary')].filter(el => el.offsetHeight);
+      const folderActions = targets.filter(el =>
+        el.textContent === 'Change backup folder' || el.textContent === 'Disconnect folder');
+      if (folderActions.length) {
+        if (folderActions.length !== 2) findings.push(theme + ' missing folder action');
+        else {
+          const [a,b] = folderActions.map(el => el.getBoundingClientRect());
+          if (Math.max(b.left - a.right, b.top - a.bottom) < 5.99) findings.push(theme + ' folder action spacing');
+        }
+      }
       for (const target of targets) {
         const rect = target.getBoundingClientRect();
         const label = theme + ' ' + (target.dataset.testid || target.tagName);

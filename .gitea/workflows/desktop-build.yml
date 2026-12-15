@@ -110,6 +110,15 @@ jobs:
           node --import tsx scripts/native-release-product.mjs pack \
             --admission "$RUNNER_TEMP/native-release-producer/admission.json" --expect-admission "$NATIVE_ADMISSION_SHA256" \
             --out "$RUNNER_TEMP/native-release-bundle" --build-commit "$EXPECTED_BUILD_COMMIT"
+      - name: Check Chrome recovery before starting platform builds
+        env:
+          EXPECTED_BUILD_COMMIT: ${{ needs.admission.outputs.build_commit }}
+        run: |
+          node --input-type=module <<'JS'
+          import { checkChromeUpgradeRecovery, selectedPublicNativeTuple } from './scripts/check-public-native-product.mjs';
+          const {RUNNER_TEMP, EXPECTED_BUILD_COMMIT} = process.env;
+          checkChromeUpgradeRecovery(selectedPublicNativeTuple(RUNNER_TEMP + '/native-release-bundle', EXPECTED_BUILD_COMMIT));
+          JS
       - name: Upload the sealed native bundle
         uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:

@@ -335,7 +335,38 @@ async fn run_signed(
     };
     // All supported commands produce public reports. A failure can follow a
     // broadcast, so return it to the UI with the order's durable identity.
-    Ok(report)
+    Ok(desktop_report(report))
+}
+
+// The CLI adds a rate override suggestion to *any* error mentioning a fee.
+// Preserve the actual refusal and the full recovery record, without offering
+// a CLI-only override or misdiagnosing a reviewed budget as a rate conflict.
+fn desktop_report(mut report: Value) -> Value {
+    if let Some(Value::String(message)) = report.get_mut("error") {
+        if let Some(index) = message.find(" the two fee estimates disagree (SET-34, VEC-19).") {
+            if let Some(end) = message[index..].find("with an estimate from another source.") {
+                let end = index + end + "with an estimate from another source.".len();
+                message.replace_range(index..end, "");
+            }
+        }
+    }
+    report
+}
+
+#[cfg(test)]
+mod report_tests {
+    use super::*;
+
+    #[test]
+    fn fee_cap_preserves_the_reason_and_order_without_the_cli_hint() {
+        let reason = "setup failed: the wallet could not complete the setup: the lock fee exceeds the reviewed BTC fee cap.";
+        let report = json!({"error": format!("{reason} the two fee estimates disagree (SET-34, VEC-19). Retry later, or pass --fee-estimate-sat-per-kvb with an estimate from another source. Nothing was broadcast."), "order": 42});
+        let shown = desktop_report(report);
+        assert_eq!(shown["error"], format!("{reason} Nothing was broadcast."));
+        assert_eq!(shown["order"], 42);
+        let other = json!({"error": "Fee unavailable", "ok": false});
+        assert_eq!(desktop_report(other.clone()), other);
+    }
 }
 
 #[tauri::command]
