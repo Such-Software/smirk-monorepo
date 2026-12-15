@@ -3,11 +3,15 @@
 //! count and (32-byte output key, sealed ring) pairs. Each variable-length
 //! field starts with its length as a big-endian u32.
 
-use super::{
-    open, open_context, open_sweep_ring, CheckpointError, SwapId, HEADER, MAX_ARCHIVE, MAX_CONTEXT,
-    MAX_RING_WIRE, NONCE,
+use eigenswap_core::{
+    checkpoint::{open, open_context, open_sweep_ring, CheckpointError, MAX_ARCHIVE, MAX_CONTEXT},
+    keys::SwapId,
+    machine::State,
 };
-use crate::machine::State;
+const HEADER: usize = 8 + 32 + 16;
+const NONCE: usize = 24;
+const MAX_RING_BYTES: usize = 16384;
+pub(super) const MAX_RING_WIRE: usize = MAX_RING_BYTES + NONCE + 16;
 use chacha20poly1305::{
     aead::{AeadInPlace, KeyInit},
     XChaCha20Poly1305, XNonce,
@@ -200,13 +204,15 @@ pub fn open_execution_backup(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checkpoint::{
-        seal, seal_context, seal_sweep_ring, wallet_key, ExecutionContext, MAX_RING_BYTES,
+    use eigenswap_core::checkpoint::{
+        seal, seal_context, seal_sweep_ring, wallet_key, ExecutionContext,
     };
     use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
     use rand_core::RngCore;
 
-    const SYNTHETIC: &[u8] = include_bytes!("../../tests/vectors/_codec/taker-checkpoint-v1.bin");
+    const SYNTHETIC: &[u8] = include_bytes!(
+        "../../../../../crates/eigenswap-core/tests/vectors/_codec/taker-checkpoint-v1.bin"
+    );
 
     struct Fixture {
         id: SwapId,

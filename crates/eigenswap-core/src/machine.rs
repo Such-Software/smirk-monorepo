@@ -572,9 +572,6 @@ pub struct Observation {
 /// Capabilities and choices of the environment the taker runs in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TakerPolicy {
-    /// An imported journal can predate a signature released by the original
-    /// wallet. Use the longer refund delay and inspect actual redeem evidence.
-    pub release_history_incomplete: bool,
     /// Whether the taker can stay awake, or be woken, from broadcasting
     /// cancel until the refund is broadcast. When false the taker never
     /// broadcasts cancel itself (FSM-113).
@@ -597,7 +594,6 @@ pub struct TakerPolicy {
 impl Default for TakerPolicy {
     fn default() -> Self {
         Self {
-            release_history_incomplete: false,
             can_follow_cancel_with_refund: true,
             soft_delivery_cutoff: true,
             outcome_confirmations: OUTCOME_CONFIRMATIONS,
@@ -1478,7 +1474,7 @@ fn dispatch(
             _ => Transition::stay(state, Vec::new()),
         },
         Event::RedeemCandidate(candidate) => {
-            on_redeem_candidate(record, policy, progress, state, candidate)
+            on_redeem_candidate(record, progress, state, candidate)
         }
         // RVW-7: nothing to evaluate. The claim no longer holds the refund back.
         Event::RedeemUnavailable => Transition::stay(state, Vec::new()).with_progress(Progress {
@@ -1654,7 +1650,6 @@ fn on_transfer_proof(
 
 fn on_redeem_candidate(
     record: &SwapRecord,
-    policy: &TakerPolicy,
     progress: &Progress,
     state: &State,
     candidate: &Transaction,
@@ -1672,11 +1667,7 @@ fn on_redeem_candidate(
     }
     // RVW-4: a redeem needs the adaptor signature, which never left this
     // device. Nothing is evaluated and nothing is regenerated for it.
-    // A portable copy may predate delivery. Require the verified Monero
-    // lock as well as the cryptographic extraction check in that case.
-    if !(progress.signature_released
-        || (policy.release_history_incomplete && progress.verified_lock.is_some()))
-    {
+    if !progress.signature_released {
         return Transition::stay(
             state,
             vec![Effect::Notify(Notice::RedeemClaimedWithoutRelease)],
@@ -1881,7 +1872,7 @@ fn on_observed(
     let mut effects = Vec::new();
     // RVW-4: without a released signature there is no redeem. A report of
     // one is a fault of the source; cancel and refund go on as if unseen.
-    let redeem = if progress.signature_released || policy.release_history_incomplete {
+    let redeem = if progress.signature_released {
         chain.redeem
     } else {
         if chain.redeem.is_seen() {
@@ -2149,11 +2140,8 @@ fn on_observed(
             let already_revealed = !matches!(state, State::Canceled);
             // FSM-83: three confirmations of cancel when the adaptor signature
             // was ever released, one when it never left the device.
-            let depth = refund_cancel_depth(
-                profile,
-                progress.signature_released || policy.release_history_incomplete,
-                cancel_confirmations,
-            );
+            let depth =
+                refund_cancel_depth(profile, progress.signature_released, cancel_confirmations);
             if hold_refund {
                 // RVW-7: not in the step that sees a redeem unevaluated.
                 stay(effects)
@@ -3622,49 +3610,6 @@ pub(crate) mod tests {
         );
         assert!(matches!(state, State::WaitCancel) && noticed(&effects));
         assert_eq!(progress, unreleased);
-    }
-
-    #[test]
-    fn restored_history_never_assumes_a_signature_was_withheld() {
-        let (_, record) = record("0");
-        let policy = TakerPolicy {
-            release_history_incomplete: true,
-            ..TakerPolicy::default()
-        };
-        let progress = Progress {
-            verified_lock: Some(verified_lock()),
-            ..Progress::default()
-        };
-        for depth in 1..=3 {
-            let observation = Event::Observed(Observation {
-                now_secs: 2100,
-                bitcoin: BitcoinView {
-                    lock: confirmed(40),
-                    cancel: confirmed(depth),
-                    ..BitcoinView::default()
-                },
-                ..Observation::default()
-            });
-            let (_, _, effects) = run(&record, &policy, &progress, &State::Canceled, &observation);
-            assert_eq!(
-                has(&effects, |e| matches!(e, Effect::BroadcastRefund(_))),
-                depth == 3
-            );
-        }
-        let State::SigSent { released, .. } = to_sig_sent(&record) else {
-            panic!("expected a signed fixture")
-        };
-        let seen = Event::RedeemCandidate(maker_redeem(&record, &released));
-        let (state, _, _) = run(&record, &policy, &progress, &State::WaitCancel, &seen);
-        assert!(matches!(state, State::BtcRedeemed { .. }));
-        let (missing, _, _) = run(
-            &record,
-            &policy,
-            &Progress::default(),
-            &State::WaitCancel,
-            &seen,
-        );
-        assert!(matches!(missing, State::WaitCancel));
     }
 
     #[test]

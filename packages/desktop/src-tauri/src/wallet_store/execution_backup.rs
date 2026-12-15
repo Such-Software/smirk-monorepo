@@ -1,12 +1,10 @@
 //! A portable copy of the same execution that the native driver can reopen.
 //! The wallet commits the complete copy and execution together, before effects.
 //! A folder grant is optional and never gives a file authority to start a trade.
+use super::portable::ExecutionBackup;
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use eigenswap_core::{
-    checkpoint::{self, ExecutionBackup},
-    keys::SwapId,
-};
+use eigenswap_core::{checkpoint, keys::SwapId};
 
 fn invalid() -> Failure {
     fail("eigenswap-execution-backup-invalid")
@@ -43,7 +41,7 @@ pub(super) fn commit(
                 .map_err(|_| invalid())?
                 .try_into()
                 .map_err(|_| invalid())?;
-            rings.push((scope, decode(value, 16384 + 40)?));
+            rings.push((scope, decode(value, portable::MAX_RING_WIRE)?));
         }
     }
     let mut items = Map::new();
@@ -60,7 +58,7 @@ pub(super) fn commit(
         context: decode(&entry["context"], checkpoint::MAX_CONTEXT)?,
         rings,
     };
-    let backup = checkpoint::seal_execution_backup(wallet, id, key, &data, &mut OsRng);
+    let backup = portable::seal_execution_backup(wallet, id, key, &data, &mut OsRng);
     // Refuse the initial relay without a portable record. Once funds may be
     // locked, an optional copy must not block the durable local recovery path.
     // Invalidate the old copy on failure so a retry cannot export stale bytes.

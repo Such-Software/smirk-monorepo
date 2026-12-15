@@ -85,6 +85,13 @@ async fn verify_lock(
     });
     Ok(Event::LockVerified(verdict))
 }
+// Files may be older than the original wallet's last signature delivery.
+// Keep the original chain observations intact, and wait for the conservative
+// refund depth before advancing a recovered order through a confirmed cancel.
+fn wait_for_cancel_depth(profile: &eigenswap_core::params::NetworkProfile, depth: u32) -> bool {
+    depth > 0 && depth < eigenswap_core::machine::refund_cancel_depth(profile, true, depth)
+}
+
 pub async fn tick(
     nodes: &WalletNodes<'_>,
     journal: &mut Execution,
@@ -95,10 +102,25 @@ pub async fn tick(
     }
     let record = journal.record.clone();
     let graph = nodes.bitcoin_graph(&record).await?;
-    let policy = TakerPolicy {
-        release_history_incomplete: journal.restored(),
-        ..TakerPolicy::default()
-    };
+    if journal.restored() && !position.progress.signature_released {
+        if graph.view.redeem.confirmations() > 0 {
+            // A mempool claim cannot establish a release. Require a proven
+            // spend of this graph, a verified XMR lock, and successful key
+            // extraction before handing the evidence to the normal driver.
+            let wire = graph.redeem.as_ref().ok_or_else(bad)?;
+            if position.progress.verified_lock.is_none() {
+                return Err(fail("eigen-newer-backup-required"));
+            }
+            let signature = record.redeem_encsig().map_err(|_| bad())?;
+            record
+                .extract_maker_share(wire, &signature)
+                .map_err(|_| bad())?;
+            position.progress.signature_released = true;
+        } else if wait_for_cancel_depth(record.profile(), graph.view.cancel.confirmations()) {
+            return Ok(());
+        }
+    }
+    let policy = TakerPolicy::default();
     let mut events = VecDeque::from([Event::Resumed]);
     let mut pending_proof: Option<PendingTransferProof> = None;
     let needs_peer = matches!(
@@ -253,4 +275,20 @@ pub async fn tick(
         peer.close().await;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::wait_for_cancel_depth;
+    use eigenswap_core::params::SwapNetwork;
+
+    #[test]
+    fn restored_wallet_waits_for_the_longer_refund_depth() {
+        let profile = SwapNetwork::Mainnet.profile();
+        assert!(!wait_for_cancel_depth(&profile, 0));
+        assert!(wait_for_cancel_depth(&profile, 1));
+        assert!(wait_for_cancel_depth(&profile, 2));
+        assert!(!wait_for_cancel_depth(&profile, 3));
+        assert!(!wait_for_cancel_depth(&profile, profile.punish_timelock));
+    }
 }

@@ -368,7 +368,7 @@ fn checkpoint_with_source(
     };
     if (!matches!(*op, READ | RESTORE | VERIFY) && !capture)
         || bytes.len() < 80
-        || bytes.len() > 80 + checkpoint::MAX_EXECUTION_BACKUP
+        || bytes.len() > 80 + portable::MAX_EXECUTION_BACKUP
     {
         return Err(refused());
     }
@@ -416,7 +416,7 @@ fn checkpoint_with_source(
     }
     let saved;
     let portable = if matches!(*op, RESTORE | VERIFY) && rest.starts_with(b"SMIRKEI2") {
-        Some(checkpoint::open_execution_backup(wallet, &id, key, rest).map_err(|_| refused())?)
+        Some(portable::open_execution_backup(wallet, &id, key, rest).map_err(|_| refused())?)
     } else {
         None
     };
@@ -782,7 +782,7 @@ mod tests {
                 .unwrap()
                 .1;
             let body = STANDARD.decode(first.as_str().unwrap()).unwrap();
-            let data = checkpoint::open_execution_backup(wallet, &id, &key, &body).unwrap();
+            let data = portable::open_execution_backup(wallet, &id, &key, &body).unwrap();
             let (_, phase, _) = checkpoint::open(wallet, &id, &key, &data.archive).unwrap();
             assert!(matches!(
                 phase,

@@ -3,6 +3,7 @@
 pub(crate) mod eigen_execution;
 pub mod eigenswap;
 mod execution_backup;
+mod portable;
 pub mod backup_folder;
 use rand_core::{OsRng, RngCore};
 use serde::{

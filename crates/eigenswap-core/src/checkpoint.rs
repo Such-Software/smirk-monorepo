@@ -12,11 +12,6 @@ use chacha20poly1305::{
 use rand_core::CryptoRngCore;
 use zeroize::Zeroizing;
 
-mod execution;
-pub use execution::{
-    open_execution_backup, seal_execution_backup, ExecutionBackup, MAX_EXECUTION_BACKUP,
-};
-
 const MAGIC: &[u8; 8] = b"SMIRKEI1";
 const HEADER: usize = 8 + 32 + 16;
 const NONCE: usize = 24;
@@ -82,8 +77,7 @@ pub fn seal(
     let mut body = Zeroizing::new(Vec::with_capacity(
         4 + record_bytes.len() + state_bytes.len() + 16,
     ));
-    let record_len = u32::try_from(record_bytes.len()).map_err(|_| CheckpointError::Format)?;
-    body.extend_from_slice(&record_len.to_be_bytes());
+    body.extend_from_slice(&(record_bytes.len() as u32).to_be_bytes());
     body.extend_from_slice(&record_bytes);
     body.extend_from_slice(&state_bytes);
     XChaCha20Poly1305::new(key.into())
@@ -323,9 +317,6 @@ pub fn seal_funding(
     Ok(FundingRecovery { archive, context })
 }
 
-const MAX_RING_BYTES: usize = 16384;
-const MAX_RING_WIRE: usize = MAX_RING_BYTES + NONCE + 16;
-
 /// Encrypt replay-sensitive ring selection data under the swap's dedicated key.
 pub fn seal_sweep_ring(
     key: &[u8; 32],
@@ -333,7 +324,7 @@ pub fn seal_sweep_ring(
     ring: &[u8],
     rng: &mut impl CryptoRngCore,
 ) -> Result<Vec<u8>, CheckpointError> {
-    if ring.is_empty() || ring.len() > MAX_RING_BYTES {
+    if ring.is_empty() || ring.len() > 16384 {
         return Err(CheckpointError::Format);
     }
     let secret = sweep_ring_key(key, scope);
@@ -354,7 +345,7 @@ pub fn open_sweep_ring(
     scope: &[u8; 32],
     wire: &[u8],
 ) -> Result<Zeroizing<Vec<u8>>, CheckpointError> {
-    if !(NONCE + 16 + 1..=MAX_RING_WIRE).contains(&wire.len()) {
+    if !(41..=16384 + 40).contains(&wire.len()) {
         return Err(CheckpointError::Format);
     }
     let secret = sweep_ring_key(key, scope);

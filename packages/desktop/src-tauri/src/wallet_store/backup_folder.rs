@@ -40,8 +40,9 @@ pub async fn smirk_eigenswap_backup_folder(
 #[cfg(target_os = "macos")]
 mod mac {
     use super::*;
+    use crate::wallet_store::portable::MAX_EXECUTION_BACKUP;
     use base64::{engine::general_purpose::STANDARD, Engine};
-    use eigenswap_core::checkpoint::{MAX_ARCHIVE, MAX_EXECUTION_BACKUP};
+    use eigenswap_core::checkpoint::MAX_ARCHIVE;
     use sha2::{Digest, Sha256};
     use std::{
         ffi::{CStr, CString},
