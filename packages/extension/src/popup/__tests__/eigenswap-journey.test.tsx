@@ -18,12 +18,21 @@ test('BTC decimal preview matches the coordinator integer floor and rejects out-
   assert.match(depositNotice('0.01'), /1%/);
   assert.match(depositNotice('0.000001'), /0\.0001%/);
   assert.match(depositNotice('0'), /No deposit/);
-  const estimate = eigenEstimate(quote, '0.01000001', '300');
+  const estimate = eigenEstimate(quote, '0.01000001', '500');
   assert.equal(estimate.issue, '');
   assert.equal(estimate.principal, 1000001n);
   assert.equal(estimate.xmr, 3333336666666n);
   for (const amount of ['0', '0.00009999', '0.010000001', '1.01', '1e-2', '-1']) assert.ok(eigenEstimate(quote, amount, '1').issue);
   for (const fee of ['0', '0.5', '1e4', '-1', '', '9007199254740992']) assert.ok(eigenEstimate(quote, '0.1', fee).issue);
+});
+
+test('the lock fee preview rejects impossible drafts before requesting wallet inputs', () => {
+  const tiny = { ...quote, minSat: '1' };
+  assert.match(eigenEstimate(quote, '0.0002', '310').issue, /at least 500 sat/);
+  assert.equal(eigenEstimate(quote, '0.0002', '500').issue, '');
+  assert.match(eigenEstimate(tiny, '0.00000546', '500').issue, /547 sat/);
+  assert.match(eigenEstimate(tiny, '0.00000547', '54').issue, /55 sat/);
+  assert.equal(eigenEstimate(tiny, '0.00000547', '55').issue, '');
 });
 
 test('final review shows total without double-counting the deposit or alternate path fees and uses the installed network', () => {

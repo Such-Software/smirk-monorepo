@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash, randomBytes } from 'node:crypto';
+import { resolveSignerRequest, type PairGrant } from '../../../../desktop/src/keyless-signer';
+import { registerLinkedSwapNavigation, openLinkedSwaps } from '../linked-swap-navigation';
+import type { UnlockedWallet } from '@smirk/core';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { btcAddress, signBitcoinMessage } from '@smirk/core';
 import { DESKTOP_LINK_KEY, DESKTOP_LINK_ORIGIN, readDesktopLink } from '../../desktop-link-state';
@@ -11,6 +15,16 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   const secret = secp256k1.utils.randomPrivateKey();
   const address = btcAddress(secp256k1.getPublicKey(secret));
   let nativeState = 'paired';
+  // Stand in for native messaging only. Exercise both JS ends of the swap handoff.
+  const desktop = { fingerprint: 'fixture' } as UnlockedWallet;
+  let grant: PairGrant | undefined;
+  let allowNavigation = false;
+  const destinations: string[] = [];
+  const detach = registerLinkedSwapNavigation(async (destination, current) => {
+    current();
+    destinations.push(destination);
+    return true;
+  });
   let signingKey = secret;
   let calls = 0;
   let profileBusy = false;
@@ -32,7 +46,24 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
         postMessage(payload: { action: string; challenge?: string; recipient?: string; amountSats?: string; linkToken: string; origin?: string }) {
           calls++;
           assert.ok([...secrets.values()].includes(payload.linkToken));
-          if (payload.action === 'signProof' || payload.action === 'receivePrimaryBtc') {
+          if (payload.action === 'pair' || payload.action === 'openSwap') {
+            if (payload.action === 'openSwap') {
+              assert.deepEqual(Object.keys(payload).sort(), ['action', 'challenge', 'linkToken', 'origin', 'version']);
+              assert.equal(payload.origin, DESKTOP_LINK_ORIGIN);
+              assert.match(payload.challenge!, /^[a-f0-9]{64}$/);
+            }
+            const linkHash = createHash('sha256').update('smirk-desktop-pair-v1:' + payload.linkToken).digest('hex');
+            void resolveSignerRequest({
+              id: randomBytes(16).toString('hex'), action: payload.action, linkHash,
+              origin: payload.origin ?? null, challenge: payload.challenge ?? null,
+            }, {
+              generation: () => 1, wallet: () => desktop,
+              grant: async () => grant, save: async next => { grant = next; },
+              approve: async req => req.action === 'pair' ? nativeState === 'paired' : allowNavigation,
+              openSwap: current => openLinkedSwaps('peer', current),
+              authorize: async () => assert.fail('Navigation must not request a signature'),
+            }, new AbortController().signal).then(receive);
+          } else if (payload.action === 'signProof' || payload.action === 'receivePrimaryBtc') {
             assert.equal(payload.origin, DESKTOP_LINK_ORIGIN);
             const currentAddress = btcAddress(secp256k1.getPublicKey(signingKey));
             const primary = payload.action === 'receivePrimaryBtc';
@@ -66,6 +97,7 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   assert.match(code, /^[a-f0-9]{8}$/);
   await startDesktopLink(async () => { throw Error('unreachable'); });
   assert.equal(await pairingCode(), code);
+  await assert.rejects(act('openSwap'), /unavailable/);
   assert.equal(calls, 0);
   await assert.rejects(withLocalWalletMode(async () => {}), /Disconnect/);
   nativeState = 'denied';
@@ -73,6 +105,13 @@ test('empty browser pairing, signed identity, reconnect, and retryable revocatio
   assert.equal((await readDesktopLink())?.stage, 'pending');
   nativeState = 'paired';
   await act('pair');
+  await assert.rejects(act('openSwap'), /declined/);
+  assert.deepEqual(destinations, []);
+  allowNavigation = true;
+  assert.equal(await act('openSwap'), 'Swaps is open in Desktop.');
+  assert.deepEqual(destinations, ['peer']);
+  detach();
+  await assert.rejects(act('openSwap'), /declined/);
   await act('status');
   nativeState = 'pairedTor';
   await act('requireTor');

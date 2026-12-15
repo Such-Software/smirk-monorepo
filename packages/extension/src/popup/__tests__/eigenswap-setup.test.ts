@@ -21,9 +21,9 @@ test('ordinary order waits for native recovery before relay and releases its wal
   void handle({action:'fund',id:order.id as string,principal:'20000',makerKey:'m',takerKey:'t',ratePerKvb:'1000'},async()=>{events.push('draft');ready();});
   await drafted;
   let signed!:()=>void;const wire=new Promise<void>(r=>signed=r);
-  void handle({action:'approve',txid,principal:'20000',fee:'100',deposit:'0',xmr:'2000000000000',redeemFee:'100',refundFee:'200',earlyRefundFee:'100',punishFee:'200'},async v=>{assert.equal(v,'wire');signed();});
+  void handle({action:'approve',txid,principal:'20000',fee:'500',deposit:'0',xmr:'2000000000000',redeemFee:'100',refundFee:'200',earlyRefundFee:'100',punishFee:'200'},async v=>{assert.equal(v,'wire');signed();});
   await wire;events.push('seal');return {archive:'AQ==',context:'Ag=='};
  });
- const result=await submitEigenSetup(reader,'maker','peer',quote,20000,100,new AbortController().signal,async()=>{events.push('review');return true;});
+ const result=await submitEigenSetup(reader,'maker','peer',quote,20000,500,new AbortController().signal,async()=>{events.push('review');return true;});
  assert.equal(result.txid,txid);assert.deepEqual(events,['reserve','draft','review','sign','seal','relay','close']);
 });

@@ -46,9 +46,14 @@ export function eigenEstimate(quote: EigenQuote, amount: string, fee: string) {
   const xmr = valid ? principal * 1_000_000_000_000n / BigInt(quote.priceSatPerXmr) : 0n;
   const feeValid = /^[1-9][0-9]*$/.test(fee) && Number.isSafeInteger(Number(fee));
   const range = atomicToText(quote.minSat, 'btc') + ' to ' + atomicToText(quote.maxSat, 'btc') + ' BTC';
+  // SET-50 lower bound. Desktop checks the actual input count, output sizes
+  // and negotiated rate before disclosing ownership proofs to the maker.
+  const floor = valid ? (principal < 5000n ? (principal + 4n) / 5n : 1000n) / 2n : 0n;
   const issue = !valid ? 'Enter ' + range + ' with up to 8 decimal places.'
+    : principal <= 546n ? 'Lock at least 547 sat.'
     : !xmr || xmr > BigInt(Number.MAX_SAFE_INTEGER) ? 'The quoted amount is outside this wallet’s range.'
-    : !feeValid ? 'Enter a positive lock fee in whole satoshis.' : '';
+    : !feeValid ? 'Enter a positive lock fee in whole satoshis.'
+    : BigInt(fee) < floor ? 'The lock fee must be at least ' + floor + ' sat.' : '';
   return {principal, xmr, range, issue};
 }
 
@@ -149,7 +154,9 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
         setError('The Bitcoin lock may have been submitted. Check Saved EigenSwaps before starting another order.');
       } else if (declined) setError('Order canceled before signing.');
       else if (signal.aborted) setError('Review timed out before signing. Check the quote again.');
-      else if (cause === 'eigen-quote-changed') setError('The maker changed the terms. Check the quote again.');
+      else if (typeof cause === 'string' && /^eigen-lock-minimum-[1-9][0-9]{0,15}$/.test(cause)) {
+        setError('This lock needs at least ' + cause.slice('eigen-lock-minimum-'.length) + ' sat in fees. Your fee is unchanged.');
+      } else if (cause === 'eigen-quote-changed') setError('The maker changed the terms. Check the quote again.');
       else setError(cause instanceof Error ? cause.message : 'Could not prepare the swap. Check the maker, wallet funding and fee, then request a fresh quote.');
     } finally {
       setSubmitting(false);

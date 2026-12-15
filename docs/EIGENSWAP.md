@@ -118,7 +118,10 @@ multiaddress and peer ID, then select **Check quote over Tor**. This checks
 the peer, price, limits and deposit. There is no direct network fallback.
 
 With an unlocked wallet and a supported connection, enter the BTC amount
-and lock fee in satoshis, then choose **Review swap**. Verify the network,
+in BTC and the lock fee in whole satoshis, then choose **Review swap**.
+Desktop checks the minimum for the amount, then the negotiated rate and
+the actual transaction size before sharing inputs with the maker. A refusal
+leaves your fee unchanged. Verify the network,
 maker, amounts, fees, deposit at risk and refund deadlines. **Confirm lock**
 authorizes the Bitcoin lock. The XMR sweep fee reduces the final payout.
 

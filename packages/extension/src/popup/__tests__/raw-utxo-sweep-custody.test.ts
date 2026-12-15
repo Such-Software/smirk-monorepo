@@ -293,7 +293,7 @@ for (const lostReply of [false, true]) {
           drafted.resolve();
         }).catch(drafted.reject);
         await drafted.promise;
-        void handle({ action: 'approve', txid: expected, principal: '20000', fee: '310', deposit: '0',
+        void handle({ action: 'approve', txid: expected, principal: '20000', fee: '500', deposit: '0',
           xmr: '20000000000', redeemFee: '300', refundFee: '400', earlyRefundFee: '200', punishFee: '400' },
         async wire => {
           assert.equal(Transaction.fromRaw(hex.decode(String(wire))).id, expected);
@@ -305,7 +305,7 @@ for (const lostReply of [false, true]) {
       }, 'Regtest');
       const run = (accept: boolean) => submitEigenSetup(reader, 'fixture', 'peer', {
         makerPeer: 'peer', priceSatPerXmr: '1000000', minSat: '20000', maxSat: '20000', depositRatio: '0',
-      }, 20000, 310, new AbortController().signal, async terms => {
+      }, 20000, 500, new AbortController().signal, async terms => {
         assert.equal(terms.txid, expected);
         assert.equal(f.state().operations.at(-1)!.state, 'ReservedUnsigned');
         events.push('review');
@@ -332,7 +332,7 @@ for (const lostReply of [false, true]) {
       assert.equal(proof.vin.length, 1);
       assert.equal(proof.vin[0]!.txid, source);
       assert.equal(proof.vin[0]!.vout, coin.vout);
-      assert.deepEqual(proof.vout.map(o => Math.round(o.value * 1e8)), [20000, 29690]);
+      assert.deepEqual(proof.vout.map(o => Math.round(o.value * 1e8)), [20000, 29500]);
       assert.equal(proof.vout[0]!.scriptPubKey.hex, '0020' + hex.encode(sha256(hex.decode('21'+makerKey+'ad21'+takerKey+'ac'))));
       assert.equal(proof.vout[1]!.scriptPubKey.hex, hex.encode(owner.script));
       // Reopening the lease must not make an uncertain input spendable again.

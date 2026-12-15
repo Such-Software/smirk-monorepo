@@ -4,7 +4,7 @@ use crate::wallet_store::{eigenswap::reserve_setup_id, WalletStore};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use eigenswap_core::{
     bitcoin::{
-        fees::LocalFeeLimits,
+        fees::{lock_fee_floor, maker_lock_fee_estimate, LocalFeeLimits},
         lock::OwnershipProof,
         tx::{Transaction, TxOut},
     },
@@ -21,7 +21,7 @@ use eigenswap_net::{
     client::MakerClient,
     identity::NetworkIdentity,
     provider::Requirement,
-    setup::{HookRefusal, LockFunding, SetupHooks},
+    setup::{HookRefusal, LockFunding, SetupFailure, SetupHooks},
     socks5::Socks5Provider,
     target::AddressSource,
     transport::DialPlan,
@@ -49,6 +49,7 @@ struct Wallet<'a> {
     orders: &'a Orders,
     channel: tauri::ipc::Channel<Value>,
     cap: u64,
+    minimum_fee: Option<u64>,
     signed: Option<(Transaction, u64)>,
     proofs: Vec<OwnershipProof>,
 }
@@ -70,6 +71,11 @@ impl Wallet<'_> {
         recv.await.map_err(|_| invalid())
     }
 }
+// Match the maker's SET-50 calculation before sending Message2 with our inputs.
+fn lock_minimum(rate_per_kvb: u64, inputs: usize, scripts: &[usize], amount: u64) -> Option<u64> {
+    maker_lock_fee_estimate(rate_per_kvb.div_ceil(1000), inputs, scripts, amount).map(lock_fee_floor)
+}
+
 fn invalid() -> HookRefusal {
     HookRefusal("The wallet declined the setup request.".into())
 }
@@ -111,6 +117,14 @@ impl SetupHooks for Wallet<'_> {
         }
         let tx = Transaction::deserialize(&hex::decode(draft.unsigned_tx).map_err(|_| invalid())?)
             .map_err(|_| invalid())?;
+        let scripts: Vec<_> = tx.outputs.iter().map(|out| out.script_pubkey.len()).collect();
+        let minimum = lock_minimum(
+            verified.fee_proposal().0,
+            tx.inputs.len(),
+            &scripts,
+            terms.btc(),
+        )
+        .ok_or_else(invalid)?;
         let prevouts = draft
             .prevouts
             .into_iter()
@@ -137,6 +151,7 @@ impl SetupHooks for Wallet<'_> {
                 ))
             })
             .collect::<std::result::Result<Vec<_>, HookRefusal>>()?;
+        self.minimum_fee = Some(minimum);
         Ok(LockFunding {
             unsigned_lock: tx,
             prevouts,
@@ -144,8 +159,16 @@ impl SetupHooks for Wallet<'_> {
     }
     async fn prove_ownership(
         &mut self,
-        _: &LockPlan,
+        plan: &LockPlan,
     ) -> std::result::Result<Vec<OwnershipProof>, HookRefusal> {
+        let fee = plan.lock().fee();
+        if fee < self.minimum_fee.ok_or_else(invalid)? {
+            return Err(invalid());
+        }
+        self.minimum_fee = None;
+        if fee > self.cap {
+            return Err(invalid());
+        }
         Ok(std::mem::take(&mut self.proofs))
     }
     async fn decide(
@@ -322,13 +345,17 @@ pub(super) async fn eigen_setup(
         orders: &orders,
         channel: signer.channel_on(webview),
         cap: order.fee_cap,
+        minimum_fee: None,
         signed: None,
         proofs: Vec::new(),
     };
     let setup = client
         .setup(&terms, &secrets, &mut hooks, &mut OsRng)
         .await
-        .map_err(|_| fail("eigen-setup-refused"))?;
+        .map_err(|failure| match (failure, hooks.minimum_fee) {
+            (SetupFailure::Wallet(_), Some(minimum)) => fail(format!("eigen-lock-minimum-{minimum}")),
+            _ => fail("eigen-setup-refused"),
+        })?;
     let (signed, fee) = hooks.signed.ok_or_else(bad)?;
     let record = SwapRecord::new(
         &setup,
@@ -416,4 +443,19 @@ pub(super) async fn eigen_resume(
         &position.state,
     ))
     .map_err(|_| fail("eigen-recovery-unavailable"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lock_minimum;
+
+    #[test]
+    fn desktop_lock_minimum_uses_the_rate_and_actual_input_and_change_counts() {
+        assert_eq!(lock_minimum(2006, 1, &[34, 22], 20_000), Some(500));
+        assert_eq!(lock_minimum(7001, 1, &[34, 22], 20_000), Some(612));
+        assert_eq!(lock_minimum(7001, 2, &[34, 22], 20_000), Some(884));
+        assert_eq!(lock_minimum(7001, 1, &[34], 20_000), Some(500));
+        assert_eq!(lock_minimum(2006, 1, &[34, 22], 547), Some(55));
+        assert_eq!(lock_minimum(2006, 1, &[34, 22], 546), None);
+    }
 }

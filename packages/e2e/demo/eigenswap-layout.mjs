@@ -116,6 +116,19 @@ for (const engine of [webkit,chromium]) {
       await audit(page,'maker');
       await el('check-quote').press('Enter');
       await el('amount').fill('0.01');
+      await el('fee').fill('310');
+      await el('review').press('Enter');
+      assert.match(await page.getByRole('alert').innerText(), /at least 500 sat/);
+      assert.equal(await page.evaluate(() => window.demo.setups), 0);
+      await audit(page,'lock minimum');
+      await el('fee').fill('500');
+      await page.evaluate(() => { window.demo.higherFloor = true; });
+      await el('review').press('Enter');
+      await page.getByRole('alert').filter({hasText:'at least 612 sat'}).waitFor();
+      assert.equal(await el('fee').inputValue(), '500');
+      assert.equal(await page.evaluate(() => window.demo.commits), 0);
+      await audit(page,'negotiated minimum');
+      await page.evaluate(() => { window.demo.higherFloor = false; });
       await el('fee').fill('500');
       await audit(page,'quote');
       await el('review').press('Enter');
@@ -142,6 +155,6 @@ for (const engine of [webkit,chromium]) {
       await page.close();
     }
     assert.deepEqual(unexpected, []);
-    console.log(engine.name(), 'passed · 12 themes × 4 viewports × 6 stages');
+    console.log(engine.name(), 'passed · 12 themes × 4 viewports × 8 stages');
   } finally { await browser.close(); }
 }
