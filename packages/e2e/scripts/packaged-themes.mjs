@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 // Check actual scroll extents, including browsers configured to hide scrollbars.
 export async function checkThemes(page) {
   const settings = page.getByTestId('nav-tab-settings');
+  const unit = page.getByTestId('balance-unit');
   const picker = page.locator('#settings-theme');
   const summary = page.getByTestId('extension-connection-options').locator('summary');
   const main = page.locator('main');
@@ -33,8 +34,10 @@ export async function checkThemes(page) {
   assert(themes.length >= 12);
   for (const id of themes) {
     console.log('Checking packaged theme', id);
+    const equivalent = id === 'default' ? 'USD' : 'WOW';
     await picker.selectOption(id);
     await page.locator('html.smirk-theme-' + id).waitFor();
+    await unit.selectOption(equivalent);
     await checkBounds(id, 'settings', true);
     const last = await page.getByTestId('settings-recovery-nav').boundingBox();
     const next = await summary.boundingBox();
@@ -52,8 +55,23 @@ export async function checkThemes(page) {
       await page.getByTestId('settings-' + panel + '-nav').click();
       await main.locator(selector).first().waitFor();
       await checkBounds(id, panel);
+      // Inspect the first DOM insertion. Waiting for a visible picker alone
+      // can miss the temporary default values of a remounted panel.
+      await page.evaluate(() => {
+        window.__firstPreferences = null;
+        const observer = new MutationObserver(() => {
+          const field = document.querySelector('#settings-theme');
+          const balance = document.querySelector('[data-testid="balance-unit"]');
+          if (!field || !balance) return;
+          window.__firstPreferences = [field.value, balance.value];
+          observer.disconnect();
+        });
+        observer.observe(document.body, {childList:true, subtree:true});
+      });
       await page.getByTestId('settings-back').click();
       await picker.waitFor();
+      assert.deepEqual(await page.evaluate(() => window.__firstPreferences), [id, equivalent], panel + ' return preferences');
+      assert.equal(await unit.inputValue(), equivalent);
       assert.equal(await picker.inputValue(), id);
     }
     await page.getByTestId('nav-tab-home').click();

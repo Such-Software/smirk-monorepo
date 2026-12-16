@@ -414,7 +414,12 @@ export function SettingsRouter({
    *  against the newly-selected backend. */
   onBackendSwitched: () => Promise<void>;
 }) {
-  const { route, navigate } = useRoute();
+  // Keep the saved preferences above the keyed panel. Its sensitive fields
+  // still reset on every route change, without rendering defaults in between.
+  const { navigate } = useRoute();
+  const sessionState = useSessionState();
+  const { route } = sessionState;
+  if (route.current !== 'settings' && !route.current.startsWith('settings/')) return null;
   if (route.current === 'settings/sent-tips') {
     return (
       <SentTipsRoute
@@ -460,6 +465,8 @@ export function SettingsRouter({
   return (
     <SettingsStub
       key={route.current}
+      sessionState={sessionState}
+      navigate={navigate}
       wallet={wallet}
       onLock={onLock}
       onForgetComplete={onForgetComplete}
@@ -1039,13 +1046,14 @@ const settingsLinks = [
   ['recovery', 'Recovery phrase', 'M14 13a6 6 0 1 0-3-3L3 18v3h4v-3h3v-2zM17 7h.01'],
 ] as const;
 
-function SettingsStub({ wallet, onLock, onForgetComplete }: {
+function SettingsStub({ wallet, onLock, onForgetComplete, sessionState, navigate }: {
+  sessionState: ReturnType<typeof useSessionState>;
+  navigate: ReturnType<typeof useRoute>['navigate'];
   wallet: UnlockedWallet;
   onLock: () => Promise<void>;
   onForgetComplete: () => Promise<void>;
 }) {
-  const { navigate, route } = useRoute();
-  const sessionState = useSessionState();
+  const { route } = sessionState;
   const autoLockMinutes = sessionState.ui.autoLockMinutes ?? 0;
 
   // Recovery-phrase reveal. Kept in component state only: the phrase is never
