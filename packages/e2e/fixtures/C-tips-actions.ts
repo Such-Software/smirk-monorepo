@@ -200,6 +200,7 @@ export async function tabRoot(lane: TipLane, w: LiveWallet, tab: 'home' | 'inbox
 export async function openInbox(lane: TipLane, w: LiveWallet): Promise<void> {
   await tabRoot(lane, w, 'inbox');
   await expect(w.page.getByTestId('inbox-tab')).toBeVisible({ timeout: 30_000 });
+  await lane.footage.tap(w.page.getByTestId('inbox-tips-btn'), 'Open Tips');
 }
 
 /** Settings > Sent tips. Settings' root is carded by the strict guard while passing through. */

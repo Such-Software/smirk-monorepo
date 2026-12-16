@@ -24,6 +24,7 @@ const tip: InboxTipItem = {
 function inbox(tips: InboxTipItem[]): string {
   return render(
     h(InboxTab, {
+      section: 'tips', onSelect: () => {},
       items: [],
       tips,
       onOpenIncomingSign: () => {},

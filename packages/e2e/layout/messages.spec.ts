@@ -1,5 +1,6 @@
 import { atViewport } from './at-viewport';
-import { expectNoHorizontalOverflow } from './theme-layout-assertions';
+import { listThemes } from '../../ui/src/themes/registry';
+import { expectBundledFontsReady, expectControlReachable, expectReadable, expectNoHorizontalOverflow } from './theme-layout-assertions';
 import { test, expect, type Page } from '@playwright/test';
 import { pathToFileURL } from 'node:url';
 import { buildMessagesHarness, messagesPageFile } from './messages-harness-build';
@@ -213,5 +214,63 @@ for (const width of [380, 1018]) {
     await expect(composer).toBeInViewport();
     await expectNoHorizontalOverflow(page);
     expect(await page.locator('#root').evaluate(root => root.scrollWidth)).toBeLessThanOrEqual(width + 1);
+  });
+}
+
+test('Chat is first, and switching to Grin or Tips closes direct messaging', async ({ page }) => {
+  const chat = page.getByTestId('inbox-messages-btn');
+  await expect(chat).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('inbox-grin-btn')).toContainText('2');
+  await expect(page.getByTestId('inbox-tips-btn')).toContainText('1');
+  await expect(page.getByTestId('inbox-paste-slatepack-btn')).toHaveCount(0);
+  await expect(page.getByTestId('messages-public-relays-toggle')).not.toBeChecked();
+  await chat.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByTestId('inbox-grin-btn')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('inbox-paste-slatepack-btn')).toBeVisible();
+  await expect(page.getByTestId('messages-screen')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.__messagesHarness.active())).toBeUndefined();
+  await page.getByTestId('inbox-tips-btn').click();
+  await expect(page.getByTestId('tip-claim-btn')).toBeVisible();
+  await expect(page.getByTestId('inbox-grin-cancel-btn')).toHaveCount(0);
+  await chat.click();
+  await expect(page.getByTestId('dm-text-input')).toBeVisible();
+  expect(await page.evaluate(() => window.__messagesHarness.sends)).toEqual([]);
+});
+
+for (const [width, height] of [[320, 520], [380, 600], [1018, 723], [1600, 900]] as const) {
+  atViewport({ width, height }, `Inbox tabs fit all themes at ${width}px`, async ({ page }) => {
+    // Firefox privacy mode can round a 320px viewport up to 500px.
+    // Give the wallet its actual space even inside a larger letterbox.
+    await page.evaluate(w => { document.body.style.maxWidth = w + 'px'; }, width);
+    for (const theme of listThemes()) {
+      await test.step(theme.id, async () => {
+        await page.evaluate(id => window.__layoutApplyTheme(id), theme.id);
+        await expectBundledFontsReady(page);
+        const check = async (id: string) => {
+          const locator = page.getByTestId(id);
+          await expectControlReachable(locator);
+          await expectReadable(locator);
+          await expectNoHorizontalOverflow(page);
+          expect(await page.locator('#root').evaluate(root => root.scrollWidth - root.clientWidth)).toBeLessThanOrEqual(1);
+        };
+        await check('inbox-messages-btn');
+        await check('dm-recipient-input');
+        await check('dm-text-input');
+        await aliceMessage(page, 'Long message ' + 'a'.repeat(96));
+        await check('message-reply-btn');
+        await page.getByTestId('inbox-grin-btn').click();
+        await expectReadable(page.locator('#inbox-grin .inbox-count'));
+        await check('inbox-paste-slatepack-btn');
+        await expectControlReachable(page.getByTestId('inbox-grin-cancel-btn').first());
+        await page.getByTestId('inbox-tips-btn').click();
+        await expectReadable(page.locator('#inbox-tips .inbox-count'));
+        await check('inbox-paste-tip-link-btn');
+        await check('tip-claim-btn');
+        await page.getByTestId('inbox-messages-btn').click();
+        await expect(page.getByTestId('messages-identity-picker')).toBeVisible();
+      });
+    }
   });
 }

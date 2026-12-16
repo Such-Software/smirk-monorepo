@@ -495,3 +495,137 @@ main:has(> .settings-menu) { padding-block: 6px !important; }
   letter-spacing: 0;
   text-transform: none;
 }
+
+/* The shell already owns scrolling. Let the space beside the sidebar,
+   rather than the outer window, decide how many columns can fit. */
+.smirk-inbox {
+  container: inbox / inline-size;
+  max-inline-size: 68rem;
+  margin-inline: auto;
+  font-size: 1rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.smirk-inbox button, .smirk-inbox summary {
+  color: inherit;
+  cursor: pointer;
+  min-height: 44px;
+  font: inherit;
+}
+.smirk-inbox button:disabled { cursor: default; }
+.smirk-inbox button:focus-visible, .smirk-inbox summary:focus-visible {
+  outline: 2px solid var(--smirk-accent);
+  outline-offset: 2px;
+}
+.inbox-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0,1fr));
+  background: var(--smirk-bg-elevated);
+  border: 1px solid var(--smirk-border);
+  border-radius: 14px;
+  margin-bottom: 16px;
+  padding: 4px;
+}
+.inbox-tabs button {
+  border: 0;
+  background: transparent;
+  border-radius: 10px;
+  font-size: 1rem;
+  font-weight: 600;
+  padding: 4px;
+}
+.inbox-tabs button:hover, .inbox-secondary:hover {
+  background: color-mix(in srgb, var(--smirk-accent) 15%, transparent);
+}
+html .smirk-inbox .inbox-tabs button[aria-selected="true"], html .smirk-inbox button.inbox-primary {
+  background: var(--smirk-accent) !important;
+  color: var(--smirk-accent-fg) !important;
+}
+.inbox-count {
+  margin-inline-start: 4px;
+  padding: 2px 5px;
+  border-radius: 24px;
+  background: var(--smirk-bg);
+  color: var(--smirk-fg);
+  font-size: .875rem;
+}
+.inbox-heading, .dm-author, .dm-actions, .dm-identity, .dm-private {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.inbox-heading, .dm-actions, .dm-identity { justify-content: space-between; }
+.inbox-heading h2, .dm-history h3 { margin: 0; font-size: 1.2rem; line-height: 1.35; }
+.inbox-payments, .dm-screen, .dm-columns, .dm-history {
+  display: grid;
+  align-items: start;
+  align-content: start;
+  grid-template-columns: minmax(0,1fr);
+  gap: 12px;
+}
+.smirk-inbox .inbox-primary, .smirk-inbox .inbox-secondary, .dm-compose button:not([data-npub], [aria-haspopup], [role="option"]) {
+  border: 1px solid var(--smirk-border);
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.smirk-inbox .inbox-secondary, .dm-compose button:not([data-npub], [aria-haspopup], [role="option"], [data-testid="dm-send-btn"]) {
+  background-color: var(--smirk-bg-elevated);
+}
+.dm-private, .dm-relays, .dm-author time, .dm-actions, .dm-identity {
+  font-size: .875rem;
+  color: var(--smirk-fg-muted);
+}
+.dm-compose, .dm-card, .dm-empty {
+  border: 1px solid var(--smirk-border);
+  background: var(--smirk-bg-elevated);
+  padding: clamp(10px, 3cqi, 18px);
+  border-radius: 14px;
+}
+.dm-identity { margin-bottom: 8px; color: inherit; }
+.dm-identity [aria-haspopup] { font-size: .875rem !important; }
+.dm-identity [role="listbox"] { min-width: min(256px, 100cqi - 38px) !important; }
+.dm-fields {
+  display: grid;
+  gap: 8px;
+  align-items: center;
+  grid-template-columns: minmax(0,1fr) auto;
+}
+.dm-fields > * { grid-column: 1 / -1; }
+.dm-fields :is(input, textarea) {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  background: var(--smirk-bg) !important;
+  border: 1px solid var(--smirk-border);
+  border-radius: 10px;
+  color: inherit;
+  font: inherit;
+  font-size: 1rem !important;
+  min-height: 44px;
+  box-sizing: border-box;
+}
+.dm-fields textarea { min-height: 76px; }
+.dm-fields :is(input, textarea):focus-visible { outline: 2px solid var(--smirk-accent) !important; }
+.dm-fields :is(input, textarea)::placeholder { color: var(--smirk-fg-muted); opacity: 1; }
+.dm-fields [data-testid="dm-text-count"] { grid-column: 1; font-size: .875rem !important; }
+.dm-fields [data-testid="dm-send-btn"] { grid-column: 2; min-width: 96px; font-size: 1rem !important; }
+.dm-fields [data-testid="dm-send-btn"]:disabled { opacity: .62; }
+.dm-relays { margin-top: 8px; border-top: 1px solid var(--smirk-border); }
+.dm-relays summary { box-sizing: border-box; padding: 12px 0 4px; }
+.dm-empty { margin: 0; text-align: center; padding-block: 24px; }
+.dm-author time { margin-inline-start: auto; }
+.dm-actions { margin-top: 6px; }
+.dm-card[data-outgoing="true"] {
+  background: color-mix(in srgb, var(--smirk-accent) 9%, var(--smirk-bg));
+  border-color: color-mix(in srgb, var(--smirk-accent) 36%, var(--smirk-border));
+}
+.dm-card a { color: inherit; }
+@container inbox (min-width: 680px) {
+  .dm-columns { grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: 20px; }
+  .dm-fields textarea { min-height: 120px; }
+  .inbox-tabs { max-width: 28rem; margin-bottom: 24px; }
+  .inbox-heading h2 { font-size: 1.5rem; }
+}

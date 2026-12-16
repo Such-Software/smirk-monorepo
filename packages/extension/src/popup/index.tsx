@@ -324,20 +324,23 @@ async function sweepStaleGrinWizards(): Promise<void> {
  * Anything in 'claimed' / 'cancelled' / 'clawed_back' is already
  * settled and doesn't belong in the Inbox.
  */
+const TIP_CHECK_FAILED = 'Some tips could not be checked. Refresh to retry.';
+
 async function fetchTipInbox(wallet?: UnlockedWallet | null): Promise<{
   tips: InboxTipItem[];
   error: string | null;
 }> {
   const [legacy, person] = await Promise.all([
     fetchLegacyTipInbox(),
-    wallet ? fetchPersonTipInbox(wallet).catch(() => [] as InboxTipItem[]) : Promise.resolve([] as InboxTipItem[]),
+    wallet ? fetchPersonTipInbox(wallet).catch(() => null) : Promise.resolve([] as InboxTipItem[]),
   ]);
-  const seen = new Set(person.map((t) => t.tipId));
-  const tips = [...person, ...legacy.tips.filter((t) => !seen.has(t.tipId))].sort(
+  const received = person ?? [];
+  const seen = new Set(received.map((t) => t.tipId));
+  const tips = [...received, ...legacy.tips.filter((t) => !seen.has(t.tipId))].sort(
     (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
   );
   // A legacy-list failure must not hide gift-wrapped tips, and vice versa.
-  return { tips, error: tips.length > 0 ? null : legacy.error };
+  return { tips, error: legacy.error || person === null ? TIP_CHECK_FAILED : null };
 }
 
 /** Tip statuses a recipient can still act on. */
@@ -2076,9 +2079,9 @@ function App() {
           : fetchGrinInbox(userId, walletState.wallet),
         tipsOff
           ? Promise.resolve({ tips: [], error: null })
-          : fetchTipInbox(walletState.wallet).catch((e) => ({
+          : fetchTipInbox(walletState.wallet).catch(() => ({
               tips: [],
-              error: e instanceof Error ? e.message : 'Tip fetch failed',
+              error: TIP_CHECK_FAILED,
             })),
       ]);
       if (!alive || !current()) return;
@@ -2745,9 +2748,9 @@ function App() {
       grinHidden
         ? Promise.resolve({ items: [], loading: false, error: null })
         : fetchGrinInbox(userId, walletState.wallet),
-      fetchTipInbox(walletState.wallet).catch((e) => ({
+      fetchTipInbox(walletState.wallet).catch(() => ({
         tips: [],
-        error: e instanceof Error ? e.message : 'Tip fetch failed',
+        error: TIP_CHECK_FAILED,
       })),
     ]);
     setGrinInbox(nextGrin);
@@ -3193,6 +3196,7 @@ function App() {
               wallet={walletState.wallet}
               userId={session?.bootstrap?.userId ?? ''}
               inbox={grinInbox}
+              tipError={tipInbox.error}
               restoreContext={restoreContextRef.current}
               tips={inboxTips}
               onRefresh={refreshGrinInbox}
@@ -4192,7 +4196,7 @@ function HomeRouter({
               };
           }
         }}
-        onExit={() => void navigate('inbox')}
+        onExit={() => void navigate('inbox/grin')}
       />
     );
   }
@@ -4258,7 +4262,7 @@ function HomeRouter({
           markResultShown(router, 'home/inbox/paste-tip');
           return success;
         }}
-        onExit={() => void navigate('inbox')}
+        onExit={() => void navigate('inbox/tips')}
       />
     );
   }
@@ -4313,7 +4317,7 @@ function HomeRouter({
             return { ok: false, error: e instanceof Error ? e.message : String(e) };
           }
         }}
-        onExit={() => void navigate('inbox')}
+        onExit={() => void navigate('inbox/grin')}
       />
     );
   }
@@ -4697,7 +4701,7 @@ function HomeRouter({
                       },
                     }
                   : {})}
-                onView={() => void switchTab('inbox')}
+                onView={() => void navigate('inbox/tips')}
               />
             );
           })()}

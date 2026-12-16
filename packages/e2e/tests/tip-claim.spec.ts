@@ -153,6 +153,7 @@ test('paste a public BTC tip link → claim → swept success screen', async ({
   // --- Navigate to the paste-tip-link claim screen ---
   await page.getByTestId('nav-tab-inbox').click();
   await expect(page.getByTestId('inbox-tab')).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('inbox-tips-btn').click();
   await page.getByTestId('inbox-paste-tip-link-btn').click();
 
   const input = page.getByTestId('paste-tip-input');
@@ -238,6 +239,7 @@ async function pasteAndExpectRefusal(
 ): Promise<void> {
   await page.getByTestId('nav-tab-inbox').click();
   await expect(page.getByTestId('inbox-tab')).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('inbox-tips-btn').click();
   await page.getByTestId('inbox-paste-tip-link-btn').click();
   await page.getByTestId('paste-tip-input').fill(url);
   const claim = page.getByTestId('paste-tip-claim-btn');

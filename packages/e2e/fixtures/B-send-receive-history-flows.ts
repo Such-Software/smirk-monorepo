@@ -1275,6 +1275,7 @@ async function inboxSlates(w: LiveWallet, section: 'To sign' | 'To finalize'): P
 
 async function openInbox(w: LiveWallet): Promise<void> {
   await tabRoot(w, 'inbox', w.page.getByTestId('inbox-tab'), 'Inbox tab');
+  await w.footage.tap(w.page.getByTestId('inbox-grin-btn'), 'Open Grin');
   await w.footage.settled('Inbox');
 }
 

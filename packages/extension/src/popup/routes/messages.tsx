@@ -25,7 +25,7 @@ import {
   type DmSubscription,
   type GiftWrapEvent,
 } from '@smirk/core';
-import { IdentityPicker, CopyableNpub, type PickerIdentity } from '@smirk/ui';
+import { IdentityAvatar, IdentityPicker, CopyableNpub, type PickerIdentity } from '@smirk/ui';
 import { settingsInputStyle } from '../ui-shared';
 import { authorizeOperation, assertOperationSession } from '../operation-auth';
 import {
@@ -56,7 +56,7 @@ import {
  * under the composer). Nothing here contacts a public relay otherwise.
  */
 
-export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBack: () => void }) {
+export function MessagesRoute({ wallet }: { wallet: UnlockedWallet }) {
   const [ready, setReady] = useState<'loading' | 'off' | 'on'>('loading');
   const [identity, setIdentity] = useState<NostrIdentity | null>(null);
   const [messages, setMessages] = useState<DirectMessage[]>([]);
@@ -166,9 +166,19 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
         getActiveNostrIdentityFromWallet(wallet),
       ]);
       if (cancelled) return;
+      const initial = active.identity?.pubkeyHex || list[0]?.pubkeyHex;
+      if (!initial) {
+        setError('Unlock your Nostr identity to open messages.');
+        setReady('off');
+        return;
+      }
       setIdentities(list);
-      setSelectedPubkey((prev) => prev || active.identity?.pubkeyHex || list[0]?.pubkeyHex || '');
-    })();
+      setSelectedPubkey((prev) => prev || initial);
+    })().catch(() => {
+      if (cancelled) return;
+      setError('Could not load your Nostr identity. Reopen Chat to retry.');
+      setReady('off');
+    });
     return () => {
       cancelled = true;
     };
@@ -202,7 +212,12 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
       const scope = backendScope(api);
       const caps = await api.getCapabilities();
       if (cancelled || !scope.current()) return;
-      const relayUrl = caps.data?.messaging?.relay_url;
+      if (!caps.data) {
+        setError('Could not check this server’s messaging support. Reopen Chat to retry.');
+        setReady('off');
+        return;
+      }
+      const relayUrl = caps.data.messaging?.relay_url;
       if (!caps.data?.features?.nostr_relay || !relayUrl) {
         setReady('off');
         return;
@@ -416,145 +431,128 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
   };
 
   return (
-    <div data-testid="messages-screen">
-      <button
-        onClick={onBack}
-        style={{
-          background: 'transparent',
-          border: 'none',
-          color: 'inherit',
-          cursor: 'pointer',
-          fontSize: 12,
-          padding: '4px 0',
-          opacity: 0.7,
-        }}
-      >
-        ‹ Back
-      </button>
-      <h2 style={{ fontSize: 16, marginTop: 4 }}>Direct messages</h2>
-
+    <div class="dm-screen" data-testid="messages-screen">
+      <div class="inbox-heading">
+        <h2>Nostr messages</h2>
+        {ready === 'on' && <span class="dm-private">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>
+          </svg>
+          End-to-end encrypted
+        </span>}
+      </div>
       {ready === 'off' ? (
-        <p data-testid="messages-relay-off" style={{ fontSize: 12, opacity: 0.7, lineHeight: 1.4 }}>
+        <p data-testid="messages-relay-off" style={{ fontSize: 16, lineHeight: 1.4 }}>
           {error ?? 'This backend does not run a Nostr relay, so encrypted messaging is unavailable.'}
         </p>
       ) : (
-        <>
-          <p style={{ fontSize: 11, opacity: 0.6, lineHeight: 1.4, marginTop: 4 }}>
-            End-to-end encrypted. Use name@domain to reach someone on another server.
-          </p>
-
-          {identities.length > 0 && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                marginTop: 10,
-                fontSize: 11,
-                color: 'var(--smirk-fg-muted)',
-              }}
-            >
-              <span>Messaging as</span>
-              <IdentityPicker
-                identities={identities}
-                selectedPubkey={selectedPubkey}
-                onSelect={setSelectedPubkey}
-                label="Messaging as"
-                compact
-                testid="messages-identity-picker"
-              />
-              {/* The picker itself opens the identity list, so copying needs its
-                  own affordance: this is the npub you hand someone so they can
-                  message you back, and it was previously unobtainable here. */}
-              {(() => {
-                const sel =
-                  identities.find((i) => i.pubkeyHex === selectedPubkey) ?? identities[0];
-                return sel ? (
-                  <CopyableNpub
-                    value={sel.npub}
-                    display="copy npub"
-                    testid="messages-copy-npub"
-                    style={{ fontSize: 11 }}
-                  />
-                ) : null;
-              })()}
-            </div>
-          )}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 }}>
-            <input
-              data-testid="dm-recipient-input"
-              aria-label="Recipient"
-              placeholder="npub1… or name@domain"
-              value={recipient}
-              readOnly={!!reply}
-              onInput={(e) => setRecipient((e.target as HTMLInputElement).value)}
-              style={settingsInputStyle}
-            />
-            {reply && (
-              <div data-testid="dm-reply-preview" style={{ borderLeft: '2px solid var(--smirk-accent)', paddingLeft: 8, fontSize: 12 }}>
-                <div>Replying to {senderNames[reply.fromPubkeyHex]?.verified ?? reply.fromNpub}</div>
-                <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 72, overflow: 'auto' }}>{reply.text}</div>
-                <button type="button" data-testid="dm-reply-cancel" onClick={() => setReply(null)}>Cancel reply</button>
+        <div class="dm-columns">
+          <section class="dm-compose" aria-label="Write a message">
+            {identities.length > 0 && (
+              <div class="dm-identity">
+                <IdentityPicker
+                  identities={identities}
+                  selectedPubkey={selectedPubkey}
+                  onSelect={setSelectedPubkey}
+                  label="Messaging as"
+                  compact
+                  testid="messages-identity-picker"
+                />
+                {/* The picker itself opens the identity list, so copying needs its
+                    own affordance: this is the npub you hand someone so they can
+                    message you back, and it was previously unobtainable here. */}
+                {(() => {
+                  const sel =
+                    identities.find((i) => i.pubkeyHex === selectedPubkey) ?? identities[0];
+                  return sel ? (
+                    <CopyableNpub
+                      value={sel.npub}
+                      display="Copy npub"
+                      testid="messages-copy-npub"
+                      style={{ fontSize: 14 }}
+                    />
+                  ) : null;
+                })()}
               </div>
             )}
-            <DmComposer text={text} onText={setText} onSend={() => void send()}
-              disabled={ready !== 'on' || !recipient.trim()} sending={status === 'sending'} cooldownMs={cooldownMs} />
-          </div>
+            <div class="dm-fields">
+              <input
+                data-testid="dm-recipient-input"
+                aria-label="Recipient"
+                placeholder="npub1… or name@domain"
+                value={recipient}
+                readOnly={!!reply}
+                onInput={(e) => setRecipient((e.target as HTMLInputElement).value)}
+                style={settingsInputStyle}
+              />
+              {reply && (
+                <div data-testid="dm-reply-preview" style={{ borderLeft: '2px solid var(--smirk-accent)', paddingLeft: 8, fontSize: 14 }}>
+                  <div>Replying to {senderNames[reply.fromPubkeyHex]?.verified ?? reply.fromNpub}</div>
+                  <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 72, overflow: 'auto' }}>{reply.text}</div>
+                  <button type="button" data-testid="dm-reply-cancel" onClick={() => setReply(null)}>Cancel reply</button>
+                </div>
+              )}
+              <DmComposer text={text} onText={setText} onSend={() => void send()}
+                disabled={ready !== 'on' || !recipient.trim()} sending={status === 'sending'} cooldownMs={cooldownMs} />
+            </div>
 
-          {consent && !error && (
-            <div data-testid="messages-public-consent" role="group" aria-label="Deliver through public relays"
-              style={{ fontSize: 12, marginTop: 8, lineHeight: 1.4, padding: '8px 10px', borderRadius: 6,
-                border: '1px solid var(--smirk-accent, #6366f1)' }}>
-              <div style={{ fontWeight: 600 }}>Not delivered yet.</div>
-              <div style={{ marginTop: 4 }}>{publicRelayQuestion(consent.relays)}</div>
-              <div style={{ marginTop: 4, opacity: 0.75 }}>{publicRelayAlwaysNote(consent.relays)}</div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-                <button type="button" data-testid="messages-public-once" disabled={status === 'sending'}
-                  onClick={() => void send('once')}>Send this message</button>
-                <button type="button" data-testid="messages-public-always" disabled={status === 'sending'}
-                  onClick={() => void send('always')}>Always use public relays</button>
-                <button type="button" data-testid="messages-public-cancel" disabled={status === 'sending'}
-                  onClick={() => setConsent(null)}>Don’t send</button>
+            {consent && !error && (
+              <div data-testid="messages-public-consent" role="group" aria-label="Deliver through public relays"
+                style={{ fontSize: 14, marginTop: 8, lineHeight: 1.4, padding: '8px 10px', borderRadius: 6,
+                  border: '1px solid var(--smirk-accent, #6366f1)' }}>
+                <div style={{ fontWeight: 600 }}>Not delivered yet.</div>
+                <div style={{ marginTop: 4 }}>{publicRelayQuestion(consent.relays)}</div>
+                <div style={{ marginTop: 4, opacity: 0.75 }}>{publicRelayAlwaysNote(consent.relays)}</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                  <button type="button" data-testid="messages-public-once" disabled={status === 'sending'}
+                    onClick={() => void send('once')}>Send this message</button>
+                  <button type="button" data-testid="messages-public-always" disabled={status === 'sending'}
+                    onClick={() => void send('always')}>Always use public relays</button>
+                  <button type="button" data-testid="messages-public-cancel" disabled={status === 'sending'}
+                    onClick={() => setConsent(null)}>Don’t send</button>
+                </div>
+                {consent.detail && <div data-testid="messages-public-consent-detail" style={{ marginTop: 6, fontSize: 14, opacity: 0.6, overflowWrap: 'anywhere' }}>{consent.detail}</div>}
               </div>
-              {consent.detail && <div data-testid="messages-public-consent-detail" style={{ marginTop: 6, fontSize: 11, opacity: 0.6, overflowWrap: 'anywhere' }}>{consent.detail}</div>}
-            </div>
-          )}
-          {error && (
-            <div data-testid="messages-error" style={{ color: '#ef4444', fontSize: 12, marginTop: 8 }}>
-              {error}
-              {errorDetail && <div data-testid="messages-error-detail" style={{ fontSize: 11, opacity: 0.8, marginTop: 2, overflowWrap: 'anywhere' }}>{errorDetail}</div>}
-            </div>
-          )}
-          {deliveryStatus && !error && <div data-testid="messages-delivery-status" role="status" style={{ fontSize: 12, marginTop: 8 }}>{deliveryStatus}</div>}
-          {reachNotice && !error && (
-            <div
-              data-testid="messages-reach-notice"
-              style={{ fontSize: 12, marginTop: 8, opacity: 0.8, lineHeight: 1.4 }}
-            >
-              {reachNotice}
-            </div>
-          )}
-
-          {ready === 'on' && publicCandidates.length > 0 && (
-            <div style={{ fontSize: 11, marginTop: 12, lineHeight: 1.4 }}>
-              <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <input type="checkbox" data-testid="messages-public-relays-toggle" checked={publicPref.enabled}
-                  disabled={publicBusy || status === 'sending' || !identity}
-                  onChange={(event) => void setPublicRelaysAlways(event.currentTarget.checked)} />
-                Use public relays for people outside this server
-              </label>
-              <div style={{ opacity: 0.6, marginTop: 2 }}>
-                {publicPref.enabled
-                  ? `On: messages to people outside this server may go through ${relayHosts(publicCandidates)}, replies are read from them while this screen is open, and your inbox relay list is published there.`
-                  : `Off: the wallet talks only to this server’s relay and relays a recipient names, and asks before using ${relayHosts(publicCandidates)}.`}
+            )}
+            {error && (
+              <div data-testid="messages-error" style={{ color: '#ef4444', fontSize: 14, marginTop: 8 }}>
+                {error}
+                {errorDetail && <div data-testid="messages-error-detail" style={{ fontSize: 14, opacity: 0.8, marginTop: 2, overflowWrap: 'anywhere' }}>{errorDetail}</div>}
               </div>
-              {publicNote && <div data-testid="messages-public-note" role="status" style={{ marginTop: 2 }}>{publicNote}</div>}
-            </div>
-          )}
+            )}
+            {deliveryStatus && !error && <div data-testid="messages-delivery-status" role="status" style={{ fontSize: 14, marginTop: 8 }}>{deliveryStatus}</div>}
+            {reachNotice && !error && (
+              <div
+                data-testid="messages-reach-notice"
+                style={{ fontSize: 14, marginTop: 8, opacity: 0.8, lineHeight: 1.4 }}
+              >
+                {reachNotice}
+              </div>
+            )}
 
-          <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {ready === 'on' && publicCandidates.length > 0 && (
+              <details class="dm-relays">
+                <summary>Public relays · {publicPref.enabled ? 'On' : 'Off'}</summary>
+                <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <input type="checkbox" data-testid="messages-public-relays-toggle" checked={publicPref.enabled}
+                    disabled={publicBusy || status === 'sending' || !identity}
+                    onChange={(event) => void setPublicRelaysAlways(event.currentTarget.checked)} />
+                  Use public relays for people outside this server
+                </label>
+                <div style={{ color: 'var(--smirk-fg-muted)', marginTop: 6 }}>
+                  {publicPref.enabled
+                    ? `Smirk may send through ${relayHosts(publicCandidates)}, read replies here while Chat is open and publish your inbox relay list there.`
+                    : `Smirk uses this server’s relay and any relays the recipient names. It asks before using ${relayHosts(publicCandidates)} as a fallback.`}
+                </div>
+              </details>
+            )}
+            {publicNote && <div data-testid="messages-public-note" role="status">{publicNote}</div>}
+          </section>
+
+          <section class="dm-history" aria-label="Recent messages">
+            <h3>Recent</h3>
             {messages.length === 0 ? (
-              <p style={{ fontSize: 12, opacity: 0.5 }}>No messages yet.</p>
+              <p class="dm-empty" role="status">{ready === 'loading' ? 'Opening messages…' : 'No messages here yet.'}</p>
             ) : (
               messages.map((m) => {
                 const name = senderNames[m.fromPubkeyHex];
@@ -568,51 +566,45 @@ export function MessagesRoute({ wallet, onBack }: { wallet: UnlockedWallet; onBa
                   id={`dm-${m.rumorId ?? m.id}`}
                   data-message-id={m.rumorId ?? ''}
                   data-reply-to={m.replyToId ?? ''}
-                  style={{
-                    padding: '8px 10px',
-                    background: 'rgba(255,255,255,0.04)',
-                    border: '1px solid rgba(255,255,255,0.10)',
-                    borderRadius: 6,
-                  }}
+                  class="dm-card"
+                  data-outgoing={m.fromPubkeyHex === identity?.pubkeyHex}
                 >
-                  <div
-                    data-testid="message-from"
-                    style={{
-                      fontFamily: 'monospace',
-                      fontSize: 10,
-                      opacity: 0.6,
-                      wordBreak: 'break-all',
-                    }}
-                  >
-                    <span title={display.title}>{m.fromPubkeyHex === identity?.pubkeyHex ? 'You' : display.label}</span>
+                  <div class="dm-author">
+                    <IdentityAvatar pubkeyHex={m.fromPubkeyHex} size={24} />
+                    <strong data-testid="message-from" title={display.title}>
+                      {m.fromPubkeyHex === identity?.pubkeyHex ? 'You' : display.label}
+                    </strong>
+                    {display.verified && <span aria-label="Verified name">✓</span>}
+                    <time>{new Date(m.createdAt * 1000).toLocaleString(undefined,
+                      { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time>
                   </div>
-                  {display.verified && <span aria-label="Verified name">✓</span>}
-                  {m.fromPubkeyHex === identity?.pubkeyHex && peer && <div data-testid="message-recipient" style={{ fontSize: 11, overflowWrap: 'anywhere' }}>
+                  {m.fromPubkeyHex === identity?.pubkeyHex && peer && <div data-testid="message-recipient" style={{ fontSize: 14, overflowWrap: 'anywhere' }}>
                     To {senderNames[peer]?.verified ?? encodeNpub(Uint8Array.from(peer.match(/../g)!, (x) => parseInt(x, 16)))}
                   </div>}
-                  <span>
-                    <CopyableNpub value={m.fromNpub} display="copy npub" testid="message-copy-npub" style={{ fontSize: 10 }} />
-                  </span>
                   {name?.hint && !name.verified && name.hint.split('@')[1] !== nip05HomeDomain() && (
                     <button type="button" data-testid="message-verify-handle" onClick={() => void verifySender(m.fromPubkeyHex, name.hint!, true)}>
                       Verify name with {name.hint.split('@')[1]}
                     </button>
                   )}
-                  {name?.error && <div role="status" style={{ fontSize: 11 }}>{name.error}</div>}
+                  {name?.error && <div role="status" style={{ fontSize: 14 }}>{name.error}</div>}
                   {m.replyToId && (
-                    <div data-testid="message-parent" style={{ borderLeft: '2px solid var(--smirk-accent)', paddingLeft: 8, fontSize: 11 }}>
+                    <div data-testid="message-parent" style={{ borderLeft: '2px solid var(--smirk-accent)', paddingLeft: 8, fontSize: 14 }}>
                       {parent ? <a href={`#dm-${parent.rumorId}`}>{parent.text.slice(0, 240)}</a> : 'Reply to a message not loaded in this inbox'}
                     </div>
                   )}
-                  <div data-testid="message-text" style={{ fontSize: 13, marginTop: 2, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+                  <div data-testid="message-text" style={{ fontSize: 16, marginTop: 6, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                     {m.text}
                   </div>
-                  <button type="button" data-testid="message-reply-btn" disabled={!m.rumorId || status === 'sending'} onClick={() => startReply(m)}>Reply</button>
+                  <div class="dm-actions">
+                    <CopyableNpub value={m.fromNpub} display="Copy npub" testid="message-copy-npub" />
+                    <button type="button" class="inbox-secondary" data-testid="message-reply-btn"
+                      disabled={!m.rumorId || status === 'sending'} onClick={() => startReply(m)}>Reply</button>
+                  </div>
                 </div>;
               })
             )}
-          </div>
-        </>
+          </section>
+        </div>
       )}
     </div>
   );

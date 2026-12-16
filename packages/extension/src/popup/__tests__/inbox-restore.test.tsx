@@ -43,7 +43,7 @@ beforeEach(async () => {
   restoreDom = installMiniDom(); root = miniDocument.createElement('div');
   previousRaf = hookOptions.requestAnimationFrame;
   hookOptions.requestAnimationFrame = cb => { setImmediate(cb); };
-  await store.update(s => { s.route = { current: 'inbox' }; s.wizards = {}; });
+  await store.update(s => { s.route = { current: 'inbox/grin' }; s.wizards = {}; });
   mock.method(globalThis, 'fetch', async () => { throw new Error('test must not contact any service'); });
   mock.method(api, 'getCapabilities', async () => ({ data: caps }));
   mock.method(api, 'planWalletRestore', async (p: Parameters<typeof api.planWalletRestore>[0]) => ({ data: {
@@ -79,6 +79,7 @@ test('skipped Grin hides slatepack actions while messages and social tips stay a
   assert.equal(buttonsByText(root, /\bSign\b/).length, 0);
   assert.equal(buttonsByText(root, /\bFinalize\b/).length, 0);
   assert.ok(byTestId(root, 'inbox-messages-btn'));
+  assert.ok(click(byTestId(root, 'inbox-tips-btn')!)); await flush();
   assert.ok(byTestId(root, 'inbox-paste-tip-link-btn'));
   assert.ok(byTestId(root, 'tip-claimable-row-public-tip'));
   click(buttonsByText(root, /\bClaim\b/)[0]!); await flush(); assert.equal(claims, 1);

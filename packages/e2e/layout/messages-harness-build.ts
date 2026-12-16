@@ -1,3 +1,4 @@
+import { bundledThemeFonts } from './theme-layout-assertions';
 import { build, type Plugin } from 'esbuild';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -28,7 +29,7 @@ export async function buildMessagesHarness() {
   mkdirSync(outDir, { recursive: true });
   await build({ entryPoints: [join(here, 'messages-harness.tsx')], bundle: true, format: 'iife',
     platform: 'browser', target: 'es2022', jsx: 'automatic', jsxImportSource: 'preact',
-    outfile: join(outDir, 'harness.js'), logLevel: 'silent', plugins: [aliases] });
+    outfile: join(outDir, 'harness.js'), logLevel: 'silent', plugins: [aliases, bundledThemeFonts()] });
   writeFileSync(join(outDir, 'popup.css'), readFileSync(join(here, '../../extension/src/popup/styles.css')));
   writeFileSync(messagesPageFile, '<!doctype html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="popup.css"></head><body><div id="root" style="height:100%;overflow:auto;padding:16px"></div><script src="harness.js"></script></body></html>');
 }

@@ -386,16 +386,12 @@ export function PasteTipLinkScreen({
   );
 }
 
-// ----- Other tabs (still stubs) -----
-
-
-
-
 export function InboxRouter({
   wallet,
   restoreContext,
   inbox,
   tips,
+  tipError = null,
   onRefresh,
   onClaimTip,
 }: {
@@ -407,10 +403,11 @@ export function InboxRouter({
   userId: string;
   inbox: { items: InboxItem[]; loading: boolean; error: string | null };
   tips: InboxTipItem[];
+  tipError?: string | null;
   onRefresh: () => Promise<void>;
   onClaimTip: (item: InboxTipItem) => Promise<void>;
 }) {
-  const { navigate, route } = useRoute();
+  const { navigate, route, tab } = useRoute();
   const [actionError, setActionError] = useState<string | null>(null);
   const actionDialog = useActionDialogScope(wallet, route.current, api.getBaseUrl());
   const assertGrinReady = () => {
@@ -503,21 +500,20 @@ export function InboxRouter({
     await onRefresh();
   };
 
-  // The Messages drill-down is hosted here (under the Inbox tab) so it keeps the
-  // Inbox nav highlighted. The paste family still lives in HomeRouter (they are
-  // complex sub-routers); those keep the `home/inbox/*` prefix.
-  if (route.current === 'inbox/messages') {
-    return <JoinedMessages key={wallet.fingerprint+api.getBaseUrl()} wallet={wallet} onBack={() => navigate('inbox')} />;
-  }
-
+  // useRoute returns Home until the persisted section has loaded. Do not
+  // start a DM subscription while opening Grin or a tip from a deep link.
+  if (tab !== 'inbox') return null;
+  const section = route.current === 'inbox/grin' ? 'grin' : route.current === 'inbox/tips' ? 'tips' : 'messages';
   return (
-    <>
-    {actionError && <p role="alert">{actionError}</p>}
     <InboxTab
+      section={section}
+      onSelect={next => void navigate(next === 'messages' ? 'inbox' : `inbox/${next}`)}
+      tipError={tipError}
+      grinReady={grinReady}
       items={grinReady ? inbox.items : []}
       tips={tips}
       loading={inbox.loading}
-      error={inbox.error}
+      error={actionError || (grinReady ? inbox.error : null)}
       onRefresh={() => void onRefresh()}
       onClaimTip={(item) => onClaimTip(item)}
       {...(grinReady ? { onPasteSlatepack: () => runGrinAction(async () => {
@@ -529,7 +525,6 @@ export function InboxRouter({
         assertGrinReady();
         await navigate('home/inbox/paste');
       }) } : {})}
-      onOpenMessages={() => navigate('inbox/messages')}
       onPasteTipLink={() => navigate('home/inbox/paste-tip')}
       onOpenIncomingSign={(item) =>
         runGrinAction(() => handleOpenIncomingSign(item.slatepack, item.relayId))
@@ -538,7 +533,9 @@ export function InboxRouter({
         runGrinAction(() => handleOpenIncomingFinalize(item.slatepack))
       }
       onCancel={(item) => runGrinAction(() => handleCancel(item))}
-    />
-    </>
+    >
+      <JoinedMessages key={wallet.fingerprint + api.getBaseUrl()} wallet={wallet}
+        openRoom={route.current === 'inbox/messages'} />
+    </InboxTab>
   );
 }

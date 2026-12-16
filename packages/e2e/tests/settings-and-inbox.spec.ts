@@ -16,11 +16,7 @@ import { importAndUnlock } from '../fixtures/onboard.js';
  *     (`settings-autolock-immediately`). We assert on both (a stable
  *     heading + a concrete affordance) so the check fails loudly if
  *     the Settings surface stops rendering.
- *   - Inbox tab → the shared InboxTab component
- *     (packages/ui/src/components/InboxTab.tsx). Its root carries
- *     `data-testid="inbox-tab"`, renders an `<h2>Inbox</h2>` heading,
- *     and always shows the "To sign" / "To finalize" sections (empty
- *     for alice, who has no pending Grin exchanges or tips).
+ *   - Inbox starts in Chat. Grin and Tips have dedicated tabs.
  *
  * Auth: we import alice (already-registered) via the shared
  * `importAndUnlock` helper, which returns once a REAL backend balance
@@ -78,12 +74,10 @@ test('Inbox tab renders the inbox surface', async ({ context, extensionId }) => 
   // ---- Navigate to the Inbox tab ----
   await page.getByTestId('nav-tab-inbox').click();
 
-  // The InboxTab root container + its heading confirm the inbox surface
-  // rendered. The "To sign" / "To finalize" sections always render
-  // (empty for alice: no pending Grin exchanges or tips), so we assert
-  // on them too for a resilient, daemon-free check.
   await expect(page.getByTestId('inbox-tab')).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
-  await expect(page.locator('#root')).toContainText('To sign');
-  await expect(page.locator('#root')).toContainText('To finalize');
+  await expect(page.getByTestId('messages-screen')).toBeVisible();
+  await page.getByTestId('inbox-grin-btn').click();
+  await expect(page.getByRole('heading', { name: 'Grin exchanges' })).toBeVisible();
+  await page.getByTestId('inbox-tips-btn').click();
+  await expect(page.getByTestId('inbox-paste-tip-link-btn')).toBeVisible();
 });

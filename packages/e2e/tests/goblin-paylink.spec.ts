@@ -25,6 +25,7 @@ test('GoblinPay pay-link pre-fills the Grin Send flow', async ({ context, extens
   // Inbox → Paste → the universal paste-and-dispatch screen.
   await page.getByTestId('nav-tab-inbox').click();
   await expect(page.getByTestId('inbox-tab')).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('inbox-grin-btn').click();
   await page.getByTestId('inbox-paste-slatepack-btn').click();
 
   const input = page.getByTestId('paste-dispatch-input');
@@ -61,6 +62,7 @@ test('GoblinPay pay-link pre-fills the payee key and amount, builds nothing, and
 
   await page.getByTestId('nav-tab-inbox').click();
   await expect(page.getByTestId('inbox-tab')).toBeVisible({ timeout: 30_000 });
+  await page.getByTestId('inbox-grin-btn').click();
   await page.getByTestId('inbox-paste-slatepack-btn').click();
   const input = page.getByTestId('paste-dispatch-input');
   await input.fill('https://example.invalid/not-a-pay-link');

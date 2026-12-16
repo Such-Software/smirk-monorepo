@@ -11,14 +11,7 @@ import { refuseProductionRelayWrites } from '../fixtures/relay-guard.js';
  * Guards the Phase 4-6 wiring of the identity feature without touching the
  * chain daemon or a live Nostr relay:
  *
- *   - Phase 6 (messaging → Inbox): the Inbox tab exposes a "Messages" entry
- *     (`inbox-messages-btn`) that opens the encrypted-DM surface
- *     (`messages-screen`) as an `inbox/messages` drill-down. Before the
- *     merge this surface lived under Settings; the entry + drill-down are the
- *     merge. The surface renders its `messages-screen` root unconditionally
- *     (past any wallet-lock); this is also the regression guard for the
- *     original "Unlock the wallet to use messaging" warm-resume bug: the DM
- *     surface must render its shell, not a blanket lock screen.
+ *   - Opening Inbox goes directly to Nostr chat, including on warm resume.
  *   - Phase 6 (retirement): the old Settings → Messages nav row is gone
  *     (`settings-messages-nav` must not exist).
  *   - Phase 5 (header switcher): the always-visible active-identity chip
@@ -56,9 +49,9 @@ test('Inbox → Messages opens the DM surface (Phase 6 merge)', async ({
   // Opening it lands on the DM surface: the shell renders regardless of
   // whether this backend runs a relay, and crucially NOT a wallet-lock. This
   // is the regression guard for the warm-resume "Unlock the wallet" bug.
-  await messagesEntry.click();
+  await expect(messagesEntry).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByTestId('messages-screen')).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByRole('heading', { name: 'Messages' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Nostr messages' })).toBeVisible();
   await expect(page.locator('#root')).not.toContainText('Unlock the wallet to use messaging');
 
   // Nav-highlight regression: the inbox/messages drill-down keeps the Inbox tab

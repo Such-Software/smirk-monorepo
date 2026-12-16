@@ -25,6 +25,7 @@ test('a half-pasted Grin slatepack survives closing and reopening the popup', as
   await page.waitForTimeout(750);
 
   await page.getByTestId('nav-tab-inbox').click();
+  await page.getByTestId('inbox-grin-btn').click();
   await page.getByTestId('inbox-paste-slatepack-btn').click();
   const box = page.getByTestId('grin-incoming');
   await expect(box).toBeVisible({ timeout: 15_000 });

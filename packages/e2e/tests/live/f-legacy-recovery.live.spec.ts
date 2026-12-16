@@ -912,6 +912,7 @@ if (LIVE) {
     const before = await assetBalance(w, asset, 'result');
 
     await tabRoot(w, 'inbox', 'Open Inbox');
+    await w.footage.tap(w.page.getByTestId('inbox-tips-btn'), 'Open Tips');
     await w.footage.tap(w.page.getByTestId('inbox-paste-tip-link-btn'), 'Paste a tip link');
     const since = Date.now();
     await w.enterSecretText(

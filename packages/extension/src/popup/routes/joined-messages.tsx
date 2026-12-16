@@ -13,7 +13,8 @@ import { RoomConversation } from './public-room';
 import { MessagesRoute } from './messages';
 import { readRelaySnapshot } from '../feed-sources';
 
-export function JoinedMessages({ wallet, onBack }: { wallet: UnlockedWallet; onBack(): void }) {
+export function JoinedMessages({ wallet, openRoom }: { wallet: UnlockedWallet; openRoom: boolean }) {
+  const [selectedRoom, setSelectedRoom] = useState('');
   const { result, error, apply } = useRoomDirectory(wallet);
   const [failure, setFailure] = useState('');
   function update(action: Promise<RoomDirectory>) {
@@ -27,7 +28,8 @@ export function JoinedMessages({ wallet, onBack }: { wallet: UnlockedWallet; onB
   }
   if (!result && !error) return <p role="status">Opening messages…</p>;
   const room = result?.directory.rooms.find((r) => joinedRoomKey(r) === result.directory.open);
-  if (room && result)
+  // Visiting Inbox alone must never reconnect a previously selected public room.
+  if (room && result && (openRoom || selectedRoom === result.store.key + joinedRoomKey(room)))
     return (
       <>
         <RoomConversation
@@ -50,17 +52,20 @@ export function JoinedMessages({ wallet, onBack }: { wallet: UnlockedWallet; onB
     );
   return (
     <>
+      <MessagesRoute wallet={wallet} />
       {Boolean(result?.directory.rooms.length) && (
         <RoomList
           key={result!.store.key}
           store={result!.store}
           rooms={result!.directory.rooms}
           apply={(d) => apply(result!.store, d)}
-          select={(key) => update(result!.store.select(key))}
+          select={(key) => update(result!.store.select(key).then(directory => {
+            setSelectedRoom(result!.store.key + key);
+            return directory;
+          }))}
         />
       )}
       {(error || failure) && <p role="alert">{error || failure}</p>}
-      <MessagesRoute wallet={wallet} onBack={onBack} />
     </>
   );
 }
