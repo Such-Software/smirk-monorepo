@@ -80,7 +80,7 @@ function WalletRecovery({reader}: {reader: EigenCheckpointReader}) {
     onToggle={e => visibility(e.currentTarget.open)}>
     <EigenSummary saved/>
     <div class="eigen-stack">
-    {!restored && <p>Opening an active swap resumes approved transactions. Keep this panel open until settlement.</p>}
+    {!restored && <p>Opening an active swap resumes approved transactions.</p>}
     {open && !busy && !error && !ids.length && !selection && <p>No saved swaps on this wallet.</p>}
     <div class="eigen-actions" role="group" aria-label="Saved swaps">
       {ids.filter(id => id !== restored?.swap_id).map(id =>
@@ -149,7 +149,7 @@ function SwapDetails({reader, saved, preview, busy, run}: {
   const trade = status?.trade ?? saved;
   return <>
     <div class="eigen-stack">
-      <EigenProgress trade={trade} preview={preview}/>
+      {!status?.needsNewerBackup && <EigenProgress trade={trade} preview={preview}/>}
       {status?.error && <p role="alert">{status.error}</p>}
       <p>Swap ID<code>{trade.swap_id}</code></p>
       {trade.funding_recovery && <>

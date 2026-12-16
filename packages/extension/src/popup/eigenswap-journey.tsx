@@ -116,7 +116,7 @@ export function EigenProgress({trade, preview = false}: {trade: SavedEigenTrade;
 
 // One outstanding native tick at a time. A file preview must never submit a transaction.
 export function useEigenSettlement(reader: EigenCheckpointReader | undefined, id: string | undefined) {
-  const [snapshot, setSnapshot] = useState<{id:string; trade?: SavedEigenTrade; error?: string}>();
+  const [snapshot, setSnapshot] = useState<{id:string; trade?: SavedEigenTrade; error?: string; needsNewerBackup?: boolean}>();
   useEffect(() => {
     if (!id || !reader) { setSnapshot(undefined); return; }
     let active = true;
@@ -127,8 +127,14 @@ export function useEigenSettlement(reader: EigenCheckpointReader | undefined, id
         if (!active) return;
         setSnapshot({id, trade: current});
         if (current.ordinary_execution && !current.terminal) timer = setTimeout(poll, 2000);
-      } catch {
+      } catch (cause) {
         if (!active) return;
+        // Retrying the same file cannot reconstruct the missing verified Monero lock.
+        if ((cause instanceof Error ? cause.message : cause) === 'eigen-newer-backup-required') {
+          setSnapshot({id, needsNewerBackup:true,
+            error: 'This swap needs a newer backup. Resume it in the original wallet. If that wallet is unavailable, restore the latest swap file in a fresh profile.'});
+          return;
+        }
         setSnapshot(last => ({...(last?.id === id ? last : {}), id,
           error: 'Cannot verify progress. Check Tor and your wallet connection. Smirk will retry here.'}));
         timer = setTimeout(poll, 8000);

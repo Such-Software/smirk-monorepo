@@ -248,3 +248,31 @@ test('Browse exposes EigenSwap only with the Desktop reader and selects the corr
     assert.equal(calls, 0);
   } finally { render(null, root as unknown as Element); teardown(); }
 });
+
+test('an incomplete restored swap asks for a newer backup while temporary failures keep retrying', async () => {
+  for (const [reason, stale] of [['eigen-newer-backup-required', true],
+    [new Error('eigen-newer-backup-required'), true], ['eigen-tor-unavailable', false]] as const) {
+    const teardown = installMiniDom();
+    const root = miniDocument.createElement('div');
+    const reader = {
+      walletId:'fixture', async list() { return [saved.swap_id]; },
+      async read() { return saved; }, async resumeOrdinary() { throw reason; },
+    } as unknown as EigenCheckpointReader;
+    try {
+      act(() => render(h(EigenRecoveryPanel, {reader}), root as unknown as Element));
+      const panel = byTestId(root, 'eigen-recovery')!;
+      await act(async () => { Object.assign(panel, {open:true}); dispatch(panel,'toggle'); });
+      await act(() => new Promise<void>(resolve => setTimeout(resolve, 0)));
+      await act(async () => { assert.ok(click(buttonsByText(root, /Open swap/)[0]!)); });
+      await act(() => new Promise<void>(resolve => setTimeout(resolve, 0)));
+      if (stale) {
+        assert.match(root.textContent, /newer backup/);
+        assert.match(root.textContent, /original wallet/);
+        assert.doesNotMatch(root.textContent, /Check Tor|retry here|Keep this swap open/);
+      } else {
+        assert.match(root.textContent, /Smirk will retry here/);
+        assert.doesNotMatch(root.textContent, /newer backup/);
+      }
+    } finally { render(null, root as unknown as Element); teardown(); }
+  }
+});

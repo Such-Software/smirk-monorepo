@@ -182,7 +182,8 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
         <button type="submit" class="eigen-primary" data-testid="eigen-check-quote" disabled={!!busy || !address.trim() || !peer.trim()}>Check quote over Tor</button>
       </form> : submitting ? null : order || uncertain ? <>
         {order && <>
-          {status?.trade ? <EigenProgress trade={status.trade}/> : <p role="status">Bitcoin lock submitted. Checking the saved swap…</p>}
+          {status?.trade && <EigenProgress trade={status.trade}/>}
+          {!status?.trade && !status?.error && <p role="status">Bitcoin lock submitted. Checking the saved swap…</p>}
           {status?.error && <p role="alert">{status.error}</p>}
           <details><summary>Transaction details</summary>
             <p>Swap ID<code>{order.id}</code>Bitcoin lock<code>{order.txid}</code>Maker<code>{quote.makerPeer}</code></p>
