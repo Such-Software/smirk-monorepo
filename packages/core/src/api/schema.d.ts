@@ -2691,8 +2691,8 @@ export interface components {
         /** @description Outcome of a legacy merge request. */
         LegacyMergeResponse: {
             /**
-             * @description On `conflict`: the field both identities hold differently
-             *     (`username`, `nostr_pubkey` or `seed_fingerprint`).
+             * @description On `conflict`, the incompatible field (`username`, `nostr_pubkey` or
+             *     `seed_fingerprint`) or an ambiguous receive reservation (`receive_allocation`).
              */
             conflict?: string | null;
             /**
