@@ -532,6 +532,8 @@ mod mac {
                 .filter(|k| {
                     k.starts_with(&prefix)
                         && !k.ends_with(".context")
+                        && !k.ends_with(".wire_checked")
+                        && !state.values.contains_key(&format!("{k}.context"))
                         && !k.ends_with(".execution.backup")
                         && !k.contains(".execution.ring.")
                         && !state.values.contains_key(&format!("{k}.execution"))

@@ -12,6 +12,7 @@
 .eigen *, .eigen *::before, .eigen *::after { min-width: 0; box-sizing: border-box; }
 .native-swap-card.eigen :is(h2, p) { margin: 0; }
 .native-swap-card.eigen summary { min-height: 44px; }
+.eigen details:not([open]) > :not(summary) { display: none; }
 .eigen > summary { list-style: none; display: flex; align-items: center; gap: 10px; }
 .eigen > summary::-webkit-details-marker { display: none; }
 .eigen > summary::after {

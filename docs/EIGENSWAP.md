@@ -61,7 +61,7 @@ exact encodings are in the specification.
   a real risk to the refund path.
 - **Not recoverable from the seed alone.** Part of the per-swap key material
   is random, and the maker's keys and signatures exist only in local state.
-  A recovery file is required, as with native swaps.
+  Keep the original wallet profile and the latest encrypted execution backup.
 - **Optional features.** Hermes (delivering the encrypted signature through a
   Monero transaction) and Apollo (an encrypted on-chain backup) are optional
   for a taker. A taker that implements neither still completes swaps.
@@ -92,10 +92,14 @@ The specification marks these as safety clauses. None changes what a maker
 observes on the wire.
 
 - Signatures from the maker are normalized or rejected if not low-S.
-- Chain facts that release funds are not taken from a single server.
+- Desktop uses one selected wallet backend for Bitcoin headers, transactions,
+  heights and Monero data. It checks the network and Bitcoin Merkle inclusion
+  against the supplied headers. It does not independently establish the best
+  chain or corroborate these observations with a second server.
 - Rendezvous and peer-supplied addresses are filtered before dialing.
 - The network identity is independent of the wallet seed.
-- Reserve proofs on quotes are verified where a full daemon is available.
+- Authenticated quotes bind the peer and offered terms. Desktop does not
+  verify a reserve proof or establish current spendable liquidity.
 - A redeem is watched for after a refund is published.
 
 ## What Smirk already has
@@ -117,26 +121,44 @@ choose BTC to pay and XMR to receive. Expand **EigenSwap**, enter the maker
 multiaddress and peer ID, then select **Check quote over Tor**. This checks
 the peer, price, limits and deposit. There is no direct network fallback.
 
+Prepare for recovery before trading. On macOS, open **Saved swaps → Saved
+EigenSwaps → Backup folder** and choose a private folder for this Desktop
+session. Check for copy warnings. Linux and Windows have no external folder
+writer. Preserve the original wallet profile. A seed alone cannot restore an
+in-flight swap. Keep the latest encrypted execution file separately.
+
 With an unlocked wallet and a supported connection, enter the BTC amount
 in BTC and the lock fee in whole satoshis, then choose **Review swap**.
 Desktop checks the minimum for the amount, then the negotiated rate and
-the actual transaction size before sharing inputs with the maker. A refusal
-leaves your fee unchanged. Verify the network,
-maker, amounts, fees, deposit at risk and refund deadlines. **Confirm lock**
-authorizes the Bitcoin lock. The XMR sweep fee reduces the final payout.
+the actual transaction size. Review can disclose selected inputs and ownership
+proofs to the maker before lock confirmation. A refusal leaves your fee
+unchanged. Verify the network, maker, amounts, each path fee, deposit and
+refund deadlines. **Confirm lock** requests the wallet password when the
+send or signing preference requires it. The XMR sweep fee reduces the payout.
 
-Keep Desktop unlocked and the swap open. Save an encrypted recovery file.
-Your seed alone cannot restore the swap. If submission is uncertain, open
-**Saved swaps → Saved EigenSwaps** and choose **Open swap** for the original
-order before considering another trade. Closing Desktop stops monitoring.
+Keep Desktop unlocked and the swap open. Closing Desktop stops monitoring.
+After restart, use **Saved swaps → Saved EigenSwaps**. Opening an active
+execution resumes approved transactions. Never run two copies of an order.
+
+An abandoned unsigned review releases its inputs on the next exclusive
+access by the same wallet on the original backend. A signed lock with no
+verified execution record stays reserved. Match its swap ID and transaction
+ID, then select **Check Bitcoin lock**. This checks inclusion without sending
+anything. If confirmed, recover the latest matching execution backup
+immediately. A missing confirmation does not rule out a broadcast. Preserve
+the original profile and avoid another order. The wallet cannot reconstruct
+a missing maker confirmation or safely release a signed lock on a timeout.
 
 ## Desktop checkpoint inspection
 
 With the wallet fully unlocked, select **Saved swaps → Saved eigenswaps** to
 verify an encrypted engine checkpoint and preview its saved stage and agreed
 amounts. **Restore this swap** writes the verified archive to the wallet
-store. On macOS, choosing a folder enables checkpoint copies for that desktop
-session. Checking the file offline does not establish current chain state.
+store. Stop the original session before restoring. Choose the most recent
+file because a fresh profile cannot detect a newer copy. Restoring leaves
+the swap paused. Opening it may send transactions. Ordinary version 1 files
+contain history only. Version 2 execution backups include the sealed context
+and ring history. An offline preview cannot establish current chain state.
 
 A native producer uses `eigenswap_core::checkpoint::wallet_key` and
 `checkpoint::seal` with the same wallet and the swap's durable record, state
@@ -305,8 +327,8 @@ require a separate interoperability check against that release.
    upstream source. Done for the offline core (`crates/eigenswap-core`),
    desktop networking (`crates/eigenswap-net`) and a regtest-only harness
    (`crates/eigenswap-regtest`). Not built: taker wallet discovery, wormholes, Hermes,
-   reserve proof checks, the spend that invalidates an unbroadcast lock, and
-   any wallet or live wallet execution.
+   reserve proof checks and the spend that invalidates an unbroadcast lock.
+   Desktop wallet settlement on mainnet still needs verification.
 4. Live runs against a reference 5.0.4 maker on regtest. Status:
 
    | Scenario | Result |

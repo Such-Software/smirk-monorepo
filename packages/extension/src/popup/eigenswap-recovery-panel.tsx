@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { EigenCheckpointReader, EigenFolderStatus, FolderAction, SavedEigenTrade, VerifiedEigenFile } from './eigenswap-checkpoint';
 import { EigenProgress, EigenSummary, useEigenSettlement } from './eigenswap-journey';
 
+type SignedLock = Awaited<ReturnType<EigenCheckpointReader['signedLocks']>>[number];
 type Selection =
   | { kind: 'preview'; file: VerifiedEigenFile }
   | { kind: 'restored' | 'opened'; trade: SavedEigenTrade };
@@ -13,6 +14,7 @@ export function EigenRecoveryPanel({reader}: {reader: EigenCheckpointReader}) {
 
 function WalletRecovery({reader}: {reader: EigenCheckpointReader}) {
   const [ids, setIds] = useState<string[]>([]);
+  const [pendingLocks, setPendingLocks] = useState<SignedLock[]>([]);
   const [selection, select] = useState<Selection>();
   const [folder, setFolder] = useState<EigenFolderStatus | null>(null);
   const [error, setError] = useState('');
@@ -46,9 +48,27 @@ function WalletRecovery({reader}: {reader: EigenCheckpointReader}) {
   }
 
   async function refresh(current: () => boolean) {
-    const saved = await reader.list();
+    // A maker may not have confirmed setup. The encrypted Bitcoin ledger
+    // outlives the panel and can hold signed locks without any native archive.
+    const [archives, ledger] = await Promise.allSettled([reader.list(), reader.signedLocks?.() ?? []]);
     if (!current()) return;
-    setIds(saved);
+    const saved = archives.status === 'fulfilled' ? archives.value : [];
+    const locks = ledger.status === 'fulfilled' ? ledger.value : [];
+    const unresolved: SignedLock[] = [];
+    for (const lock of locks) {
+      if (saved.includes(lock.id)) {
+        // Verify the matching lock before treating an existing archive as
+        // executable. An inspection-only record cannot resume an order.
+        const trade = await reader.read(lock.id).catch(() => undefined);
+        if (!current()) return;
+        if (trade?.ordinary_execution && trade.funding_recovery?.txid === lock.txid) continue;
+      }
+      unresolved.push(lock);
+    }
+    setPendingLocks(unresolved);
+    setIds(saved.filter(id => !unresolved.some(lock => lock.id === id)));
+    if (archives.status === 'rejected' || ledger.status === 'rejected')
+      setError('Could not check all saved swaps and Bitcoin locks. Reopen this panel before starting a new order.');
     await updateFolder('status', current);
   }
 
@@ -66,7 +86,7 @@ function WalletRecovery({reader}: {reader: EigenCheckpointReader}) {
     if (active.current === visible) return;
     active.current = visible;
     generation.current++;
-    setOpen(visible); setBusy(false); select(undefined); setIds([]); setError('');
+    setOpen(visible); setBusy(false); select(undefined); setIds([]); setPendingLocks([]); setError('');
     pending.current = false;
     if (visible) void run(refresh);
   }
@@ -81,7 +101,8 @@ function WalletRecovery({reader}: {reader: EigenCheckpointReader}) {
     <EigenSummary saved/>
     <div class="eigen-stack">
     {!restored && <p>Opening an active swap resumes approved transactions.</p>}
-    {open && !busy && !error && !ids.length && !selection && <p>No saved swaps on this wallet.</p>}
+    {open && !busy && !error && !ids.length && !pendingLocks.length && !selection && <p>No saved swaps on this wallet.</p>}
+    {open && pendingLocks.map(lock => <PendingLock key={lock.txid} lock={lock} busy={busy} run={run}/>)}
     <div class="eigen-actions" role="group" aria-label="Saved swaps">
       {ids.filter(id => id !== restored?.swap_id).map(id =>
         <button type="button" key={id} disabled={busy} onClick={() => openSwap(id)}>Open swap {id.slice(0, 8)}…{id.slice(-4)}</button>)}
@@ -132,6 +153,29 @@ function WalletRecovery({reader}: {reader: EigenCheckpointReader}) {
     {error && <p role="alert">{error}</p>}
     </div>
   </details>;
+}
+
+function PendingLock({lock, busy, run}: {
+  lock: SignedLock;
+  busy: boolean;
+  run: (work: (current: () => boolean) => Promise<void>) => Promise<void>;
+}) {
+  const [result, setResult] = useState('');
+  return <section class="eigen-stack" data-testid="eigen-pending-lock">
+    <h2>Signed Bitcoin lock</h2>
+    <p role="alert">{lock.state === 'Submitted' ? 'Submission acknowledged.' : 'Submission uncertain.'}
+      {' '}No verified execution record. Keep this profile and avoid another order.</p>
+    <p>Swap ID<code>{lock.id}</code>Bitcoin lock<code>{lock.txid}</code></p>
+    <button type="button" disabled={busy} onClick={() => void run(async current => {
+      setResult('');
+      const height = await lock.inspect(AbortSignal.timeout(30_000));
+      if (current()) setResult(height
+        ? 'Lock confirmed in Bitcoin block ' + height + '. Check the latest execution backup immediately.'
+        : 'No confirmation found on this server. The signed inputs remain reserved.');
+    })}>Check Bitcoin lock</button>
+    {result && <p role="status">{result}</p>}
+    <p>Check the latest backup file below. A missing confirmation cannot release a signed lock.</p>
+  </section>;
 }
 
 // Unmount the polling hook with the selection so no timer outlives a close,

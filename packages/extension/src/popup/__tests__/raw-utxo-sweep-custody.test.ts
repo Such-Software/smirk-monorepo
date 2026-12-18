@@ -32,7 +32,7 @@ function memoryDatabase(t:TestContext,initial:unknown){
  return {read:()=>structuredClone(row),closed:()=>closed};
 }
 async function fixture(t:TestContext,asset:'btc'|'ltc'){
- await walletKeystore.destroy();const wallet=await walletKeystore.createWallet({mnemonic:generateMnemonicPhrase(),password:'synthetic-only',iterations:1000});t.after(()=>walletKeystore.destroy());
+ await walletKeystore.destroy();const password=crypto.randomUUID();const wallet=await walletKeystore.createWallet({mnemonic:generateMnemonicPhrase(),password,iterations:1000});t.after(()=>walletKeystore.destroy());
  const codec=await walletKeystore.captureUtxoLedgerCodec(wallet,asset),genesis='11'.repeat(32);
  const state={...(asset==='btc'?{asset:'btc' as const}:{}),schema:1 as const,namespace:codec.namespace,genesis,revision:0,fence:'22'.repeat(32),operations:[]};
  const database=memoryDatabase(t,codec.seal(state));
@@ -45,7 +45,7 @@ async function fixture(t:TestContext,asset:'btc'|'ltc'){
  t.mock.method(globalThis,'fetch',async()=>{throw Error('Unexpected external request');});
  const key=new Uint8Array(32).fill(7),address=p2wpkh(secp256k1.getPublicKey(key,true),asset==='btc'?NETWORK:LTC).address!;
  const plan=createUtxoSpendPlan(asset,{inputs:[{...input,ownerAddress:address}],destination:wallet.addresses[asset],amount:99779,fee:221,feeRate:2});
- return {wallet,key,address,plan,database,codec,wires,counts:()=>({reads,signs,posts}),uncertain(){unknown=true;},
+ return {wallet,reopen:()=>walletKeystore.unlock(password),key,address,plan,database,codec,wires,counts:()=>({reads,signs,posts}),uncertain(){unknown=true;},
   state:()=>codec.open(database.read() as Parameters<typeof codec.open>[0]),
   invoke:(sourceKey=key,sourceAddress=address)=>sweepUtxoKey(asset,sourceKey,sourceAddress,wallet,{authorize:async()=>{}})};
 }
@@ -204,6 +204,43 @@ test('Bitcoin Core mines an EigenSwap lock signed from two ordinary wallet paths
  } finally {await lease.close();}
 });
 
+// Regression for leaving the final review. The test wallet owns one
+// spendable input. A new lease must distinguish abandoned unsigned reviews
+// from prior signed intents, independently of what the UI could clean up.
+for (const exit of ['decline','navigate','timeout','lock','restart']) {
+  test('EigenSwap returns unsigned BTC after ' + exit, async t => {
+    const {reserveEigenBitcoinLock, readEigenBitcoinCoins, bip84MasterPath, WalletKeystore} = await import('@smirk/core');
+    const f=await fixture(t,'btc'), provider=chainProviders.utxo('btc');
+    t.mock.method(provider,'listOutputs',async()=>({status:200,data:{asset:'btc',address:f.wallet.addresses.btc,utxos:[input]}}));
+    const signal=new AbortController();
+    const lease=await WalletKeystore.utxoSpendGateFor(f.wallet,'btc').enterForSend(f.wallet,signal.signal);
+    const pub=()=>hex.encode(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey()));
+    try {
+      const order=await reserveEigenBitcoinLock(f.wallet,lease,undefined,{swapId:'de'.repeat(16),makerKey:pub(),takerKey:pub(),principal:90000,
+        fee:500,maximumFee:1000,tipHeight:20,returnPath:bip84MasterPath('btc',0,0)});
+      if (exit==='navigate') signal.abort();
+      if (exit==='timeout') {
+        const expired=Date.now()+91_000;
+        t.mock.method(Date,'now',()=>expired);
+      }
+      if (exit==='lock') await walletKeystore.lock();
+      if (exit==='decline') await order.releaseBeforeIntent();
+      else if (exit!=='restart') await assert.rejects(order.releaseBeforeIntent());
+      await lease.close();
+      const wallet=exit==='lock'?await f.reopen():f.wallet;
+      const fresh=await WalletKeystore.utxoSpendGateFor(wallet,'btc').enterForSend(wallet);
+      try {
+        assert.equal((await readEigenBitcoinCoins(wallet,fresh,undefined)).length,1);
+        assert.equal(f.counts().posts,0);
+        assert.throws(()=>order.ownershipProofs());
+        const codec=await walletKeystore.captureUtxoLedgerCodec(wallet,'btc');
+        const state=codec.open(f.database.read() as Parameters<typeof codec.open>[0]);
+        assert.equal(state.operations[0]!.state,'ReleasedBeforeIntent');
+      } finally { await fresh.close(); }
+    } finally { await lease.close(); }
+  });
+}
+
 test('a failed EigenSwap recovery write keeps the signed intent and prevents relay',async t=>{
  const {reserveEigenBitcoinLock,bip84MasterPath}=await import('@smirk/core');
  const f=await fixture(t,'btc'),provider=chainProviders.utxo('btc');
@@ -217,6 +254,19 @@ test('a failed EigenSwap recovery write keeps the signed intent and prevents rel
    assert.equal(f.state().operations[0]!.txid,order.txid);
    assert.equal(f.state().operations[0]!.state,'Unknown');
    await assert.rejects(order.releaseBeforeIntent());
+   await lease.close();
+   const {signedEigenBitcoinLocks,readEigenBitcoinCoins}=await import('@smirk/core');
+   const fresh=await walletKeystore.beginUtxoSpend(f.wallet,'btc');
+   try {
+     assert.equal((await readEigenBitcoinCoins(f.wallet,fresh,undefined)).length,0);
+     const locks=signedEigenBitcoinLocks(fresh,f.wallet);
+     assert.equal(locks.length,1);
+     assert.equal(locks[0]!.txid,order.txid);
+     assert.equal(locks[0]!.state,'Unknown');
+     assert.equal(locks[0]!.id,'de'.repeat(16));
+     assert.ok(!('wire' in locks[0]!));
+     assert.equal(f.counts().posts,0);
+   } finally {await fresh.close();}
  } finally {await lease.close();}
 });
 
@@ -341,3 +391,56 @@ for (const lostReply of [false, true]) {
       finally { await lease.close(); }
     });
 }
+
+for (const late of [false,true]) {
+  test('EigenSwap persists before relay when recovery '+(late?'misses the deadline':'takes 65 seconds'), async t => {
+    const {reserveEigenBitcoinLock, WalletKeystore, bip84MasterPath}=await import('@smirk/core');
+    const f=await fixture(t,'btc'), provider=chainProviders.utxo('btc');
+    t.mock.method(provider,'listOutputs',async()=>({status:200,data:{asset:'btc',address:f.wallet.addresses.btc,utxos:[input]}}));
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:Date.now()});
+    const id='bc'.repeat(16);
+    const lease=await WalletKeystore.utxoSpendGateFor(f.wallet,'btc').enterForSend(f.wallet,undefined,id);
+    try {
+      await assert.rejects(lease.reserve(f.plan));
+      const pub=()=>hex.encode(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey()));
+      const order=await reserveEigenBitcoinLock(f.wallet,lease,undefined,{swapId:id,makerKey:pub(),takerKey:pub(),principal:90000,
+        fee:500,maximumFee:1000,tipHeight:20,returnPath:bip84MasterPath('btc',0,0)});
+      t.mock.timers.tick(45_000);
+      const saving=Promise.withResolvers<void>(),saved=Promise.withResolvers<void>();
+      const submission=order.submitReviewedLock(order.txid,async()=>{ saving.resolve(); await saved.promise; });
+      await saving.promise;
+      t.mock.timers.tick(late?100_001:65_000);
+      assert.equal(f.counts().posts,0);
+      if(late)assert.equal((await submission).ok,false);
+      saved.resolve();
+      assert.equal((await submission).ok,!late);
+      assert.equal(f.counts().posts,late?0:1);
+      assert.equal(f.state().operations[0]!.state,late?'Unknown':'Submitted');
+    } finally { t.mock.timers.reset(); await lease.close(); }
+  });
+}
+
+test('restart between signing and recovery preserves the exact intent and never replays it', async t => {
+  const {reserveEigenBitcoinLock, readEigenBitcoinCoins, signedEigenBitcoinLocks, bip84MasterPath}=await import('@smirk/core');
+  const f=await fixture(t,'btc'), provider=chainProviders.utxo('btc');
+  t.mock.method(provider,'listOutputs',async()=>({status:200,data:{asset:'btc',address:f.wallet.addresses.btc,utxos:[input]}}));
+  const lease=await walletKeystore.beginUtxoSpend(f.wallet,'btc');
+  const pub=()=>hex.encode(secp256k1.getPublicKey(secp256k1.utils.randomPrivateKey()));
+  const order=await reserveEigenBitcoinLock(f.wallet,lease,undefined,{swapId:'fe'.repeat(16),makerKey:pub(),takerKey:pub(),principal:90000,
+    fee:500,maximumFee:1000,tipHeight:20,returnPath:bip84MasterPath('btc',0,0)});
+  const started=Promise.withResolvers<void>(),archive=Promise.withResolvers<void>();
+  const pending=order.submitReviewedLock(order.txid,async()=>{started.resolve();await archive.promise;});
+  await started.promise;
+  await lease.close();
+  const fresh=await walletKeystore.beginUtxoSpend(f.wallet,'btc');
+  try {
+    const [lock]=signedEigenBitcoinLocks(fresh,f.wallet);
+    assert.equal(lock?.state,'ExactBroadcastIntent');
+    assert.equal(lock?.txid,order.txid);
+    assert.equal((await readEigenBitcoinCoins(f.wallet,fresh,undefined)).length,0);
+    archive.resolve();
+    assert.equal((await pending).ok,false);
+    assert.equal(f.counts().posts,0);
+    assert.equal(f.state().operations[0]!.state,'ExactBroadcastIntent');
+  } finally { archive.resolve(); await fresh.close(); }
+});

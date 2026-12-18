@@ -73,7 +73,8 @@ impl Wallet<'_> {
 }
 // Match the maker's SET-50 calculation before sending Message2 with our inputs.
 fn lock_minimum(rate_per_kvb: u64, inputs: usize, scripts: &[usize], amount: u64) -> Option<u64> {
-    maker_lock_fee_estimate(rate_per_kvb.div_ceil(1000), inputs, scripts, amount).map(lock_fee_floor)
+    maker_lock_fee_estimate(rate_per_kvb.div_ceil(1000), inputs, scripts, amount)
+        .map(lock_fee_floor)
 }
 
 fn invalid() -> HookRefusal {
@@ -117,7 +118,11 @@ impl SetupHooks for Wallet<'_> {
         }
         let tx = Transaction::deserialize(&hex::decode(draft.unsigned_tx).map_err(|_| invalid())?)
             .map_err(|_| invalid())?;
-        let scripts: Vec<_> = tx.outputs.iter().map(|out| out.script_pubkey.len()).collect();
+        let scripts: Vec<_> = tx
+            .outputs
+            .iter()
+            .map(|out| out.script_pubkey.len())
+            .collect();
         let minimum = lock_minimum(
             verified.fee_proposal().0,
             tx.inputs.len(),
@@ -353,7 +358,9 @@ pub(super) async fn eigen_setup(
         .setup(&terms, &secrets, &mut hooks, &mut OsRng)
         .await
         .map_err(|failure| match (failure, hooks.minimum_fee) {
-            (SetupFailure::Wallet(_), Some(minimum)) => fail(format!("eigen-lock-minimum-{minimum}")),
+            (SetupFailure::Wallet(_), Some(minimum)) => {
+                fail(format!("eigen-lock-minimum-{minimum}"))
+            }
             _ => fail("eigen-setup-refused"),
         })?;
     let (signed, fee) = hooks.signed.ok_or_else(bad)?;
@@ -371,12 +378,22 @@ pub(super) async fn eigen_setup(
         payout: order.payout,
         transport_secret: identity.to_secret_bytes(),
     };
+    let recovery = seal_funding(&wallet, &key, &record, &ctx, &mut OsRng)
+        .map_err(|_| fail("eigen-recovery-unavailable"))?;
+    crate::wallet_store::eigenswap::retain_setup(
+        &store,
+        &wallet,
+        record.swap_id(),
+        &key,
+        &recovery.archive,
+        &recovery.context,
+        false,
+    )
+    .map_err(|_| fail("eigen-recovery-unavailable"))?;
+    key.fill(0);
     if super::linked_backend(&state).await? != source {
         return Err(fail("backend-changed"));
     }
-    let recovery = seal_funding(&wallet, &key, &record, &ctx, &mut OsRng)
-        .map_err(|_| fail("eigen-recovery-unavailable"))?;
-    key.fill(0);
     client.close().await;
     Ok(
         json!({"archive":STANDARD.encode(recovery.archive),"context":STANDARD.encode(recovery.context)}),

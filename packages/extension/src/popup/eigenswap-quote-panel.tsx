@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import type { EigenCheckpointReader } from './eigenswap-checkpoint';
 import { EigenProgress, EigenReview, EigenSteps, EigenSummary, useEigenSettlement } from './eigenswap-journey';
 import { eigenSetupNetwork, submitEigenSetup, type EigenFinalReview } from './eigenswap-setup';
+import { isOperationCanceled } from './operation-cancellation';
 import { atomicToText, parseAmount } from './format';
 
 export interface EigenQuote {
@@ -78,7 +79,7 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [uncertain, setUncertain] = useState(false);
+  const [uncertain, setUncertain] = useState<{id: string; txid: string}>();
   const [order, setOrder] = useState<{id: string; txid: string}>();
   const [open, setOpen] = useState(initiallyOpen);
   const status = useEigenSettlement(reader, order?.id);
@@ -127,9 +128,10 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
     setBusy('Checking fees and terms with the maker…');
     const abort = new AbortController();
     controller.current = abort;
-    const timeout = setTimeout(() => abort.abort(), 240000);
+    let timeout = setTimeout(() => abort.abort(), 150_000);
     const signal = abort.signal;
     let approved = false, declined = false;
+    let intent: {id: string; txid: string} | undefined;
     try {
       const result = await submitEigenSetup(reader, address.trim(), peer.trim(), quote,
         Number(estimate.principal), Number(fee), signal, terms => new Promise<boolean>(resolve => {
@@ -143,15 +145,23 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
             setSubmitting(yes);
             declined = !yes;
             setDecision(null);
-            setBusy(yes ? 'Saving recovery data and submitting the Bitcoin lock…' : 'Canceling order…');
+            setBusy(yes ? 'Checking approval for this Bitcoin lock…' : 'Canceling order…');
             resolve(yes);
           }});
-        }));
+        }), signed => {
+          intent = signed;
+          clearTimeout(timeout);
+          timeout = setTimeout(() => abort.abort(), 120_000);
+          setBusy('Saving recovery data before Bitcoin submission…');
+        });
       setOrder(result);
     } catch (cause) {
-      if (approved) {
-        setUncertain(true);
-        setError('The Bitcoin lock may have been submitted. Check Saved EigenSwaps before starting another order.');
+      if (intent) {
+        setUncertain(intent);
+        setError('Bitcoin lock signed. Submission is uncertain. Check Saved EigenSwaps before starting another order.');
+      } else if (approved) {
+        setError(isOperationCanceled(cause) ? 'Password confirmation canceled.' :
+          'Could not confirm the lock. Check Saved EigenSwaps before trying again.');
       } else if (declined) setError('Order canceled before signing.');
       else if (signal.aborted) setError('Review timed out before signing. Check the quote again.');
       else if (typeof cause === 'string' && /^eigen-lock-minimum-[1-9][0-9]{0,15}$/.test(cause)) {
@@ -181,6 +191,7 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
         </div>
         <button type="submit" class="eigen-primary" data-testid="eigen-check-quote" disabled={!!busy || !address.trim() || !peer.trim()}>Check quote over Tor</button>
       </form> : submitting ? null : order || uncertain ? <>
+        {uncertain && <p>Swap ID<code>{uncertain.id}</code>Bitcoin lock<code>{uncertain.txid}</code></p>}
         {order && <>
           {status?.trade && <EigenProgress trade={status.trade}/>}
           {!status?.trade && !status?.error && <p role="status">Bitcoin lock submitted. Checking the saved swap…</p>}
@@ -208,6 +219,9 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
         </>}
         <div>Authenticated maker<code>{quote.makerPeer}</code></div>
         <p>{depositNotice(quote.depositRatio)}</p>
+        {reader && network && <p class="eigen-note">{reader.folder
+          ? 'Choose a backup folder in Saved EigenSwaps before trading. Your seed alone cannot recover a swap.'
+          : 'This installation has no external backup folder. Keep the original profile. Your seed alone cannot recover a swap.'}</p>}
         {available !== undefined && <p role="status">{atomicToText(available,'btc')} BTC confirmed before fees, up to 25 unreserved inputs.</p>}
         {!reader && network && <p>Fully unlock your wallet to review a swap.</p>}
         <div class="eigen-actions" role="group" aria-label="Quote actions">

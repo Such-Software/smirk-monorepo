@@ -452,7 +452,7 @@ test('actual ledger installation readbacks accept Chrome sorted flat markers and
 async function firstInstallGateModel(fault?:'write'|'readback'|'close'){
  const ts=(await import('typescript')).default,source=ts.createSourceFile('ledger.ts',await readFile(new URL('../utxo-spend-ledger.ts',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
  const declaration=source.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='WalletLtcSpendGate');assert(declaration&&ts.isClassDeclaration(declaration));
- const methods=['install','installOwned','enter'].map(name=>{const n=declaration.members.find(n=>n.name?.getText(source)===name);assert(n);return n.getText(source);}).join('\n');
+ const methods=['install','installOwned','enter','enterOwned'].map(name=>{const n=declaration.members.find(n=>n.name?.getText(source)===name);assert(n);return n.getText(source);}).join('\n');
  const code=ts.transpileModule('class Actual {constructor(owner,storage){this.owner=owner;this.storage=storage;this.asset="ltc";}'+methods+'}',{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
  let used=false,live=true,installed=false,gate:unknown,marker:unknown,record:unknown,closed=0;const signal=new AbortController().signal,events:string[]=[],requiredProfiles=new Set();
  const codec={fingerprint:'1'.repeat(64),namespace:'2'.repeat(64),assertCurrent(){},seal:(v:unknown)=>v,open:(v:unknown)=>v},owner={captureUtxoLedgerCodec:async(_wallet:unknown,asset:unknown)=>{assert.equal(asset,'ltc');return codec;},captureSessionSignal:()=>signal,captureSessionGeneration:()=>0};

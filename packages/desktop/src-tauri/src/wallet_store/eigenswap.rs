@@ -82,6 +82,24 @@ fn arm_lock(
     {
         return Err(fail("eigenswap-funding-record-mismatch"));
     }
+    retain_setup(store, wallet, id, key, archive, sealed_context, true)?;
+    Ok(
+        serde_json::json!({"swap_id":hex::encode(id.as_bytes()),"txid":record.signed_lock().txid().to_string()}),
+    )
+}
+
+// Preserve the sealed record on the native side even when the renderer
+// disappears after Commit. This is inspection only. BEGIN_RELAY still
+// requires the independently checked wire and the approved publication window.
+pub(crate) fn retain_setup(
+    store: &WalletStore,
+    wallet: &[u8; 32],
+    id: &SwapId,
+    key: &[u8; 32],
+    archive: &[u8],
+    sealed_context: &[u8],
+    wire_checked: bool,
+) -> Result<()> {
     let fp = hex::encode(wallet);
     let name = format!(
         "{PREFIX}{fp}.{}.{}",
@@ -107,17 +125,27 @@ fn arm_lock(
     let encoded = STANDARD.encode(archive);
     let context_name = format!("{name}.context");
     let encoded_context = STANDARD.encode(sealed_context);
+    let check_name = format!("{name}.wire_checked");
     if let Some(previous) = state.values.get(&name) {
         if previous.as_str() != Some(encoded.as_str())
             || state.values.get(&context_name).and_then(Value::as_str) != Some(&encoded_context)
         {
             return Err(fail("eigenswap-checkpoint-already-present"));
         }
+        if wire_checked && state.values.get(&check_name) != Some(&Value::Bool(true)) {
+            WalletStore::apply(
+                &mut state,
+                Mutation::Set {
+                    items: Map::from_iter([(check_name.clone(), Value::Bool(true))]),
+                },
+            )?;
+        }
     } else {
         WalletStore::apply(
             &mut state,
             Mutation::Set {
                 items: Map::from_iter([
+                    (check_name.clone(), Value::Bool(wire_checked)),
                     (name.clone(), Value::String(encoded.clone())),
                     (context_name.clone(), Value::String(encoded_context.clone())),
                 ]),
@@ -125,14 +153,13 @@ fn arm_lock(
         )?;
     }
     state.current()?;
-    if state.values.get(&name).and_then(Value::as_str) != Some(encoded.as_str())
+    if (wire_checked && state.values.get(&check_name) != Some(&Value::Bool(true)))
+        || state.values.get(&name).and_then(Value::as_str) != Some(encoded.as_str())
         || state.values.get(&context_name).and_then(Value::as_str) != Some(encoded_context.as_str())
     {
         return Err(fail("eigenswap-checkpoint-missing"));
     }
-    Ok(
-        serde_json::json!({"swap_id":hex::encode(id.as_bytes()),"txid":record.signed_lock().txid().to_string()}),
-    )
+    Ok(())
 }
 
 // Keep the original reviewed archive immutable. The active archive and its resealed
@@ -162,6 +189,11 @@ fn record_relay(store: &WalletStore, op: u8, bytes: &[u8], now: u64) -> Result<V
         || store_state.values.contains_key(&format!("{name}.live"))
     {
         return Err(fail("eigenswap-wallet-changed"));
+    }
+    if op == BEGIN_RELAY
+        && store_state.values.get(&format!("{name}.wire_checked")) != Some(&Value::Bool(true))
+    {
+        return Err(fail("eigenswap-funding-record-mismatch"));
     }
     let advanced = store_state.values.get(&current);
     if advanced.is_some_and(|entry| entry["restored"] == true) {
@@ -707,6 +739,24 @@ mod tests {
             altered[offset] ^= 1;
             assert!(checkpoint_command(&store, &request(ARM_LOCK, &altered)).is_err());
         }
+        // Simulate a lost IPC reply between successful setup and ARM_LOCK.
+        retain_setup(&store, wallet, &id, &key, &archive, &sealed_context, false).unwrap();
+        drop(store);
+        let store = WalletStore::open(&path, false).unwrap();
+        let pending = checkpoint_command(&store, &request(READ, &[])).unwrap();
+        assert_eq!(
+            pending["funding_recovery"]["txid"],
+            record.signed_lock().txid().to_string()
+        );
+        assert!(pending["ordinary_execution"].is_null());
+        let premature = request(
+            BEGIN_RELAY,
+            &hex::decode(record.signed_lock().txid().to_string()).unwrap(),
+        );
+        assert!(record_relay(&store, BEGIN_RELAY, &premature[1..], 0).is_err());
+        assert!(
+            retain_setup(&store, wallet, &id, &key, SYNTHETIC, &sealed_context, false).is_err()
+        );
         let receipt = checkpoint_command(&store, &request(ARM_LOCK, &payload)).unwrap();
         assert_eq!(receipt["txid"], record.signed_lock().txid().to_string());
         drop(store);

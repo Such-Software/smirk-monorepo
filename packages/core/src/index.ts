@@ -121,4 +121,5 @@ export type { NativeChainPair, NativeUtxoAsset, NativePrivacyAsset, NativePairId
 export type {NativeSwapDeadlineObservation,SwapReminderState,SwapReminderClock,NativeRefundTiming,NativeAutoRecoveryAction} from "./swaps/basicswap/deadline-observation";
 
 export { inspectEigenBitcoinGraph, readEigenBitcoinSpend, verifyEigenBitcoinSpend } from './payments/eigen-bitcoin-observation';
+export { signedEigenBitcoinLocks } from './payments/utxo-spend-ledger';
 export { readEigenBitcoinCoins, reserveEigenBitcoinLock } from './payments/eigen-btc-funding';

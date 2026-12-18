@@ -1,4 +1,4 @@
-import { api, bip84MasterPath, chainProviders, deriveBip84KeyAt, inspectEigenBitcoinGraph, readEigenBitcoinCoins, reserveEigenBitcoinLock, recentlySpentInputs, type UnlockedWallet, WalletKeystore } from '@smirk/core';
+import { api, bip84MasterPath, chainProviders, deriveBip84KeyAt, inspectEigenBitcoinGraph, signedEigenBitcoinLocks, readEigenBitcoinCoins, reserveEigenBitcoinLock, recentlySpentInputs, type UnlockedWallet, WalletKeystore } from '@smirk/core';
 import { approvedFundingSigner, privateChainBitcoinAddress, privateChainPublicKey } from './eigenswap-funding';
 import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
@@ -192,8 +192,45 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
         !Number.isSafeInteger(tipHeight) || !Number.isSafeInteger(restoreHeight) || fee.data?.model!=='rate-estimate' ||
         !fee.data.normal || !Number.isFinite(fee.data.normal) || fee.data.normal<=0) throw Error('The selected wallet nodes have incomplete chain or fee data.');
       const pub=deriveBip84KeyAt(wallet.keys.btc!.accountXpub!,0,0).publicKey;
-      return {fingerprint:fp,id,checkpointKey:recoveryKey(id),refund:network==='Mainnet'?wallet.addresses.btc:privateChainBitcoinAddress(bytesToHex(pub)),payout:wallet.addresses.xmr,
+      async function authorizeLock(principal: number, fee: number) {
+        const {authorizeOperation} = await import('./operation-auth');
+        assertCurrent();
+        await authorizeOperation('send', wallet,
+          'Lock ' + principal + ' sat with a ' + fee + ' sat Bitcoin fee for EigenSwap ' + id.slice(0, 8) + '…', signal);
+        assertCurrent();
+      }
+      return {fingerprint:fp,id,authorizeLock,checkpointKey:recoveryKey(id),refund:network==='Mainnet'?wallet.addresses.btc:privateChainBitcoinAddress(bytesToHex(pub)),payout:wallet.addresses.xmr,
         returnPath:bip84MasterPath('btc',0,0),tipHeight,restoreHeight,ratePerKvb:Math.ceil(1000*fee.data.normal),assertCurrent};
+    },
+    async signedLocks(): Promise<Array<{
+      id: string; txid: string; state: string; inspect(signal: AbortSignal): Promise<number | undefined>;
+    }>> {
+      check();
+      // Reading a never-funded wallet must not enroll it or create an order.
+      const lease = await WalletKeystore.utxoSpendGateFor(wallet, 'btc').enter(wallet);
+      try {
+        check();
+        return signedEigenBitcoinLocks(lease, wallet).map(lock => ({
+          id: lock.id, txid: lock.txid, state: lock.state,
+          async inspect(signal: AbortSignal) {
+            check();
+            if (!lock.sameBackend) throw Error('Select the original Bitcoin backend to check this lock.');
+            const current = await WalletKeystore.utxoSpendGateFor(wallet, 'btc').enter(wallet, signal);
+            try {
+              const match = signedEigenBitcoinLocks(current, wallet).find(x =>
+                x.id === lock.id && x.txid === lock.txid && x.sameBackend);
+              if (!match) throw Error('The Bitcoin lock record changed. Reopen Saved EigenSwaps.');
+              const {eigenSetupNetwork} = await import('./eigenswap-setup');
+              const network = eigenSetupNetwork();
+              if (!network) throw Error('This installation cannot check the Bitcoin network.');
+              const rows = await inspectEigenBitcoinGraph(match.script, [{kind:'Lock', txid:match.txid,
+                fundingTxid:match.fundingTxid, vout:match.vout}], signal, () => { check(); current.assertCurrent(); }, network);
+              check(); current.assertCurrent();
+              return rows[0]?.height;
+            } finally { await current.close(); }
+          },
+        }));
+      } finally { await lease.close(); }
     },
     async availableBitcoinFunding() {
       check();
@@ -233,7 +270,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
       network:0|2=0,
     ) {
       check();
-      const lease=await WalletKeystore.utxoSpendGateFor(wallet, 'btc').enterForSend(wallet, signal);
+      const lease=await WalletKeystore.utxoSpendGateFor(wallet, 'btc').enterForSend(wallet, signal, terms.swapId);
       let reservation:Awaited<ReturnType<typeof reserveEigenBitcoinLock>>|undefined;
       let signingStarted=false;
       try {

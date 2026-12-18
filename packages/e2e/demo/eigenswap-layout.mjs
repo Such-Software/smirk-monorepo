@@ -30,6 +30,9 @@ const js = await build({
       window.resumeCount = 0;
       const reader = {
         walletId:'fixture', list:async () => [saved.swap_id], read:async () => saved,
+        async signedLocks() {
+          return [{ id:'ce'.repeat(16), txid:'f'.repeat(64), state:'Unknown', async inspect() { return undefined; } }];
+        },
         async resumeOrdinary() { window.resumeCount++; return {...saved, stage:'cancel-due'}; },
         async verify() { return {trade:saved, restore:async () => saved}; },
         async folder() { return {enabled:true, needsAttention:true}; },
@@ -150,6 +153,10 @@ for (const engine of [webkit,chromium]) {
       assert.equal(await page.evaluate(() => window.demo.commits), 1);
       await page.evaluate(() => window.showRecovery());
       await el('recovery').locator(':scope > summary').press('Enter');
+      await page.getByRole('button', {name:'Check Bitcoin lock'}).press('Enter');
+      await el('pending-lock').getByRole('status').waitFor();
+      assert.equal(await page.evaluate(() => window.resumeCount), 0);
+      await audit(page,'signed lock without archive');
       await page.getByRole('button', {name:/Open swap/}).press('Enter');
       await page.clock.runFor(200);
       await page.locator('[data-stage="cancel-due"]').waitFor();
@@ -164,6 +171,6 @@ for (const engine of [webkit,chromium]) {
       await page.close();
     }
     assert.deepEqual(unexpected, []);
-    console.log(engine.name(), 'passed · 12 themes × 4 viewports × 8 stages');
+    console.log(engine.name(), 'passed · 12 themes × 4 viewports × 9 stages');
   } finally { await browser.close(); }
 }

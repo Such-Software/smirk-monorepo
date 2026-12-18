@@ -58,7 +58,7 @@ const reader: Pick<EigenCheckpointReader, 'walletSetupTerms' | 'withReservedBitc
     if (network !== 'Regtest') throw Error('Simulation requires Regtest.');
     return {
       id, checkpointKey: new Uint8Array(), fingerprint: '', payout: '', refund: '', returnPath: '',
-      tipHeight: 100, restoreHeight: 10, ratePerKvb: 2500, assertCurrent() {},
+      tipHeight: 100, restoreHeight: 10, ratePerKvb: 2500, assertCurrent() {}, async authorizeLock() {},
     };
   },
   async withReservedBitcoinFunding(_terms, _payout, signal, negotiate, network) {

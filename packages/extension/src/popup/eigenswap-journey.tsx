@@ -61,7 +61,7 @@ export function EigenReview({terms, network, maker, decide}: {
     <div>Authenticated maker · {network}<code>{maker}</code></div>
     <p class="eigen-note">Keep Desktop unlocked on this swap. Cancellation opens {cancel} Bitcoin blocks after the lock confirms.
       The maker can take all locked BTC if you miss the {punish}-block refund window after cancellation confirms.</p>
-    <p>Keep a recovery file. Your seed alone cannot recover this swap.</p>
+    <p>Keep the original wallet profile. Your seed alone cannot recover this swap.</p>
     <div class="eigen-actions" role="group" aria-label="Bitcoin lock decision">
       <button type="button" data-testid="eigen-decline" onClick={() => decide(false)}>Cancel order</button>
       <button type="button" class="eigen-primary" data-testid="eigen-confirm" onClick={() => decide(true)}>Confirm lock · {total} BTC total</button>

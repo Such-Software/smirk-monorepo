@@ -884,6 +884,13 @@ export function assertLtcSpendLease(value: LtcSpendLease | undefined, wallet: Un
 export function assertUtxoSpendLease(value:LtcSpendLease|undefined,wallet:UnlockedWallet,asset:NativeUtxoAsset):LtcSpendLease {
   utxoLedgerAsset(asset);const held=assertLtcSpendLease(value,wallet);if(leases.get(held)!.gate.asset!==asset||held.asset!==asset)return fail('asset_scope');return held;
 }
+// Read-only projection from the authenticated wallet ledger. No signed wire,
+// private key, retry permit or input-release authority leaves the session.
+export function signedEigenBitcoinLocks(lease: LtcSpendLease, wallet: UnlockedWallet) {
+  assertUtxoSpendLease(lease, wallet, 'btc');
+  return leases.get(lease)!.session?.signedEigenLocks() ?? [];
+}
+
 function safeBackend(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || new TextEncoder().encode(value).length > 2048 || /[\u0000-\u0020\u007f?#\\]/.test(value))
     return false;
@@ -951,6 +958,17 @@ class Session {
     if (fundingRoute.signal.aborted) this.stopFunding();
   }
   excluded(): Set<string> { return excludedUtxoInputs(this.state); }
+  signedEigenLocks() {
+    this.current();
+    return this.state.operations.flatMap(row => {
+      const lock = row.plan.eigenLock;
+      if (!lock || row.protocol || !row.attempted || !row.txid) return [];
+      const input = row.plan.inputs[0]!;
+      return [{ id: lock.swapId, txid: row.txid, state: row.state,
+        script: row.plan.outputs[0]!.script, fundingTxid: input.txid, vout: input.vout,
+        sameBackend: row.authority.url === this.fundingRoute.url && row.authority.dialect === this.fundingRoute.dialect }];
+    });
+  }
   claimFundingContinuity(proof: LtcFundingLeaseContinuity, predecessorDigest32: string, descriptor: SettlementDescriptor,
     multi?:Readonly<{wallet:UnlockedWallet;proofs:readonly NativePriorCaseProof[];created?:LeaderCreatedContinuityData}>): FundingLedgerCursor {
     this.current();const acquired=this.acquisition;
@@ -1260,7 +1278,9 @@ class Session {
         let recoveryPending = Boolean(persistEigenRecovery);
         try {
           if (persistEigenRecovery) {
-            await bounded(persistEigenRecovery(wire,actual.txid),10000);
+            // SET-69 permits 10s to write Commit, 60s for confirmation and
+            // 2s to close. Leave time to seal and read back both local records.
+            await bounded(persistEigenRecovery(wire,actual.txid), 100_000);
             this.current();
             recoveryPending = false;
           }
@@ -1818,6 +1838,15 @@ export class WalletLtcSpendGate {
     if (failure) throw failure;
   }
   async enter(wallet: UnlockedWallet,cancelSignal?:AbortSignal): Promise<LtcSpendLease> {
+    return this.enterOwned(wallet, cancelSignal);
+  }
+  private async enterOwned(wallet: UnlockedWallet, cancelSignal?: AbortSignal, eigenSwapId?: string): Promise<LtcSpendLease> {
+    if (eigenSwapId !== undefined && (this.asset !== 'btc' || !/^[0-9a-f]{32}$/.test(eigenSwapId))) return fail('invalid_eigen_lock');
+    // A single, ID-bound EigenSwap can spend up to 150s in review, 100s
+    // awaiting recovery and 10s in relay. Ordinary leases keep their 90s cap.
+    const lifetime = eigenSwapId ? 275_000 : 90_000;
+    let reserved = false;
+    const requireOrdinary = () => { if (eigenSwapId) return fail('eigen_scope'); };
     if (WalletKeystore.isPortableFollowerOnly(wallet)) return fail('follower_recovery_only');
     const firstCaseRequired=WalletKeystore.firstNativeLeaderRequiresLedger(wallet);
     const authority = storageAuthority(this.storage);
@@ -1843,7 +1872,7 @@ export class WalletLtcSpendGate {
           codec.assertCurrent();
           const now = Date.now();
           const nowMono = performance.now();
-          if (!integer(now) || now < last || now - start >= 90000 || !Number.isFinite(nowMono) || nowMono < lastMono || nowMono - mono >= 90000)
+          if (!integer(now) || now < last || now - start >= lifetime || !Number.isFinite(nowMono) || nowMono < lastMono || nowMono - mono >= lifetime)
             return fail('spend_expired');
           last = now;
           lastMono = nowMono;
@@ -1924,6 +1953,19 @@ export class WalletLtcSpendGate {
           return fail('ledger_genesis_missing');
         const predecessor = copyLedgerState(codec.open(stored));
         const state = copyLedgerState(predecessor);
+        // Only a fresh exclusive owner can reach this point. A previous
+        // renderer can no longer sign or submit through the retired lease.
+        // Retire abandoned ordinary BTC reviews in the same authenticated
+        // compare-and-swap as the new fence. Never infer absence of a relay.
+        if (this.asset === 'btc') {
+          for (const row of state.operations) {
+            if (!row.plan.eigenLock || row.protocol || row.funding || row.observation ||
+                row.authority.url !== url || row.authority.dialect !== dialect ||
+                row.state !== 'ReservedUnsigned' || row.attempted !== false ||
+                row.wire !== null || row.txid !== null || row.wireDigest !== null) continue;
+            row.state = 'ReleasedBeforeIntent';
+          }
+        }
         if (!Number.isSafeInteger(state.revision + 1)) return fail('ledger_capacity');
         state.fence = randomID();
         state.revision++;
@@ -1948,31 +1990,36 @@ export class WalletLtcSpendGate {
           current();
           if (!session)
             return fail('ledger_not_enrolled');
-          return session.reserve(plan, broadcast, {
-            session: sessionId, generation, providerGeneration: epoch!, clientGeneration: clientEpoch!, url: url!, dialect: dialect!, validUntil: Math.min(start + 90000, wallet.sessionExpiresAtMs ?? Number.MAX_SAFE_INTEGER)
+          const checked = validateLtcSpendPlan(plan);
+          if (eigenSwapId) {
+            if (reserved || checked.eigenLock?.swapId !== eigenSwapId) return fail('eigen_scope');
+            reserved = true;
+          }
+          return session.reserve(checked, broadcast, {
+            session: sessionId, generation, providerGeneration: epoch!, clientGeneration: clientEpoch!, url: url!, dialect: dialect!, validUntil: Math.min(start + lifetime, wallet.sessionExpiresAtMs ?? Number.MAX_SAFE_INTEGER)
           });
         },
         reserveProtocolUnsigned: (binding: CreatedLeaderBinding) => {
-          current(); if (!session) return fail('ledger_not_enrolled');
+          requireOrdinary(); current(); if (!session) return fail('ledger_not_enrolled');
           return session.reserveProtocol(binding, lease, this, { session: sessionId, generation,
             providerGeneration: epoch!, clientGeneration: clientEpoch!, url: url!, dialect: dialect!,
             validUntil: Math.min(start + 90000, wallet.sessionExpiresAtMs ?? Number.MAX_SAFE_INTEGER) });
         },
         reserveProtocolFunding: (binding: NativePreparedFundingBinding) => {
-          current(); if (!session) return fail('ledger_not_enrolled');
+          requireOrdinary(); current(); if (!session) return fail('ledger_not_enrolled');
           return session.reserveProtocolFunding(binding, lease);
         },
         reserveProtocolFundingRetry:(binding:NativeExactFundingRetryBinding)=>{
-          current();if(!session)return fail('ledger_not_enrolled');return session.reserveProtocolFundingRetry(binding,lease);
+          requireOrdinary(); current();if(!session)return fail('ledger_not_enrolled');return session.reserveProtocolFundingRetry(binding,lease);
         },
         adoptProtocolUnsigned: async (reference: ProtocolUnsignedRef) => {
-          current(); if (!session) return fail('ledger_not_enrolled');
+          requireOrdinary(); current(); if (!session) return fail('ledger_not_enrolled');
           return session.adoptProtocol(reference, lease, this, { session: sessionId, generation,
             providerGeneration: epoch!, clientGeneration: clientEpoch!, url: url!, dialect: dialect!,
             validUntil: Math.min(start + 90000, wallet.sessionExpiresAtMs ?? Number.MAX_SAFE_INTEGER) });
         },
         releaseTerminalProtocolHolds: async (swap: Readonly<{ session?: string; graph?: string }>) => {
-          current(); if (!session) return fail('ledger_not_enrolled');
+          requireOrdinary(); current(); if (!session) return fail('ledger_not_enrolled');
           return session.releaseTerminalProtocolHolds(swap);
         },
         close: () => {
@@ -2014,8 +2061,8 @@ export class WalletLtcSpendGate {
     }
   }
   /** Wallet sends require durable input holds. Swap and read-only callers keep their existing admission. */
-  async enterForSend(wallet: UnlockedWallet, cancelSignal?: AbortSignal): Promise<LtcSpendLease> {
-    const lease = await this.enter(wallet, cancelSignal);
+  async enterForSend(wallet: UnlockedWallet, cancelSignal?: AbortSignal, eigenSwapId?: string): Promise<LtcSpendLease> {
+    const lease = await this.enterOwned(wallet, cancelSignal, eigenSwapId);
     if (lease.mode === 'ledger') return lease;
     try {
       lease.assertCurrent();
@@ -2031,7 +2078,7 @@ export class WalletLtcSpendGate {
       // Another wallet window may have installed while this one retired its legacy lease.
       if (!(error instanceof LtcLedgerRefusal) || error.cause !== 'enrollment_already_required') throw error;
     }
-    const protectedLease = await this.enter(wallet, cancelSignal);
+    const protectedLease = await this.enterOwned(wallet, cancelSignal, eigenSwapId);
     if (protectedLease.mode === 'ledger') return protectedLease;
     await protectedLease.close();
     return fail('ledger_not_enrolled');

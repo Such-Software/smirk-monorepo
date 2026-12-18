@@ -7,7 +7,7 @@ test('ordinary order waits for native recovery before relay and releases its wal
  const events:string[]=[],txid='12'.repeat(32);
  const quote={makerPeer:'peer',priceSatPerXmr:'10000',minSat:'1000',maxSat:'100000',depositRatio:'0'};
  const reader={
-  async walletSetupTerms(){return {checkpointKey:new Uint8Array(32),assertCurrent(){},returnPath:'path',tipHeight:12,payout:'payout'};},
+  async walletSetupTerms(){return {async authorizeLock(){events.push('authorize');},checkpointKey:new Uint8Array(32),assertCurrent(){},returnPath:'path',tipHeight:12,payout:'payout'};},
   async withReservedBitcoinFunding(_terms:unknown,_payout:unknown,_signal:unknown,work:(funding:unknown)=>Promise<void>){
    events.push('reserve');
    await work({txid,unsignedTx:'draft',prevouts:[],ownershipProofs:()=>[],async commit(id:string,finish:(wire:string)=>Promise<{archive:Uint8Array}>){
@@ -25,5 +25,81 @@ test('ordinary order waits for native recovery before relay and releases its wal
   await wire;events.push('seal');return {archive:'AQ==',context:'Ag=='};
  });
  const result=await submitEigenSetup(reader,'maker','peer',quote,20000,500,new AbortController().signal,async()=>{events.push('review');return true;});
- assert.equal(result.txid,txid);assert.deepEqual(events,['reserve','draft','review','sign','seal','relay','close']);
+ assert.equal(result.txid,txid);assert.deepEqual(events,['reserve','draft','review','authorize','sign','seal','relay','close']);
 });
+
+import {authorizeOperationWith} from '../operation-auth-policy';
+import type {UnlockedWallet} from '@smirk/core';
+
+for (const [policy, sends, signing] of [
+  ['no password',false,false], ['send',true,false], ['signing',false,true], ['both',true,true],
+] as const) {
+  for (const outcome of sends || signing ? ['accept','refuse','cancel','lock'] : ['accept','lock']) {
+    test('EigenSwap authorization · '+policy+' · '+outcome, async () => {
+      const result = await exercise({sends, signing, outcome});
+      const expected = outcome === 'accept' ? 1 : 0;
+      assert.equal(result.prompts, sends || signing ? 1 : 0);
+      assert.equal(result.signatures, expected);
+      assert.equal(result.relays, expected);
+      assert.equal(result.rejected, expected === 0);
+    });
+  }
+}
+
+test('a lost maker confirmation retains the signed order ID without a relay', async () => {
+  const result=await exercise({sends:false,signing:false,outcome:'lost'});
+  assert.equal(result.rejected,true);
+  assert.equal(result.signatures,1);
+  assert.equal(result.relays,0);
+  assert.match(result.intent,/^[0-9a-f]{32}$/);
+  assert.equal(result.intent,result.id);
+});
+
+async function exercise({sends,signing,outcome}:{sends:boolean;signing:boolean;outcome:string}) {
+  const events={signatures:0,relays:0,prompts:0,rejected:false,intent:'',id:''};
+  const controller=new AbortController();
+  let active=true;
+  const assertCurrent=()=>{if(!active)throw Error('Stale wallet');};
+  const txid='01'.repeat(32);
+  const reader={
+    async walletSetupTerms(){
+      return {checkpointKey:new Uint8Array(32),assertCurrent,async authorizeLock(){
+        await authorizeOperationWith({
+          assertActive:assertCurrent,
+          async readPolicy(){return {requirePasswordForSends:sends,requirePasswordForSigning:signing};},
+          async prompt(_message,verify){
+            events.prompts++;
+            if(outcome!=='cancel')await verify(crypto.randomUUID());
+          },
+          async verifyPassword(){if(outcome==='refuse')throw Error('Refused');},
+        },'send',{} as UnlockedWallet,'Synthetic swap');
+        if(outcome==='lock')active=false;
+      }};
+    },
+    async withReservedBitcoinFunding(_terms:unknown,_payout:unknown,_signal:unknown,work:(funding:unknown)=>Promise<void>){
+      await work({txid,prevouts:[],ownershipProofs:()=>[],async commit(_id:string,finish:(wire:string)=>Promise<unknown>){
+        events.signatures++;
+        await finish('synthetic');
+        events.relays++;
+        return {ok:true,txid};
+      }});
+    },
+  } as unknown as EigenCheckpointReader;
+  installEigenSetup(async(order,handle)=>{
+    events.id=String(order.id);
+    const draft=Promise.withResolvers<void>(),signed=Promise.withResolvers<void>();
+    void handle({action:'fund',id:events.id,makerKey:'m',takerKey:'t',principal:'20000',ratePerKvb:'2000'},
+      async()=>draft.resolve()).catch(draft.reject);
+    await draft.promise;
+    void handle({action:'approve',txid,principal:'20000',fee:'500',deposit:'0',xmr:'20000000000',
+      redeemFee:'300',refundFee:'400',earlyRefundFee:'200',punishFee:'400'},async()=>signed.resolve()).catch(signed.reject);
+    await signed.promise;
+    if(outcome==='lost')throw Error('Maker confirmation lost');
+    return {archive:'AQ==',context:'Ag=='};
+  });
+  try {
+    await submitEigenSetup(reader,'maker','peer',{makerPeer:'peer',priceSatPerXmr:'1000000',minSat:'20000',maxSat:'20000',depositRatio:'0'},
+      20000,500,controller.signal,async()=>true,order=>{events.intent=order.id;});
+  } catch {events.rejected=true;}
+  return events;
+}
