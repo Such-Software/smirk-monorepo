@@ -121,7 +121,7 @@ function outboxFixture() {
   const storage = new InMemoryStorage();
   const to = ethereumAddress(crypto.getRandomValues(new Uint8Array(64)));
   const sent: {raw: string; hash: string}[] = [];
-  const state = { estimate:{} as Record<string, unknown>, lookup:null as object|null, active:true, account:{...raw}, stage:'unknown', fee:'0x5208', lose:false, wrong:false };
+  const state = { estimate:{} as Record<string, unknown>, lookup:null as object|null, active:true, account:{...raw}, stage:'unknown', fee:'0x5208', lose:false, wrong:false, unavailable:false };
   function open() {
     return ethereumPayments({
       seed, storage, current() { if (!state.active) throw Error('locked'); },
@@ -134,6 +134,7 @@ function outboxFixture() {
           return {hash:packet.hash};
         }
         state.lookup = body;
+        if (state.unavailable) throw Error('receipt unavailable');
         const mined = ['included','reverted','finalized','failed'].includes(state.stage);
         return {hash:state.wrong ? 'wrong' : sent[0]!.hash, stage:state.stage,
           fee:mined ? state.fee : null, block:mined ? 444 : null};
@@ -170,6 +171,35 @@ test('lost relay survives restart encrypted and resends identical bytes only by 
   assert.equal((await open().status(saved.hash)).fee, formatEth(21000n));
   await open().acknowledge(await open().status(saved.hash));
   assert.equal(await open().resume(),null);
+});
+
+
+test('unverified ETH blocks every asset across restarts until the same result is acknowledged', async () => {
+  const {open,state,to,sent} = outboxFixture();
+  const review = await open().review(to,'0.00001');
+  state.lose = true;
+  await assert.rejects(open().send(review), /timeout/);
+  const saved = (await open().resume())!;
+  for (const stage of ['unknown','pending']) {
+    state.stage = stage;
+    const result = await open().status(saved.hash);
+    assert.equal(result.stage,stage);
+    await assert.rejects(open().acknowledge(result), /Not finalized/);
+    for (const asset of [undefined,'USDT','USDC','DAI'] as const) {
+      await assert.rejects(open().review(to,'0.001',asset), /previous transfer/);
+    }
+  }
+  state.stage = 'finalized';
+  const result = await open().status(saved.hash);
+  state.unavailable = true;
+  await assert.rejects(open().status(saved.hash), /receipt unavailable/);
+  await assert.rejects(open().retry(saved.hash), /receipt unavailable/);
+  await assert.rejects(open().acknowledge(result), /receipt unavailable/);
+  assert.deepEqual(await open().resume(),saved);
+  state.unavailable = false;
+  await open().acknowledge(result);
+  assert.equal(await open().resume(),null);
+  assert.equal(sent.length,1);
 });
 
 test('retry rechecks receipt, including finality reached during confirmation', async () => {

@@ -16,6 +16,7 @@ test.beforeAll(async () => {
   const result = await build({
     stdin: {resolveDir:here, loader:'tsx', contents:`
       import {render} from 'preact';
+      import {useState} from 'preact/hooks';
       import {InMemoryStorage, RouteController, SessionStateStore, api} from '@smirk/core';
       import {StateProvider} from '../../ui/src/state/hooks';
       import {AppShell} from '../../ui/src/components/shell/AppShell';
@@ -25,7 +26,16 @@ test.beforeAll(async () => {
       const store = new SessionStateStore(new InMemoryStorage());
       api.setAccessToken(crypto.randomUUID());
       const wallet = {seed:crypto.getRandomValues(new Uint8Array(64))};
-      const home = <EthereumAccount wallet={wallet} hidden={false} transfers={true} tokens={location.search === '?tokens'} onBack={()=>{}}/>;
+      function Home() {
+        const [online,setOnline] = useState(true);
+        window.changeSupport = supported => {
+          api.setAccessToken(supported ? crypto.randomUUID() : null);
+          setOnline(supported);
+        };
+        return <EthereumAccount key={String(online)} wallet={wallet} hidden={false} available={online}
+          transfers={online} tokens={online && location.search === '?tokens'} onBack={()=>{}}/>;
+      }
+      const home = <Home/>;
       render(<StateProvider store={store} router={new RouteController(store)}>
         <AppShell layout={document.documentElement.dataset.surface === 'popup' ? 'popup' : 'auto'} routes={{home}} brand={{label:'Smirk'}} onLock={()=>{}}/>
       </StateProvider>,document.getElementById('root'));
@@ -55,7 +65,7 @@ test.beforeAll(async () => {
 
 for (const viewport of [{width:320,height:560},{width:380,height:600},{width:1018,height:723}]) {
   for (const asset of ['ETH','USDC','USDT','DAI']) atViewport(viewport, asset + ' review and lost response recovery at ' + viewport.width, async ({page}) => {
-    let attempts = 0, receipts = 0, hash = '';
+    let attempts = 0, receipts = 0, hash = '', requests = 0, reads = 0;
     const headers = {'access-control-allow-origin':'*','access-control-allow-headers':'*'};
     await page.route('**/*', async route => {
       const req = route.request();
@@ -66,10 +76,14 @@ for (const viewport of [{width:320,height:560},{width:380,height:600},{width:101
       if (path === '/popup.css') return route.fulfill({path:join(root,'packages/extension/src/popup/styles.css')});
       if (path === '/test.wasm') return route.fulfill({path:join(root,'crates/smirk-wasm/pkg/smirk_wasm_bg.wasm')});
       if (req.method() !== 'POST' || !path.includes('/wallet/eth/')) return route.abort();
+      requests++;
       const input = req.postDataJSON();
       const account = {tokens:input.tokens ? {USDC:'0x12d687',USDT:'0x12d687',DAI:'0xde0b6b3a7640000'} : undefined,chain_id:1,address:input.address ?? input.from,block:34567,
         timestamp:Math.floor(Date.now()/1000),balance:'0xde0b6b3a7640000',nonce:0,base_fee:'0x2',priority_fee:'0x1'};
-      if (path.endsWith('/account')) return route.fulfill({headers,json:account});
+      if (path.endsWith('/account')) {
+        if (++reads === 2) return route.fulfill({headers,status:503,json:{}});
+        return route.fulfill({headers,json:account});
+      }
       if (path.endsWith('/estimate')) {
         expect(input.token ?? 'ETH').toBe(asset);
         return route.fulfill({headers,json:{...input,account,gas:input.token ? 70000 : 21000,token_balance:'0xde0b6b3a7640000'}});
@@ -77,13 +91,16 @@ for (const viewport of [{width:320,height:560},{width:380,height:600},{width:101
       if (path.endsWith('/broadcast')) {
         attempts++;
         hash = input.hash;
+        if (asset === 'USDT') return route.fulfill({headers,status:400,json:{}});
         return route.abort();
       }
       if (path.endsWith('/receipt')) {
         expect(input.transfer?.token ?? 'ETH').toBe(asset);
-        receipts++;
-        return route.fulfill({headers,json:receipts === 1 ? {hash,stage:'unknown',block:null,fee:null} :
-          {hash,stage:receipts === 2 ? 'finalized' : 'failed',block:34568,fee:'0x5208'}});
+        expect(input.hash).toBe(hash);
+        if (++receipts === 1) return route.fulfill({headers,status:503,json:{}});
+        if (receipts === 2) return route.fulfill({headers,json:{hash,stage:'pending',block:null,fee:null}});
+        return route.fulfill({headers,json:receipts === 3 ? {hash,stage:'unknown',block:null,fee:null} :
+          {hash,stage:receipts === 4 ? 'finalized' : 'failed',block:34568,fee:'0x5208'}});
       }
       return route.abort();
     });
@@ -105,6 +122,10 @@ for (const viewport of [{width:320,height:560},{width:380,height:600},{width:101
       expect(await page.locator('main').evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
       await control.click();
     };
+    await click('Show receive address');
+    const receive = await page.getByText(/^0x[0-9a-fA-F]{40}$/).innerText();
+    await click('‹ Back');
+    expect(requests).toBe(0);
     await click('Check ETH balance');
     if (asset !== 'ETH') {
       await click('Select ' + asset);
@@ -124,6 +145,47 @@ for (const viewport of [{width:320,height:560},{width:380,height:600},{width:101
     } else await expect(page.getByText('Total up to 0.123456789012450678 ETH')).toBeVisible();
     expect(attempts).toBe(0);
     await click('Confirm and send ' + asset);
+    await expect(page.getByText(asset === 'USDT' ? 'Server refused this attempt. Check status later.' : 'Saved · check status')).toBeVisible();
+    const before = requests;
+    // Losing both the capability and authenticated session must leave the
+    // encrypted transfer and the local Receive address reachable.
+    const support = (available:boolean) => page.evaluate(value => {
+      (window as unknown as {changeSupport:(ok:boolean)=>void}).changeSupport(value);
+    },available);
+    await support(false);
+    await click('Check saved transfer');
+    await expect(page.getByText(hash,{exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'Check status'})).toBeDisabled();
+    await click('View account');
+    await click('Show receive address');
+    await expect(page.getByText(receive,{exact:true})).toBeVisible();
+    await click('‹ Back');
+    await click('‹ Transfer');
+    expect(requests).toBe(before);
+    await support(true);
+    await click('Check ETH balance');
+    await click('Check status');
+    await expect(page.getByRole('alert')).toHaveText('Saved. Status unavailable. Check again later.');
+    await click('Check status');
+    await expect(page.getByText('Pending on Ethereum')).toBeVisible();
+    await click('View account');
+    await click('Check ETH balance');
+    await expect(page.getByRole('alert')).toHaveText(/Balance unavailable/);
+    await click('Show receive address');
+    await expect(page.getByText(receive,{exact:true})).toBeVisible();
+    await click('‹ Back');
+    await click('Check ETH balance');
+    await expect(page.getByText('At block 34567')).toBeVisible();
+    if (asset !== 'ETH') {
+      await click('Select ETH');
+      await click('Receive ETH');
+      await expect(page.getByText(receive,{exact:true})).toBeVisible();
+      await click('‹ Back');
+    }
+    await expect(page.getByRole('button',{name:/^Send /})).toHaveCount(0);
+    await click('‹ Transfer');
+    await expect(page.getByText(hash,{exact:true})).toBeVisible();
+    await expect(page.getByText(amount + ' ' + asset,{exact:true})).toBeVisible();
     await click('Check status');
     await click('Review retry');
     await click('Resend identical transfer');

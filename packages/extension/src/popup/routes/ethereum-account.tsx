@@ -9,7 +9,7 @@ import { assertOperationSession, authorizeOperation } from '../operation-auth';
 import { storage } from '../singletons';
 
 const stages = {
-  unknown: 'Unseen by node. It may still arrive.',
+  unknown: 'Unseen. Wait or retry the same transfer.',
   pending: 'Pending on Ethereum',
   included: 'Included · awaiting finality',
   reverted: 'Reverted · awaiting finality',
@@ -17,10 +17,10 @@ const stages = {
   failed: 'Transfer failed · fee charged',
   nonce_used: 'Nonce used. Check your history before sending again.',
 };
-type Action = 'check' | 'review' | 'send' | 'status' | 'retry' | 'done';
+type Action = 'receive' | 'check' | 'review' | 'send' | 'status' | 'retry' | 'done';
 
-export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onBack }: {
-  wallet: UnlockedWallet; hidden: boolean; transfers: boolean; tokens?: boolean; onBack: () => void;
+export function EthereumAccount({ wallet, hidden, transfers, tokens = false, available = true, onBack }: {
+  wallet: UnlockedWallet; hidden: boolean; transfers: boolean; tokens?: boolean; available?: boolean; onBack: () => void;
 }) {
   const [account, setAccount] = useState<ReturnType<typeof parseEthereumAccount>>();
   const [busy, setBusy] = useState(false);
@@ -33,6 +33,8 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
   const [review, setReview] = useState<EthReview>();
   const [payment, setPayment] = useState<EthPayment>();
   const [retrying, setRetrying] = useState(false);
+  const [viewAccount, setViewAccount] = useState(false);
+  const [address, setAddress] = useState('');
   const pending = useRef<AbortController>();
   const destination = useRef<ReturnType<typeof api.captureAuthenticatedBackend>>(null);
   useEffect(() => () => pending.current?.abort(), [wallet]);
@@ -44,11 +46,20 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
     pending.current = request;
     setBusy(true);
     setError('');
-    if (action === 'check') destination.current = api.captureAuthenticatedBackend();
+    // Local recovery and Receive must work without a server session. Never
+    // repin a transaction review or a retry to a different destination.
+    if (action === 'check' || (action === 'status' && (!destination.current || destination.current.sameDestination()))) {
+      destination.current = api.captureAuthenticatedBackend();
+    }
     const pinned = destination.current;
-    function current() {
+    let refused = false;
+    function local() {
       assertOperationSession(wallet);
-      if (signal.aborted || !pinned?.current()) throw Error('Session changed.');
+      if (signal.aborted) throw Error('Session changed.');
+    }
+    function current() {
+      local();
+      if (!available || !pinned?.current()) throw Error('Ethereum server unavailable.');
     }
     async function post(action: string, body: object) {
       current();
@@ -57,23 +68,40 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
         boundedRead: { signal, timeoutMs: 10000, maxResponseBytes: 4096, assertCurrent: current },
       });
       current();
-      if (!reply.data) throw Error('ETH request failed.');
+      if (!reply.data) {
+        refused = action === 'broadcast' && (reply.status === 400 || reply.status === 422);
+        throw Error('ETH request failed.');
+      }
       return reply.data;
     }
     try {
-      current();
+      local();
       await ensureWasmInit();
-      current();
+      local();
       const seed = wallet.seed;
-      const payments = ethereumPayments({storage, seed, current, post});
-      if (action === 'check') {
-        setAccount(undefined);
-        const saved = await payments.resume();
-        if (saved) { setPayment(saved); return; }
-        const address = ethereumAddress(seed);
-        setAccount(parseEthereumAccount(await post('account', tokens ? {address, tokens:true} : {address}), address));
+      if (action === 'receive') {
+        setAddress(ethereumAddress(seed));
+        setReceiving(true);
         return;
       }
+      if (action === 'check') {
+        setAccount(undefined);
+        const saved = await ethereumPayments({storage, seed, current:local, post}).resume();
+        if (saved && (!viewAccount || payment?.hash !== saved.hash)) {
+          setViewAccount(false);
+          setPayment(saved);
+          return;
+        }
+        if (!available) {
+          setError('No saved transfer. Use a server with Ethereum support to check balances.');
+          return;
+        }
+        const from = ethereumAddress(seed);
+        setAccount(parseEthereumAccount(await post('account', tokens ? {address:from, tokens:true} : {address:from}), from));
+        return;
+      }
+      current();
+      const payments = ethereumPayments({storage, seed, current, post});
       if (action === 'status' && payment) {
         setPayment(await payments.status(payment.hash));
         return;
@@ -106,6 +134,7 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
           const saved = await payments.resume();
           if (!saved) throw Error('No saved transfer.');
           setPayment(saved);
+          if (refused) setError('Server refused this attempt. Check status later.');
         } finally {
           setEditing(false);
           setRetrying(false);
@@ -117,12 +146,13 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
       if (!signal.aborted && payment && (action === 'status' || action === 'done')) {
         const {stage: _stage, fee: _fee, ...unverified} = payment;
         setPayment(unverified);
-        setError('Saved · result unverified');
+        setError(action === 'done' ? 'Saved · result unverified' : 'Saved. Status unavailable. Check again later.');
         return;
       }
-      if (!signal.aborted) setError(action === 'review' ? 'Check recipient, amount and ETH for fees. Use an ordinary wallet address.' :
+      if (!signal.aborted) setError(action === 'receive' ? 'Address unavailable. Unlock your wallet again.' :
+        action === 'review' ? 'Check recipient, amount and ETH for fees. Use an ordinary wallet address.' :
         action === 'send' || action === 'retry' ? 'Stopped. Check the transfer before trying again.' :
-        'Ethereum unavailable. Check your connection and unlock again.');
+        'Balance unavailable. Reconnect to a server with Ethereum support.');
     } finally {
       pending.current = undefined;
       if (!signal.aborted) setBusy(false);
@@ -130,9 +160,10 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
   }
 
   const terminal = payment?.stage === 'finalized' || payment?.stage === 'failed' || payment?.stage === 'nonce_used';
-  const selected = payment ? payment.token : review ? review.transaction.token : token;
+  const showingPayment = !!payment && !viewAccount;
+  const selected = showingPayment ? payment.token : review ? review.transaction.token : token;
   const asset = selected ?? 'ETH';
-  const canSend = transfers && !!navigator.locks && !hidden && (!selected || tokens);
+  const canSend = available && transfers && !viewAccount && !!navigator.locks && !hidden && (!selected || tokens);
   const balance = token ? account?.tokens[token] : account?.balance;
   const needsGas = !hidden && token && account?.balance === 0n;
   function select(next?: EthToken) {
@@ -156,6 +187,7 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
     else if (retrying) setRetrying(false);
     else if (review) setReview(undefined);
     else if (editing) setEditing(false);
+    else if (viewAccount) { setViewAccount(false); setAccount(undefined); }
     else onBack();
   }
   const offerRetry = payment?.stage === 'unknown' && !retrying && canSend;
@@ -164,12 +196,20 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
   const limit = review ? formatEth(review.networkFeeLimit) : payment?.limit;
   return <section style={{display:'grid', gap:payment || review ? 7 : 12, fontSize:16, overflowWrap:'anywhere', minWidth:0, maxWidth:500, margin:'0 auto'}}>
     <div style={{display:'flex', alignItems:'center', gap:10}}>
-      <Button variant="secondary" fullWidth={false} onClick={back} disabled={busy}>‹ {editing || retrying || receiving ? 'Back' : 'Home'}</Button>
-      <strong>{review ? 'Review · ETH mainnet' : 'Ethereum · Mainnet'}</strong>
+      <Button variant="secondary" fullWidth={false} onClick={back} disabled={busy}>‹ {editing || retrying || receiving ? 'Back' : viewAccount ? 'Transfer' : 'Home'}</Button>
+      {showingPayment && !retrying ?
+        <Button variant="secondary" fullWidth={false} disabled={busy} onClick={() => {
+          setError('');
+          setToken(payment.token);
+          setViewAccount(true);
+        }}>View account</Button> :
+        <strong>{review ? 'Review · ETH mainnet' : 'Ethereum · Mainnet'}</strong>}
     </div>
     {!wallet.seed ? <span>Unlock with your password to check Ethereum.</span> :
-      review || payment ? <>
+      review || showingPayment ? <>
         {payment && <strong role={error ? 'alert' : 'status'}>{error || (retrying ? 'Retry the same transfer?' :
+          !available ? 'Saved. Connect to a server with Ethereum support.' :
+          payment.stage === 'unknown' && !canSend ? 'Unseen. Keep this transfer and check again later.' :
           payment.stage ? stages[payment.stage] : 'Saved · check status')}</strong>}
         <strong style={{fontSize:review ? 21 : 16}}>{hidden ? '••••' : value} {asset}</strong>
         <div>Recipient <span style={identifier}>{target}</span></div>
@@ -181,7 +221,7 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
             <Button disabled={busy || !canSend} onClick={() => void run(retrying ? 'retry' : 'send')}>
               {retrying ? 'Resend identical transfer' : 'Confirm and send ' + asset}
             </Button> :
-            <Button disabled={busy} onClick={() => void run(terminal ? 'done' : 'status')}>
+            <Button disabled={busy || !available} onClick={() => void run(terminal ? 'done' : 'status')}>
               {terminal ? 'Acknowledge result' : 'Check status'}
             </Button>}
           {offerRetry &&
@@ -198,12 +238,12 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
         </label>
         {token && <span>Fees are paid in ETH.</span>}
         <Button disabled={!to || !amount || busy} onClick={() => void run('review')}>Review amount and fee</Button>
-      </> : receiving && account ? <>
+      </> : receiving ? <>
         <strong>Receive {asset}</strong>
         <span>Use Ethereum mainnet only.</span>
-        <span style={identifier}>{account.address}</span>
+        <span style={identifier}>{address}</span>
         <Button onClick={() => {
-          void Promise.resolve().then(() => navigator.clipboard.writeText(account.address)).then(
+          void Promise.resolve().then(() => navigator.clipboard.writeText(address)).then(
             () => setError('Address copied.'),
             () => setError('Select the address to copy it.'),
           );
@@ -231,7 +271,7 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
         {needsGas && <span>Receive ETH first to pay network fees.</span>}
         <div style={{display:'grid',gridTemplateColumns:canSend ? '1fr 1fr' : '1fr', gap:8}}>
           {canSend && <Button disabled={busy || !balance || !!needsGas} onClick={() => setEditing(true)}>Send {asset}</Button>}
-          <Button variant="secondary" disabled={busy} onClick={() => setReceiving(true)}>Receive {asset}</Button>
+          <Button variant="secondary" disabled={busy} onClick={() => void run('receive')}>Receive {asset}</Button>
         </div>
         <div style={{display:'flex',alignItems:'center',justifyContent:'space-between'}}>
           <span>At block {account.block}</span>
@@ -243,12 +283,17 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, onB
           <span>At block {account.block}</span>
           <div>Receive ETH on Ethereum mainnet<br/><span style={identifier}>{account.address}</span></div>
           {canSend && <Button disabled={busy} onClick={() => setEditing(true)}>Send ETH</Button>}
-        </> : <span>{tokens ? 'Check ETH, USDC, USDT and DAI for account 1.' : 'Check account 1 with your wallet server.'} Excluded from the Home total.</span>}
-        <Button variant={account ? 'secondary' : 'primary'} disabled={busy} onClick={() => void run('check')}>
-          {account ? 'Refresh balance' : 'Check ETH balance'}
-        </Button>
+        </> : <>
+          <span>{viewAccount ? 'New sends are paused while the saved transfer is unresolved.' :
+            available ? 'Account 1 is excluded from the Home total.' : 'Use a server with Ethereum support to check balances.'}</span>
+          <Button variant="secondary" disabled={busy} onClick={() => void run('receive')}>Show receive address</Button>
+        </>}
+        {(available || !viewAccount) &&
+          <Button variant={account ? 'secondary' : 'primary'} disabled={busy} onClick={() => void run('check')}>
+            {!available ? 'Check saved transfer' : account ? 'Refresh balance' : 'Check ETH balance'}
+          </Button>}
       </>}
-    {busy && !payment && <span role="status">Checking Ethereum…</span>}
-    {error && !payment && <span role="alert">{error}</span>}
+    {busy && !showingPayment && <span role="status">Checking Ethereum…</span>}
+    {error && !showingPayment && <span role="alert">{error}</span>}
   </section>;
 }

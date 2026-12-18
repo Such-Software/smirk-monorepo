@@ -1,5 +1,5 @@
 /** Opening this row is local. Only the account screen can request the balance. */
-export function EthereumRow({ onOpen }: { onOpen: () => void }) {
+export function EthereumRow({ onOpen, available = true }: { onOpen: () => void; available?: boolean }) {
   return (
     <button type="button" class="smirk-eth-row" data-testid="eth-account-open"
       onClick={onOpen}>
@@ -9,7 +9,7 @@ export function EthereumRow({ onOpen }: { onOpen: () => void }) {
         <path fill="#bdc8ff" d="M14 3v14.4l6-3.4zm0 16.1V25l6-9.5z"/>
       </svg>
       <span>Ethereum<small>ETH</small></span>
-      <span>Check balance ›</span>
+      <span>{available ? 'Check balance' : 'View account'} ›</span>
     </button>
   );
 }
