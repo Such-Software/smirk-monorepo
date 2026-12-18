@@ -151,8 +151,21 @@ async function qualify() {
       await page.getByTestId('lockscreen-unlock-btn').click();
       if (restarted) {
         stage = 'reopen joined room after browser restart';
+        // The last route was an explicitly opened room. Cold unlock restores it.
+        await expect(page.getByRole('heading', { name: 'Local release room' })).toBeVisible();
+        await expect(page.getByLabel('Public message')).toHaveValue(roomDraft);
+        await expect(page.getByText(fixture.message.content, { exact: true })).toBeVisible();
+        const { roomHistory, roomMetadata } = fixture.observed;
+        stage = 'reenter Chat and explicitly select the saved room';
         await page.getByTestId('nav-tab-inbox').click();
-        await page.getByRole('button', { name: 'Messages', exact: true }).click();
+        await expect(page.getByRole('tab', { name: 'Chat', selected: true })).toBeVisible();
+        const rooms = page.getByRole('region', { name: 'Joined public rooms' });
+        const room = rooms.getByRole('button', { name: /Local release room/ });
+        await expect(room).toBeVisible();
+        // Chat must wait for an explicit room selection before reconnecting.
+        assert.equal(fixture.observed.roomHistory, roomHistory);
+        assert.equal(fixture.observed.roomMetadata, roomMetadata);
+        await room.click();
         await expect(page.getByRole('heading', {name: 'Local release room'})).toBeVisible();
         await expect(page.getByLabel('Public message')).toHaveValue(roomDraft);
         assert.equal(fixture.writes(), 0);
