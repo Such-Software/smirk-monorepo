@@ -10,6 +10,7 @@ import {
 } from '@smirk/ui';
 import { store } from '../singletons';
 import { cancelInboxItem } from '../inbox-actions';
+import type { InboxSession } from '../inbox-session';
 import { JoinedMessages } from './joined-messages';
 import { authorizeOperation, assertOperationSession } from '../operation-auth';
 import { showMessage, useActionDialogScope } from '../action-dialog';
@@ -387,6 +388,7 @@ export function PasteTipLinkScreen({
 }
 
 export function InboxRouter({
+  owner,
   wallet,
   restoreContext,
   inbox,
@@ -395,6 +397,7 @@ export function InboxRouter({
   onRefresh,
   onClaimTip,
 }: {
+  owner?: InboxSession;
   wallet: UnlockedWallet;
   restoreContext?: RestoreContext | null;
   /** Backend user UUID from `bootstrap.userId`. Required for Grin API
@@ -411,6 +414,7 @@ export function InboxRouter({
   const [actionError, setActionError] = useState<string | null>(null);
   const actionDialog = useActionDialogScope(wallet, route.current, api.getBaseUrl());
   const assertGrinReady = () => {
+    owner?.current();
     if (!restoreContext) return;
     if (restoreContext.fingerprint !== wallet.fingerprint) throw new Error('Restore context belongs to a different wallet.');
     assertRestoreAssetReady(restoreContext, api, 'grin');
@@ -506,6 +510,7 @@ export function InboxRouter({
   const section = route.current === 'inbox/grin' ? 'grin' : route.current === 'inbox/tips' ? 'tips' : 'messages';
   return (
     <InboxTab
+      {...(owner ? { claims: owner.claims } : {})}
       section={section}
       onSelect={next => void navigate(next === 'messages' ? 'inbox' : `inbox/${next}`)}
       tipError={tipError}
@@ -525,7 +530,7 @@ export function InboxRouter({
         assertGrinReady();
         await navigate('home/inbox/paste');
       }) } : {})}
-      onPasteTipLink={() => navigate('home/inbox/paste-tip')}
+      onPasteTipLink={() => { if (!owner || owner.active()) void navigate('home/inbox/paste-tip'); }}
       onOpenIncomingSign={(item) =>
         runGrinAction(() => handleOpenIncomingSign(item.slatepack, item.relayId))
       }

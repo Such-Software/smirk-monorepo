@@ -274,3 +274,22 @@ for (const [width, height] of [[320, 520], [380, 600], [1018, 723], [1600, 900]]
     }
   });
 }
+
+test('recipient acceptance clears the sent draft across navigation before the history copy finishes', async ({ page }) => {
+  await page.evaluate(() => window.__messagesHarness.pause('history-copy'));
+  await page.getByTestId('dm-recipient-input').fill('alice@home.example');
+  const text = page.getByTestId('dm-text-input');
+  await text.fill('Synthetic message');
+  await page.getByTestId('dm-send-btn').click();
+  await expect.poll(() => page.evaluate(() => window.__messagesHarness.sends.length)).toBe(1);
+  await page.getByTestId('inbox-tips-btn').click();
+  await page.getByTestId('inbox-messages-btn').click();
+  await expect(page.getByTestId('dm-recipient-input')).toHaveValue('alice@home.example');
+  await expect(text).toHaveValue('');
+  await text.fill('New text');
+  await expect(page.getByTestId('dm-send-btn')).toBeDisabled();
+  await page.evaluate(() => window.__messagesHarness.release('history-copy'));
+  await expect(page.getByTestId('dm-send-btn')).toBeEnabled();
+  await expect(text).toHaveValue('New text');
+  expect(await page.evaluate(() => window.__messagesHarness.sends.length)).toBe(1);
+});

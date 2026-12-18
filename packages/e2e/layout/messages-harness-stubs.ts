@@ -98,6 +98,8 @@ export function installHarness() {
       const rumorId = (nextId++).toString(16).padStart(64, '0');
       harness.sends.push({ from: params.identity.pubkeyHex, to: params.recipientPubkeyHex,
         text: params.text, replyToId: params.replyToId, senderNip05: params.senderNip05, rumorId });
+      params.onAccepted?.();
+      if (paused.has('history-copy')) await new Promise<void>(resolve => pending.set('history-copy', [resolve]));
       subscription?.onMessage({ id: 'sent-' + rumorId, rumorId, fromPubkeyHex: params.identity.pubkeyHex,
         fromNpub: params.identity.npub, recipientPubkeyHex: params.recipientPubkeyHex,
         text: params.text, createdAt: nextId++,

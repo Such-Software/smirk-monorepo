@@ -34,8 +34,8 @@ import {
   listNostrIdentitiesForPicker,
 } from '../nostr-vault';
 import { backendScope } from '../backend-generation';
-import { afterDmAccepted, DmComposer } from '../dm-composer';
-import { useDraft } from '../ui-drafts-hook';
+import { DmComposer } from '../dm-composer';
+import { DmDraftSession, useDmDraft } from '../dm-draft-session';
 
 const DM_EMPTY: Readonly<{ recipient: string; text: string }> = Object.freeze({ recipient: '', text: '' });
 import { nip05HomeDomain } from '../nip05';
@@ -65,16 +65,20 @@ export function MessagesRoute({ wallet }: { wallet: UnlockedWallet }) {
   const nameTasks = useRef(new Map<string, { hint?: string; at: number }>());
   const selection = useRef({ pubkey: '', generation: 0 });
   // The composer survives the popup closing on blur (ui-drafts.ts). Cleared on lock and wallet switch.
-  // The shared hook never lets a late restore overwrite text already typed, and drops a load from the previous wallet.
+  // The sender keeps the same pending operation while switching Inbox sections.
   const [selectedPubkey, setSelectedPubkey] = useState<string>('');
-  const dmDraft = useDraft<{ recipient: string; text: string }>(uiDrafts, 'dm-compose', selectedPubkey ? JSON.stringify([wallet.fingerprint,api.getBaseUrl(),selectedPubkey]) : null, DM_EMPTY);
-  const draftValue = dmDraft.value && typeof dmDraft.value.recipient === 'string' && typeof dmDraft.value.text === 'string' ? dmDraft.value : DM_EMPTY;
+  const origin = backendScope(api);
+  const dmDraft = useDmDraft(selectedPubkey ? DmDraftSession.for(wallet, uiDrafts,
+    JSON.stringify([wallet.fingerprint, origin.url, selectedPubkey]), () => {
+      try { assertOperationSession(wallet); return origin.current(); } catch { return false; }
+    }) : null);
+  const draftValue = dmDraft?.value ?? DM_EMPTY;
   const recipient = draftValue.recipient, text = draftValue.text;
-  const setRecipient = (value: string) => dmDraft.set(prev => ({ ...prev, recipient: value }));
-  const setText = (value: string) => dmDraft.set(prev => ({ ...prev, text: value }));
+  const setRecipient = (value: string) => dmDraft?.set(prev => ({ ...prev, recipient: value }));
+  const setText = (value: string) => dmDraft?.set(prev => ({ ...prev, text: value }));
   const draftAttempt = useRef<{ binding: string; attempt: DmSendAttempt } | null>(null);
   const [cooldownMs, setCooldownMs] = useState(0);
-  const [status, setStatus] = useState<'idle' | 'sending'>('idle');
+  const status = dmDraft?.sending ? 'sending' : 'idle';
   const [error, setError] = useState<string | undefined>(undefined);
   // Relay acceptance and history-copy status are distinct from a read receipt.
   const [reachNotice, setReachNotice] = useState<string | undefined>(undefined);
@@ -193,7 +197,6 @@ export function MessagesRoute({ wallet }: { wallet: UnlockedWallet }) {
     setReply(null);
     setIdentity(null);
     setReady('loading');
-    setStatus('idle');
     setError(undefined);
     setReachNotice(undefined);
     setDeliveryStatus(undefined);
@@ -353,7 +356,8 @@ export function MessagesRoute({ wallet }: { wallet: UnlockedWallet }) {
       assertOperationSession(wallet);
       if (!scope.current() || selection.current !== currentSelection) throw new Error('Messaging identity or backend changed');
     };
-    setStatus('sending');
+    const deliveryAttempt = dmDraft?.begin(draftValue);
+    if (!deliveryAttempt) return;
     setError(undefined);
     setErrorDetail(undefined);
     setReachNotice(undefined);
@@ -383,13 +387,14 @@ export function MessagesRoute({ wallet }: { wallet: UnlockedWallet }) {
       const peerKey = reply ? dmPeerKey(reply, identity.pubkeyHex) : undefined;
       const target = peerKey ? senderNames[peerKey]?.verified ?? recipient.trim() : recipient.trim();
       const sent = await sendDm(identity, target, text.trim(), caps.data?.messaging?.inbound_pow_bits ?? 0,
-        assertCurrent, { attempt, ...(reply?.rumorId ? { replyToId: reply.rumorId } : {}),
+        assertCurrent, { attempt, onAccepted: deliveryAttempt.accepted, ...(reply?.rumorId ? { replyToId: reply.rumorId } : {}),
           ...(peerKey ? { expectedRecipientPubkeyHex: peerKey } : {}),
           ...(ownName ? { senderNip05: ownName } : {}),
           ...(allowPublicRelays ? { allowPublicRelays: true } : {}) });
+      // Other providers may only report acceptance when their promise resolves.
+      deliveryAttempt.accepted();
       assertCurrent();
       draftAttempt.current = null;
-      dmDraft.set(current => afterDmAccepted(current, { recipient, text }));
       setReply(active => active === reply ? null : active);
       const delivery = describeDelivery(sent, { publicRelays: publicDmRelays(), repliesArrive: pref.enabled });
       if (delivery.kind === 'notice') setReachNotice(delivery.text); else setDeliveryStatus(delivery.text);
@@ -413,7 +418,7 @@ export function MessagesRoute({ wallet }: { wallet: UnlockedWallet }) {
         setCooldownMs(dmChatStatus(identity.pubkeyHex).retryAfterMs);
       }
     } finally {
-      if (scope.current() && selection.current === currentSelection) setStatus('idle');
+      deliveryAttempt.finish();
     }
   };
 

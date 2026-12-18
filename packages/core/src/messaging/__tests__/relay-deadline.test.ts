@@ -81,3 +81,20 @@ test('publishing the inbox list reports which relays took it', async () => {
     setMessagingProvider(previous);
   }
 });
+
+test('recipient ACK arrives before a delayed history copy, never on delivery refusal', async () => {
+  const history = Promise.withResolvers<string>();
+  const ack = Promise.withResolvers<void>();
+  const pool = { publish: ([relay]: string[]) => [relay === HOME ? history.promise : Promise.resolve('ok')] } as unknown as Pool;
+  const provider = new NostrMessagingProvider(pool, 1000);
+  let accepted = 0;
+  const send = provider.sendDm({ identity: alice, recipientPubkeyHex: bob.pubkeyHex, text: 'fixture',
+    relays: [LIVE], senderRelays: [HOME], onAccepted: () => { accepted++; ack.resolve(); } });
+  await ack.promise;
+  assert.equal(accepted, 1);
+  history.reject(Error('no sender copy'));
+  assert.equal((await send).senderCopyStored, false);
+  await assert.rejects(deadRelayPool().provider.sendDm({ identity: alice, recipientPubkeyHex: bob.pubkeyHex,
+    relays: [DEAD], text: 'fixture', onAccepted: () => { accepted++; } }), DmRelayError);
+  assert.equal(accepted, 1);
+});

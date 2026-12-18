@@ -189,6 +189,7 @@ export async function sendDm(
   /** Recheck foreground authorization after asynchronous recipient lookup. */
   assertSession?: () => void,
   options: {
+    onAccepted?: () => void;
     replyToId?: string; senderNip05?: string; expectedRecipientPubkeyHex?: string; attempt?: DmSendAttempt;
     /**
      * The user agreed to use {@link publicDmRelays} for this send: to look up
@@ -228,6 +229,7 @@ export async function sendDm(
         senderRelays,
         senderPowBits: powBits ?? 0,
         ...(assertSession ? { assertSession } : {}),
+        ...(options.onAccepted ? { onAccepted: options.onAccepted } : {}),
         ...(options.replyToId ? { replyToId: options.replyToId } : {}),
         ...(options.senderNip05 ? { senderNip05: options.senderNip05 } : {}),
       });

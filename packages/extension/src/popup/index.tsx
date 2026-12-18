@@ -295,6 +295,7 @@ import { registerLinkedSwapNavigation } from './linked-swap-navigation';
 import { readNativeSwapEntry } from './native-swap-entry';
 import { initialNativeDraftState, resetNativeDraftState, reconcileNativeDraftState, patchNativeDraftState, replaceNativeDraftState, applyNativeDraftSuggestions, sameNativeDraftScope, sameNativeContextOwner, nativeDraftSnapshotCurrent, type NativeSwapDraftScope, type NativeSwapDraftPatch, type NativeSwapDraftState, type NativeSwapContextOwner } from './native-swap-draft-state';
 import { nativeSwapBackendRelays, nativeSwapLtcFeeSuggestion } from './native-swap-defaults';
+import { InboxSession, checkedTips, TIP_CHECK_FAILED } from './inbox-session';
 import { InboxRouter, InboxPasteRouter, PasteTipLinkScreen } from './routes/inbox';
 import { linkPrimaryNostrIdentity } from './nostr-link';
 import { RefreshIconButton, ScanProgressBanner } from './routes/misc';
@@ -324,23 +325,21 @@ async function sweepStaleGrinWizards(): Promise<void> {
  * Anything in 'claimed' / 'cancelled' / 'clawed_back' is already
  * settled and doesn't belong in the Inbox.
  */
-const TIP_CHECK_FAILED = 'Some tips could not be checked. Refresh to retry.';
-
-async function fetchTipInbox(wallet?: UnlockedWallet | null): Promise<{
+async function fetchTipInbox(wallet: UnlockedWallet, owner: InboxSession): Promise<{
   tips: InboxTipItem[];
   error: string | null;
 }> {
   const [legacy, person] = await Promise.all([
-    fetchLegacyTipInbox(),
-    wallet ? fetchPersonTipInbox(wallet).catch(() => null) : Promise.resolve([] as InboxTipItem[]),
+    fetchLegacyTipInbox().catch(() => ({ tips: [], error: TIP_CHECK_FAILED })),
+    fetchPersonTipInbox(wallet, owner).catch(() => ({ tips: [], error: TIP_CHECK_FAILED })),
   ]);
-  const received = person ?? [];
+  const received = person.tips;
   const seen = new Set(received.map((t) => t.tipId));
   const tips = [...received, ...legacy.tips.filter((t) => !seen.has(t.tipId))].sort(
     (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
   );
   // A legacy-list failure must not hide gift-wrapped tips, and vice versa.
-  return { tips, error: legacy.error || person === null ? TIP_CHECK_FAILED : null };
+  return { tips, error: legacy.error || person.error ? TIP_CHECK_FAILED : null };
 }
 
 /** Tip statuses a recipient can still act on. */
@@ -355,19 +354,24 @@ const MAX_PERSON_TIPS = 50;
  * sealed key (`verifyNpubTipKey`). A forged wrap, a made-up amount, or a tip
  * the backend does not know never reaches the Inbox.
  */
-async function fetchPersonTipInbox(wallet: UnlockedWallet): Promise<InboxTipItem[]> {
+async function fetchPersonTipInbox(wallet: UnlockedWallet, owner: InboxSession) {
   const resolved = await getActiveNostrIdentityFromWallet(wallet);
-  if (!resolved.identity) return [];
+  owner.current();
+  if (!resolved.identity) return { tips: [], error: TIP_CHECK_FAILED };
   const { received } = await readNpubTips(createNostrChannelIO(resolved.identity));
+  owner.current();
   const byTip = new Map<string, typeof received>();
   for (const t of received.slice(0, MAX_PERSON_TIPS)) {
     byTip.set(t.tipId, [...(byTip.get(t.tipId) ?? []), t]);
   }
-  const rows = await Promise.all(
+  return checkedTips(
     [...byTip.entries()].map(async ([tipId, candidates]): Promise<InboxTipItem | null> => {
       const info = await api.getPublicSocialTip(tipId);
       const t = info.data;
-      if (info.error || !t || !ACTIONABLE_TIP_STATUSES.has(t.status)) return null;
+      owner.current();
+      if (info.status === 404 || info.status === 400) return null;
+      if (info.error || !t) throw Error(TIP_CHECK_FAILED);
+      if (!ACTIONABLE_TIP_STATUSES.has(t.status)) return null;
       const genuine = candidates.find((c) => verifyNpubTipKey(t.encrypted_key, c.claimKey));
       if (!genuine) return null;
       return {
@@ -384,7 +388,6 @@ async function fetchPersonTipInbox(wallet: UnlockedWallet): Promise<InboxTipItem
       };
     }),
   );
-  return rows.filter((r): r is InboxTipItem => r !== null);
 }
 
 /** Received tips from the backend list: the retired v0.2.4 targeted tips. */
@@ -508,7 +511,8 @@ function inboundToInboxItem(s: InboundSlatepack): InboxItem {
  */
 async function fetchGrinInbox(
   userId: string,
-  wallet?: UnlockedWallet | null,
+  wallet: UnlockedWallet,
+  owner: InboxSession,
 ): Promise<{ items: InboxItem[]; loading: boolean; error: string | null }> {
   if (wallet) {
     try {
@@ -516,6 +520,7 @@ async function fetchGrinInbox(
       // gift-wraps addressed to IT, not always account 0. Works on a warm resume
       // (no mnemonic) for the default identity via the cached account-0 key.
       const resolved = await getActiveNostrIdentityFromWallet(wallet);
+      owner.current();
       if (resolved.identity) {
         const channels = buildSlatepackChannels({ grin: api, userId, identity: resolved.identity });
         const { items: inbound, failures } = await readAllInboundDetailed(channels);
@@ -531,6 +536,7 @@ async function fetchGrinInbox(
       void e;
     }
   }
+  owner.current();
   const r = await api.getGrinPendingSlatepacks(userId);
   if (r.error || !r.data) {
     return { items: [], loading: false, error: r.error ?? 'Failed to load inbox' };
@@ -1380,24 +1386,33 @@ function App() {
     assertOnboardingWorkScope(scope);
   };
 
-  const [grinInbox, setGrinInbox] = useState<{
-    items: InboxItem[];
-    loading: boolean;
-    error: string | null;
-  }>({ items: [], loading: false, error: null });
-  const [tipInbox, setTipInbox] = useState<{
-    tips: InboxTipItem[];
-    error: string | null;
-  }>({ tips: [], error: null });
-  // Tips whose claim this wallet sent and proved during this session, still
-  // `claiming` until the network confirms: a claim an older version of the
-  // wallet reported by txid alone, proven on reopening. The inbox lists them
-  // as "Claim sent, confirming" rather than offering Claim again.
-  const [confirmingTipIds, setConfirmingTipIds] = useState<ReadonlySet<string>>(() => new Set());
-  const inboxTips = useMemo(
-    () => tipInbox.tips.map((t) => (confirmingTipIds.has(t.tipId) ? { ...t, confirming: true } : t)),
-    [tipInbox.tips, confirmingTipIds],
-  );
+  // Bind the user ID when authentication finishes. A new wallet render can
+  // precede the effect that drops the previous session.
+  const inboxAuth = useRef<{ bootstrap: BootstrapAuthResult; fingerprint: string; current(): boolean } | null>(null);
+  const [, redrawInbox] = useState(0);
+  const inboxWallet = walletState?.kind === 'unlocked' ? walletState.wallet : null;
+  const inboxUser = session?.bootstrap?.userId;
+  const inboxOwner = useMemo(() => {
+    const auth = inboxAuth.current;
+    const current = inboxWallet && sessionWorkCurrent(inboxWallet);
+    const generation = walletKeystore.captureSessionGeneration();
+    return new InboxSession(
+      () => !!inboxUser && !!current?.() && !!auth && inboxAuth.current === auth &&
+        auth.bootstrap === session?.bootstrap && auth.fingerprint === inboxWallet?.fingerprint &&
+        auth.current() && generation === walletKeystore.captureSessionGeneration(),
+      () => redrawInbox(n => n + 1),
+    );
+  }, [inboxWallet, inboxWallet?.fingerprint, inboxUser, sessionStartEpoch.current, api.getBackendGeneration(),
+      session?.bootstrap, walletKeystore.captureSessionGeneration(), restoreContextRef.current]);
+  useLayoutEffect(() => () => inboxOwner.retire(), [inboxOwner]);
+  const clearInbox = () => {
+    inboxOwner.retire();
+    inboxAuth.current = null;
+    redrawInbox(n => n + 1);
+  };
+  const grinInbox = inboxOwner.active() ? inboxOwner.grin : { items: [], loading: false, error: null };
+  const tipInbox = inboxOwner.active() ? inboxOwner.tips : { tips: [], error: null };
+  const inboxTips = tipInbox.tips;
 
   // Escape hatch out of the bootstrap error screen, into the backend picker.
   // That screen replaces the whole UI, so when a bootstrap fails against an
@@ -1562,6 +1577,7 @@ function App() {
         }
       }
       if (!scope.current()) return;
+      const authenticated = api.captureAuthenticatedBackend();
       // Signed in. Converge any un-swept legacy m/44' funds (in-between
       // wallets that migrated the keystore before the sweep shipped), and once
       // per wallet look, read-only, for funds at the older addresses earlier
@@ -1625,6 +1641,9 @@ function App() {
       // errored keeps its last-known number (flagged stale) instead of flashing 0.
       const merged = mergeBalancesKeepLastKnown(snap?.balances ?? null, balances);
       const failed = allAttemptedBalancesFailed(balances, visible);
+      inboxAuth.current = authenticated && {
+        bootstrap, fingerprint: wallet.fingerprint, current: () => scope.current() && authenticated.current(),
+      };
       setSession((prev) => ({
         bootstrap,
         balances: merged,
@@ -2028,74 +2047,31 @@ function App() {
     return store.subscribe((s) => apply(s.ui.theme ?? 'default'));
   }, []);
 
-  // Grin inbox poller: fetch pending slatepacks every 30 s while the
-  // popup is open and the wallet is unlocked. The poll is gated on
-  // wallet+session being ready so it never races initial auth.
-  // Refresh fires immediately on first ready-state, then on the
-  // interval; closing the popup cancels the timer (chrome.alarms picks
-  // this up at v0.4 mobile time).
-  useEffect(() => {
-    if (
-      walletState?.kind !== 'unlocked' ||
-      !session ||
-      session.error ||
-      !session.bootstrap?.userId
-    ) {
-      return undefined;
-    }
-    // Backend's Grin endpoints key by user UUID, NOT the local seed
-    // fingerprint. bootstrap.userId is the only acceptable identifier.
-    const userId = session.bootstrap.userId;
-    const current = sessionWorkCurrent(walletState.wallet);
-    let alive = true;
-    const tick = async () => {
-      if (!alive || !current()) return;
-      setGrinInbox((s) => ({ ...s, loading: true }));
-      // Fetch Grin slatepacks + received tips in parallel: both go
-      // to the same Inbox surface so a single 30s tick refreshes
-      // everything. Tip poll failure is silent (kept null in state
-      // so InboxTab still renders Grin sections normally); slatepack
-      // failure surfaces as before.
-      //
-      // Grin slatepack relay is asset-specific: skip the round-trip
-      // entirely when the user has hidden Grin. Tip poll is per-
-      // user (not per-asset) so it always runs: incoming tips for
-      // any asset, hidden or not, need to surface in the Inbox so
-      // the user can claim them.
+  // Manual refresh and background polling share the same owner and ordering.
+  const refreshGrinInbox = async () => {
+    if (!inboxWallet || !inboxUser) return;
+    await inboxOwner.refresh(async () => {
       const sess = await store.load();
-      if (!alive || !current()) return;
-      // Opt-in gating (memoized caps): skip the Grin relay round-trip when the
-      // backend runs no Grin relay OR the user hid Grin; skip the tip poll when
-      // the backend advertises no social tips. This is the main recurring-404
-      // source on a minimal backend.
-      const caps = await loadCapabilities(api);
-      if (!alive || !current()) return;
-      const grinHidden = (sess.ui.hiddenAssets ?? []).includes('grin') || restoreContextRef.current?.skippedAssets.includes('grin') === true;
-      const grinOff = grinHidden || !capAllowsGrin(caps);
-      const tipsOff = !capHasTips(caps);
-      const [nextGrin, nextTips] = await Promise.all([
-        grinOff
-          ? Promise.resolve({ items: [], loading: false, error: null })
-          : fetchGrinInbox(userId, walletState.wallet),
-        tipsOff
-          ? Promise.resolve({ tips: [], error: null })
-          : fetchTipInbox(walletState.wallet).catch(() => ({
-              tips: [],
-              error: TIP_CHECK_FAILED,
-            })),
+      inboxOwner.current();
+      const capabilities = await loadCapabilities(api);
+      inboxOwner.current();
+      const grinHidden = (sess.ui.hiddenAssets ?? []).includes('grin')
+        || restoreContextRef.current?.skippedAssets.includes('grin') === true;
+      return Promise.all([
+        grinHidden || !capAllowsGrin(capabilities)
+          ? { items: [], loading: false, error: null }
+          : fetchGrinInbox(inboxUser, inboxWallet, inboxOwner).catch(() =>
+              ({ items: [], loading: false, error: 'Could not check Grin. Refresh to retry.' })),
+        capHasTips(capabilities)
+          ? fetchTipInbox(inboxWallet, inboxOwner)
+          : { tips: [], error: null },
       ]);
-      if (!alive || !current()) return;
-      setGrinInbox(nextGrin);
-      setTipInbox(nextTips);
-    };
-    // Skips every tick once the backend refuses the session token, until the
-    // next unlock or bootstrap installs a new one (see background-poll.ts).
-    const stop = startBackgroundPoll(api, tick, 30000, { immediate: true });
-    return () => {
-      alive = false;
-      stop();
-    };
-  }, [walletState, session?.error, session?.bootstrap?.userId]);
+    });
+  };
+  useEffect(() => {
+    if (!inboxOwner.active() || session?.error) return;
+    return startBackgroundPoll(api, refreshGrinInbox, 30000, { immediate: true });
+  }, [inboxOwner, session?.error]);
 
   // Auto-poll while a chain is mid-scan. We don't want a chatty poll
   // for normal idle state (the chain advances every ~2 min for XMR/WOW,
@@ -2235,6 +2211,7 @@ function App() {
 
   // walletState.kind === 'unlocked'
   const lockHandler = async () => {
+    clearInbox();
     sessionStartEpoch.current++;
     clearRestoreContext();
     try {
@@ -2735,60 +2712,23 @@ function App() {
     session?.bootstrap?.userId
       ? refreshBalances(walletState.wallet, session.bootstrap)
       : startSession(walletState.wallet);
-  const refreshGrinInbox = async () => {
-    if (walletState.kind !== 'unlocked') return;
-    const userId = session?.bootstrap?.userId;
-    if (!userId) return;
-    setGrinInbox((s) => ({ ...s, loading: true }));
-    // Match the 30s poll loop: when Grin is hidden, skip the
-    // slatepack relay round-trip but still refresh tips.
-    const sess = await store.load();
-    const grinHidden = (sess.ui.hiddenAssets ?? []).includes('grin') || restoreContextRef.current?.skippedAssets.includes('grin') === true;
-    const [nextGrin, nextTips] = await Promise.all([
-      grinHidden
-        ? Promise.resolve({ items: [], loading: false, error: null })
-        : fetchGrinInbox(userId, walletState.wallet),
-      fetchTipInbox(walletState.wallet).catch(() => ({
-        tips: [],
-        error: TIP_CHECK_FAILED,
-      })),
-    ]);
-    setGrinInbox(nextGrin);
-    setTipInbox(nextTips);
-  };
-
-  const onClaimTipHandler = async (item: InboxTipItem) => {
-    if (walletState.kind !== 'unlocked') {
-      throw new Error('Wallet must be unlocked to claim');
-    }
-    const userId = session?.bootstrap?.userId;
-    if (!userId) throw new Error('No active session — wallet not bootstrapped');
-    // A gift-wrapped tip carries its claim key and claims exactly like a link
-    // tip. A legacy targeted tip decrypts with the wallet's BTC key instead.
-    if (restoreContextRef.current) assertRestoreAssetReady(restoreContextRef.current, api, item.assetId);
+  const onClaimTipHandler = async (item: Pick<InboxTipItem, 'tipId' | 'assetId' | 'claimKey'>) => {
+    inboxOwner.current();
+    if (!inboxUser || !inboxWallet) throw Error('Unlock the wallet to claim this tip.');
+    const restore = restoreContextRef.current ?? undefined;
+    if (restore) assertRestoreAssetReady(restore, api, item.assetId);
     const outcome = item.claimKey
-      ? await claimPublicTip(walletState.wallet, userId, item.tipId, item.claimKey, restoreContextRef.current ?? undefined)
-      : await claimSocialTip(walletState.wallet, userId, item.tipId, item.assetId, restoreContextRef.current ?? undefined);
+      ? await claimPublicTip(inboxWallet, inboxUser, item.tipId, item.claimKey, restore, undefined, inboxOwner)
+      : await claimSocialTip(inboxWallet, inboxUser, item.tipId, item.assetId, restore, inboxOwner);
+    inboxOwner.current();
     if (!outcome.ok) throw new Error(outcome.error);
-    if (outcome.confirming) {
-      // A claim sent earlier, proven now: the funds are already here and the
-      // tip stays `claiming` until the network confirms. Keep the row, as
-      // "Claim sent, confirming", so it never offers a second claim.
-      setConfirmingTipIds((s) => new Set(s).add(item.tipId));
-    } else {
-      // Optimistically drop the row from the local cache so the user
-      // gets immediate feedback that the tip is gone. Next 30s tick
-      // will re-fetch authoritatively.
-      setTipInbox((s) => ({
-        ...s,
-        tips: s.tips.filter((t) => t.tipId !== item.tipId),
-      }));
-    }
+    inboxOwner.claimed(item.tipId, outcome.confirming === true);
     // Auto-unhide the asset if the user had hidden it. Claiming money
     // is an explicit "I want to see this" signal; leaving the swept
     // funds invisible because the user hid the asset weeks ago would
     // be confusing. They can re-hide from Settings if they prefer.
     await store.update((s) => {
+      inboxOwner.current();
       if ((s.ui.hiddenAssets ?? []).includes(item.assetId)) {
         s.ui.hiddenAssets = withAssetVisibility(
           s.ui.hiddenAssets ?? [],
@@ -2798,8 +2738,8 @@ function App() {
       }
     });
     // Refresh balances so the swept funds appear in the asset row.
-    if (session?.bootstrap) {
-      void refreshBalances(walletState.wallet, session.bootstrap);
+    if (inboxOwner.active() && session?.bootstrap) {
+      void refreshBalances(inboxWallet, session.bootstrap);
     }
     return { confirming: outcome.confirming === true };
   };
@@ -2813,6 +2753,7 @@ function App() {
    * DM watch armed and the dapp bridge's backend URL pointing at it.
    */
   const dropBackendSession = async () => {
+    clearInbox();
     clearRestoreContext();
     setRestoreReview(null);
     // A session still starting against the previous backend stops here: its
@@ -3088,17 +3029,7 @@ function App() {
               smirkHandle={smirkHandle}
               onTipClaim={async (tipId, assetId) => {
                 try {
-                  const outcome = await onClaimTipHandler({
-                    tipId,
-                    assetId,
-                    // Fields below aren't read by the handler; supply
-                    // benign defaults so the InboxTipItem cast holds.
-                    amountAtomic: 0n,
-                    senderDisplay: null,
-                    fundingConfirmations: 0,
-                    confirmationsRequired: 0,
-                    createdAt: new Date().toISOString(),
-                  });
+                  const outcome = await inboxOwner.claims.run(tipId, () => onClaimTipHandler({ tipId, assetId }));
                   return { ok: true, confirming: outcome.confirming };
                 } catch (e) {
                   return {
@@ -3192,7 +3123,7 @@ function App() {
               onLoadRecoveries: async () => { const manager = await ensureNativeManager(); await manager.loadRecoveries(); },
             }} />,
           inbox: (
-            <InboxRouter
+            <InboxRouter key={inboxOwner.id} owner={inboxOwner}
               wallet={walletState.wallet}
               userId={session?.bootstrap?.userId ?? ''}
               inbox={grinInbox}
@@ -3200,7 +3131,7 @@ function App() {
               restoreContext={restoreContextRef.current}
               tips={inboxTips}
               onRefresh={refreshGrinInbox}
-              onClaimTip={async (item) => { await onClaimTipHandler(item); }}
+              onClaimTip={async (item) => { inboxOwner.assertClaim(item); await onClaimTipHandler(item); }}
             />
           ),
           feed: <FeedRoute wallet={walletState.wallet} caps={caps} />,
@@ -3216,6 +3147,7 @@ function App() {
               // the stripped cache back over it.
               onUnlocked={() => void refresh()}
               onForgetComplete={async () => {
+                clearInbox();
                 sessionStartEpoch.current++;
                 clearRestoreContext();
                 await lockWalletContexts(walletKeystore, sessionStorage);
@@ -3382,9 +3314,9 @@ function HomeRouter({
     <Button variant="secondary" onClick={() => { void navigate('home'); }}>Back</Button>
   </div>;
 
-  if (route.current === 'home/ethereum' && caps?.features.eth_account === true) {
+  if (route.current === 'home/ethereum') {
     return <EthereumAccount key={wallet.fingerprint + api.getBackendGeneration()} wallet={wallet}
-      tokens={caps.features.eth_tokens === true} transfers={caps.features.eth_transfers === true}
+      available={caps?.features.eth_account === true} tokens={caps?.features.eth_tokens === true} transfers={caps?.features.eth_transfers === true}
       hidden={balancesHidden} onBack={() => void navigate('home')} />;
   }
 
@@ -4724,8 +4656,7 @@ function HomeRouter({
         </>
       }
       footer={<>
-        {caps?.features.eth_account === true &&
-          <EthereumRow onOpen={() => void navigate('home/ethereum')} />}
+        <EthereumRow available={caps?.features.eth_account === true} onOpen={() => void navigate('home/ethereum')} />
         {session?.error ? (
           <div
             style={{

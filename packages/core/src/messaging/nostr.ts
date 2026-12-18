@@ -174,7 +174,7 @@ export class NostrMessagingProvider implements MessagingProvider {
   }
 
   async sendDm({ identity, recipientPubkeyHex, text, relays, powBits, replyToId,
-    senderNip05, senderRelays, senderPowBits, assertSession }: Parameters<MessagingProvider['sendDm']>[0]
+    senderNip05, senderRelays, senderPowBits, assertSession, onAccepted }: Parameters<MessagingProvider['sendDm']>[0]
   ): Promise<{ senderCopyStored: boolean; acceptedRelays: number; attemptedRelays: number }> {
     assertOutgoingChatText(text);
     assertSession?.();
@@ -190,6 +190,8 @@ export class NostrMessagingProvider implements MessagingProvider {
     // An acknowledgement must come from a recipient relay. A home-relay copy
     // cannot turn a rejected foreign delivery into success.
     const delivery = { acceptedRelays: await this.publish(relays, giftWrap), attemptedRelays: new Set(relays).size };
+    // A UI notification failure must never turn an accepted send into a retry.
+    try { onAccepted?.(); } catch { /* delivery is already final */ }
     if (recipientPubkeyHex === identity.pubkeyHex) return { senderCopyStored: true, ...delivery };
     if (!senderRelays?.length) return { senderCopyStored: false, ...delivery };
     try {

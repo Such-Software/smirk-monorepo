@@ -1,7 +1,7 @@
 /** Inbox navigation, shell-provided Nostr chat, Grin exchanges and social tips. */
 
 import type { ComponentChildren } from 'preact';
-import { useState } from 'preact/hooks';
+import { useLayoutEffect, useState } from 'preact/hooks';
 import { formatAmountWithTicker } from '../format';
 
 // Grin's asset id in the registry. Used for the Grin-relay rows
@@ -76,6 +76,35 @@ export interface InboxTipItem {
 
 type InboxSection = 'messages' | 'grin' | 'tips';
 
+/** One per wallet session. Keep progress when a row, section or route unmounts. */
+export class InboxClaims {
+  private readonly states = new Map<string, 'pending' | { error: string }>();
+  private readonly listeners = new Set<() => void>();
+
+  subscribe(listener: () => void) {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  get(id: string) { return this.states.get(id); }
+
+  async run<T>(id: string, claim: () => Promise<T> | T): Promise<T> {
+    if (this.states.get(id) === 'pending') throw Error('Claim in progress.');
+    this.states.set(id, 'pending');
+    this.listeners.forEach(update => update());
+    try {
+      const result = await claim();
+      this.states.delete(id);
+      return result;
+    } catch (error) {
+      this.states.set(id, { error: error instanceof Error ? error.message : 'Claim failed' });
+      throw error;
+    } finally {
+      this.listeners.forEach(update => update());
+    }
+  }
+}
+
 export interface InboxTabProps {
   section: InboxSection;
   onSelect: (section: InboxSection) => void;
@@ -88,6 +117,7 @@ export interface InboxTabProps {
    *  same 30s poll cadence as the Grin relay. Optional so platform
    *  shells that don't speak the social tips API can omit. */
   tips?: InboxTipItem[];
+  claims?: InboxClaims;
   /** True while a fetch is in flight. Renders a subtle loading hint. */
   loading?: boolean;
   /** Error string from the last Grin fetch. */
@@ -136,6 +166,10 @@ export interface InboxTabProps {
 }
 
 export function InboxTab(props: InboxTabProps) {
+  const [localClaims] = useState(() => new InboxClaims());
+  const claims = props.claims ?? localClaims;
+  const [, refresh] = useState(0);
+  useLayoutEffect(() => claims.subscribe(() => refresh(n => n + 1)), [claims]);
   const tips = props.tips ?? [];
   const tipsPending = tips.filter(
     (t) => t.fundingConfirmations < t.confirmationsRequired,
@@ -209,6 +243,7 @@ export function InboxTab(props: InboxTabProps) {
                           <TipClaimableRow
                             key={tip.tipId}
                             tip={tip}
+                            claims={claims}
                             {...(props.onClaimTip ? { onClaim: () => props.onClaimTip!(tip) } : {})}
                           />
                         ))}
@@ -435,29 +470,17 @@ function InboxRow({
 
 function TipClaimableRow({
   tip,
+  claims,
   onClaim,
 }: {
   tip: InboxTipItem;
+  claims: InboxClaims;
   onClaim?: () => Promise<void> | void;
 }) {
-  // Track in-flight claim per-row so the user gets feedback while
-  // the sweep + broadcast + confirm round-trip is happening (often
-  // 1-3 seconds for UTXO, longer for CryptoNote). Independent per
-  // tip so multiple claims can be queued without UI confusion.
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const handleClaim = async () => {
-    if (!onClaim || busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await onClaim();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Claim failed');
-    } finally {
-      setBusy(false);
-    }
-  };
+  const state = claims.get(tip.tipId);
+  const busy = state === 'pending';
+  const error = state && state !== 'pending' ? state.error : null;
+  const handleClaim = () => onClaim && claims.run(tip.tipId, onClaim).catch(() => { /* shown inline */ });
   return (
     <div
       data-testid={`tip-claimable-row-${tip.tipId}`}

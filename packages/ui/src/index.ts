@@ -202,7 +202,7 @@ export type {
   TipSubmitOutcome,
 } from './components/TipMaker';
 
-export { InboxTab } from './components/InboxTab';
+export { InboxTab, InboxClaims } from './components/InboxTab';
 export type {
   InboxTabProps,
   InboxItem,

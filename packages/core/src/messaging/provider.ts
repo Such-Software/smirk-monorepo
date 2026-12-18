@@ -38,6 +38,8 @@ export interface MessagingProvider {
     /** Separate sender-addressed copy, never the recipient envelope. */
     senderRelays?: string[];
     senderPowBits?: number;
+    /** A recipient relay accepted delivery, before the optional history copy. */
+    onAccepted?: () => void;
     /** Recheck custody before signing a separate history copy after delivery. */
     assertSession?: () => void;
   }): Promise<{ senderCopyStored: boolean; acceptedRelays?: number; attemptedRelays?: number } | void>;

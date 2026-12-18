@@ -162,22 +162,28 @@ function restoreClaimRefusal(wallet: UnlockedWallet, context: RestoreContext | u
   } catch (error) { return error instanceof Error ? error.message : 'Restore admission is unavailable.'; }
 }
 
+type ClaimScope = Readonly<{ signal: AbortSignal; current(): void }>;
+
 export async function claimSocialTip(
   wallet: UnlockedWallet,
   userId: string,
   tipId: string,
   asset: ClaimAsset,
   restoreContext?: RestoreContext,
+  documentScope?: ClaimScope,
 ): Promise<ClaimOutcome> {
   const restoreRefusal = restoreClaimRefusal(wallet, restoreContext, asset);
   if (restoreRefusal) return { ok: false, error: restoreRefusal };
   try {
-    await authorizeOperation('send', wallet, 'Claim this tip into your wallet');
+    documentScope?.current();
+    await authorizeOperation('send', wallet, 'Claim this tip into your wallet', documentScope?.signal);
   } catch (failure) {
     return { ok: false, error: failure instanceof Error ? failure.message : 'Password confirmation failed.' };
   }
   // Step 1: backend claim returns encrypted_key + tip_address.
+  documentScope?.current();
   const claim = await api.claimSocialTip(tipId);
+  documentScope?.current();
   if (claim.error || !claim.data) {
     return { ok: false, error: claim.error ?? 'Backend rejected claim' };
   }
@@ -208,14 +214,14 @@ export async function claimSocialTip(
     switch (asset) {
       case 'btc':
       case 'ltc':
-        sweep = await sweepUtxo(asset, decrypted, tip_address, wallet);
+        sweep = await sweepUtxoKey(asset, decrypted, tip_address, wallet, documentScope ? { documentScope } : {});
         break;
       case 'xmr':
       case 'wow':
-        sweep = await sweepXmrWow(asset, decrypted, tip_address, wallet, tipId, reported_sweep_txid ?? undefined);
+        sweep = await sweepXmrWow(asset, decrypted, tip_address, wallet, tipId, reported_sweep_txid ?? undefined, documentScope);
         break;
       case 'grin':
-        sweep = await sweepGrin(decrypted, wallet, userId, restoreContext);
+        sweep = await sweepGrin(decrypted, wallet, userId, restoreContext, documentScope);
         break;
     }
   } catch (e) {
@@ -235,7 +241,7 @@ export async function claimSocialTip(
   // backend reconciliation can happen later), but log so support
   // can detect the desync if it ever lands in prod. Targeted tips
   // don't race (one recipient), so we ignore the response data.
-  void (await confirmSweepWithRetry(tipId, sweep.txid, sweep.keyImages));
+  void (await confirmSweepWithRetry(tipId, sweep.txid, sweep.keyImages, documentScope));
 
   return sweep;
 }
@@ -255,6 +261,7 @@ async function confirmSweepWithRetry(
   tipId: string,
   sweepTxid: string,
   keyImages?: TipSweepKeyImage[],
+  documentScope?: ClaimScope,
 ): Promise<{ sweep_txid: string | null; status: string } | null> {
   const delays = [1_000, 3_000, 9_000];
   let lastErr: string | undefined;
@@ -262,6 +269,7 @@ async function confirmSweepWithRetry(
     if (attempt > 0) {
       await new Promise((resolve) => setTimeout(resolve, delays[attempt - 1]!));
     }
+    documentScope?.current();
     try {
       const conf = await api.confirmTipSweep(tipId, sweepTxid, keyImages);
       if (!conf.error && conf.data) return conf.data;
@@ -541,13 +549,16 @@ export async function claimPublicTip(
   documentScope?: Readonly<{signal:AbortSignal;current():void}>,
 ): Promise<ClaimOutcome> {
   try {
-    await authorizeOperation('send', wallet, 'Claim this tip into your wallet');
+    documentScope?.current();
+    await authorizeOperation('send', wallet, 'Claim this tip into your wallet', documentScope?.signal);
   } catch (failure) {
     return { ok: false, error: failure instanceof Error ? failure.message : 'Password confirmation failed.' };
   }
   // Step 1: fetch tip info (unauthenticated). Confirms the tip
   // exists, exposes asset + tip_address + ciphertext + claimability.
+  documentScope?.current();
   const info = await api.getPublicSocialTip(tipId);
+  documentScope?.current();
   if (info.status === 404 && isSmirkCashBackend()) {
     if (restoreContext) return { ok: false, error: 'This import is admitted only on the selected server. Review legacy recovery separately before claiming an old-server tip.' };
     // Not on this server: it may be a tip made by a v0.2.x wallet, which only
@@ -603,6 +614,7 @@ export async function claimPublicTip(
   if(beforeEffect){await beforeEffect();assertOperationSession(wallet);}
   documentScope?.current();
   const claim = await api.claimSocialTip(tipId);
+  documentScope?.current();
   if (claim.error || !claim.data) {
     return { ok: false, error: claim.error ?? 'Backend rejected claim' };
   }
@@ -624,7 +636,7 @@ export async function claimPublicTip(
         sweep = await sweepXmrWow(asset, decrypted, t.tip_address, wallet, tipId, earlierSweep,documentScope);
         break;
       case 'grin':
-        sweep = await sweepGrin(decrypted, wallet, userId, restoreContext);
+        sweep = await sweepGrin(decrypted, wallet, userId, restoreContext, documentScope);
         break;
     }
   } catch (e) {
@@ -645,7 +657,7 @@ export async function claimPublicTip(
   // the tip. Surface that to the caller as a distinct outcome so the UI can
   // render "swept by someone else" instead of generic success.
   // Retry via the shared helper per Finding 3.
-  const conf = await confirmSweepWithRetry(tipId, sweep.txid, sweep.keyImages);
+  const conf = await confirmSweepWithRetry(tipId, sweep.txid, sweep.keyImages, documentScope);
   if (conf?.sweep_txid && conf.sweep_txid !== sweep.txid) {
     // Race loser: backend already had a different winning sweep_txid.
     // Our own broadcast may still confirm on-chain (mempool race
@@ -1453,6 +1465,7 @@ async function sweepGrin(
   wallet: UnlockedWallet,
   userId: string,
   restoreContext?: RestoreContext,
+  documentScope?: ClaimScope,
 ): Promise<ClaimOutcome> {
   // GRINVCH1, or the legacy untagged shape for anything still in flight.
   // decodeGrinVoucher validates every field it returns, so a voucher that gets
@@ -1504,7 +1517,9 @@ async function sweepGrin(
   // serialized step) so a concurrent mint flow can't be handed the same index →
   // duplicate commitment → fund loss. A reserved index that ends up unused (e.g.
   // the sweep build/broadcast fails below) is simply skipped (harmless).
+  documentScope?.current();
   const nextChild = await overlay.reserveNextChildIndex();
+  documentScope?.current();
   const claimerPath: [number, number, number, number] = [0, 0, nextChild, 0];
 
   // Grin v5.x fee policy: `(numIn + 21·numOut + 3·numKern) × 500_000`
@@ -1577,6 +1592,7 @@ async function sweepGrin(
   // Show the swept value as pending incoming until scan confirms it on chain.
   // The claimer output's index was already reserved atomically above; do NOT
   // bump again here or it would double-advance and skip an index.
+  documentScope?.current();
   await overlay.addPending(sweepSlateId, {
     // The overlay carries a display delta as a JS number. Exact here: the
     // MAX_SAFE_INTEGER guard above already refused anything a double cannot

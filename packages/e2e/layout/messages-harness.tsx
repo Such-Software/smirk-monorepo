@@ -19,6 +19,7 @@ applyTheme(defaultTheme);
 const createdAt = new Date().toISOString();
 const item = { slateId: 'synthetic-slate', counterpartyUserId: null, amountAtomic: 1000000000n,
   slatepack: 'INVALID', createdAt, expiresAt: new Date(Date.now() + 86400000).toISOString() };
+const wallet = { fingerprint: 'fundless-ui-test' } as never;
 function InboxHarness() {
   const [section, setSection] = useState<InboxTabProps['section']>('messages');
   return <InboxTab section={section} onSelect={setSection} onRefresh={() => {}}
@@ -28,7 +29,7 @@ function InboxHarness() {
       fundingConfirmations: 3, confirmationsRequired: 1, createdAt }]}
     onPasteSlatepack={() => {}} onPasteTipLink={() => {}} onCancel={() => {}}
     onOpenIncomingSign={() => {}} onOpenIncomingFinalize={() => {}} onClaimTip={() => {}}>
-    <MessagesRoute wallet={{ fingerprint: 'fundless-ui-test' } as never} />
+    <MessagesRoute wallet={wallet} />
   </InboxTab>;
 }
 render(<InboxHarness />, document.getElementById('root')!);
