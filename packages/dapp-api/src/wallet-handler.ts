@@ -25,6 +25,7 @@ import {
   hasAssetsAuthorized,
   hasNostrAuthorized,
   hasE2eeAuthorized,
+  sameGrant,
   OriginPermission,
   OriginPermissionStore,
 } from './permissions';
@@ -39,6 +40,7 @@ import {
   ALL_ASSETS,
   APP_ENC_SCHEME,
   PROTOCOL_VERSION,
+  PAYMENT_STATUS_UNKNOWN,
   SmirkAsset,
   SmirkErrorCode,
   SmirkMethod,
@@ -74,7 +76,16 @@ export function createWalletHandler(
     }
     try {
       const result = await dispatchInner(req, origin, deps);
-      await deps.commitEffect?.();
+      try {
+        await deps.commitEffect?.();
+      } catch (error) {
+        // The document can disappear after commit. Never expose the txid to
+        // a successor or invite a second send by claiming the first failed.
+        if (req.method === 'requestPayment') return okResp(req, {
+          success: false, outcomeUnknown: true, error: PAYMENT_STATUS_UNKNOWN,
+        } as SmirkWireResponse<M>['result']);
+        throw error;
+      }
       return okResp(req, result as SmirkWireResponse<M>['result']);
     } catch (e) {
       if (e instanceof HandlerError) {
@@ -170,7 +181,7 @@ async function dispatchInner<M extends SmirkMethod>(
         grantedAt: existing?.grantedAt ?? Date.now(),
         lastUsedAt: Date.now(),
       };
-      await deps.permissions.set(next);
+      await saveGrant(deps.permissions, existing, next);
       return await deps.provider.getPublicKeys(approvedAssets);
     }
 
@@ -277,7 +288,7 @@ async function dispatchInner<M extends SmirkMethod>(
         grantedAt: existing?.grantedAt ?? Date.now(),
         lastUsedAt: Date.now(),
       };
-      await deps.permissions.set(next);
+      await saveGrant(deps.permissions, existing, next);
       // The public keys come from the signatures the wallet just produced, so
       // the answer cannot disagree with what was signed, and it does not depend
       // on the routing context having seen the unlock yet.
@@ -424,7 +435,7 @@ async function dispatchInner<M extends SmirkMethod>(
               grantedAt: Date.now(),
               lastUsedAt: Date.now(),
             };
-        await deps.permissions.set(perm);
+        await saveGrant(deps.permissions, existing, perm);
       } else {
         // else ⇒ alreadyGranted && unlocked, so `existing` is non-null.
         await touch(deps.permissions, existing!);
@@ -474,7 +485,7 @@ async function dispatchInner<M extends SmirkMethod>(
       // written into a session even if the approval UI tried.
       if (decision.grantSession) {
         const nextSession = mergeNostrSession(perm.nostrSession, decision.grantSession, nowMs);
-        await deps.permissions.set({ ...perm, ...(nextSession ? { nostrSession: nextSession } : {}), lastUsedAt: nowMs });
+        await saveGrant(deps.permissions, perm, { ...perm, ...(nextSession ? { nostrSession: nextSession } : {}), lastUsedAt: nowMs });
       } else {
         await touch(deps.permissions, perm);
       }
@@ -509,7 +520,7 @@ async function dispatchInner<M extends SmirkMethod>(
       }
       if (firstGrant) {
         // Persist the scope so subsequent derive/open skip the disclosure.
-        await deps.permissions.set({ ...perm, e2ee: true, lastUsedAt: Date.now() });
+        await saveGrant(deps.permissions, perm, { ...perm, e2ee: true, lastUsedAt: Date.now() });
       } else {
         await touch(deps.permissions, perm);
       }
@@ -590,12 +601,8 @@ async function dispatchInner<M extends SmirkMethod>(
         throw new HandlerError('INTERNAL', `Approval handler returned wrong kind: ${decision.kind}`);
       }
       if (firstCrypt) {
-        // Remember that the user has now seen what the scope covers. `set` is an
-        // upsert that preserves grantedAt, so this does not look like a re-grant.
-        // Mutually exclusive with touch(): touch rebuilds the WHOLE record from
-        // the stale `perm` snapshot, which would erase the flag we just wrote and
-        // re-prompt on every single encrypt/decrypt.
-        await deps.permissions.set({ ...perm, nostrCryptSeen: true, lastUsedAt: Date.now() });
+        // Only the original grant may remember this disclosure.
+        await saveGrant(deps.permissions, perm, { ...perm, nostrCryptSeen: true, lastUsedAt: Date.now() });
       } else {
         await touch(deps.permissions, perm);
       }
@@ -651,17 +658,23 @@ async function requireOriginPermission(
   return perm;
 }
 
-async function touch(
-  store: OriginPermissionStore,
-  perm: OriginPermission,
-): Promise<void> {
-  // Bump lastUsedAt so Settings shows the most-recent activity and
-  // a future auto-revoke-idle policy has a real timestamp to work
-  // against. Fire-and-forget: we don't want a slow storage write
-  // to slow down the request.
-  void store.set({ ...perm, lastUsedAt: Date.now() }).catch((e) => {
-    console.warn('[smirk-dapp-api] failed to touch permission:', e);
-  });
+async function saveGrant(store: OriginPermissionStore, expected: OriginPermission | null, next: OriginPermission) {
+  if (store.replaceIfCurrent) {
+    if (await store.replaceIfCurrent(expected, next)) return;
+  } else if (sameGrant(await store.get(next.origin), expected)) {
+    // Single-context adapters without a shared store.
+    await store.set(next);
+    return;
+  }
+  throw new HandlerError('NOT_CONNECTED', 'Site access changed. Connect again to continue.');
+}
+
+async function touch(store: OriginPermissionStore, perm: OriginPermission): Promise<void> {
+  // Never upsert a stale snapshot. Activity is optional, particularly
+  // after a payment whose actual outcome the page still needs to receive.
+  if (!store.replaceIfCurrent) return;
+  try { await store.replaceIfCurrent(perm, { ...perm, lastUsedAt: Date.now() }); }
+  catch { /* An activity timestamp must not turn a completed payment into a refusal. */ }
 }
 
 function normalizeAssets(assets?: SmirkAsset[]): SmirkAsset[] {

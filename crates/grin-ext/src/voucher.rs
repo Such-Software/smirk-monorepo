@@ -183,6 +183,12 @@ pub struct SweepVoucherResult {
 pub fn create_grin_voucher(
     params: &CreateVoucherParams,
 ) -> Result<CreateVoucherResult, String> {
+    let total = params.inputs.iter().try_fold(0u64, |sum, input| sum.checked_add(input.amount));
+    let required = params.voucher_amount.checked_add(params.fee)
+        .and_then(|n| n.checked_add(params.change.as_ref().map_or(0, |c| c.amount)));
+    if total.is_none() || total != required || params.voucher_amount == 0 {
+        return Err("Voucher inputs must balance its value, change and fee".into());
+    }
     // --- 1. Derive blinds for the inputs we're spending ---
     // Each input's blind comes from re-deriving via the wallet's BIP32
     // path + switch-commitment-adjusted scheme (HF2 consensus).
@@ -207,13 +213,14 @@ pub fn create_grin_voucher(
         params.voucher_amount,
         SwitchCommitmentType::Regular,
     )?;
-    // Seed-recoverable voucher output (deterministic nonce + identifier msg).
-    let (voucher_commit, voucher_proof, _) = create_recoverable_output(
-        &params.extended_private_key,
+    // A voucher belongs to its bearer. Only change should be discoverable
+    // by the sender's ordinary seed scan. Use the separate random rewind
+    // nonce provided for the voucher and omit the wallet path message.
+    let voucher_commit = crate::bulletproof::pedersen_commit(params.voucher_amount, &voucher_blind)?;
+    let voucher_proof = crate::bulletproof::bullet_proof_create(
         params.voucher_amount,
         &voucher_blind,
-        &params.voucher_path,
-        SwitchCommitmentType::Regular,
+        &params.bp_rewind_nonce,
         &params.bp_private_nonce,
     )?;
 
@@ -633,7 +640,14 @@ mod tests {
         let result = create_grin_voucher(&params).expect("create succeeds");
 
         assert_eq!(result.voucher.amount, 5_000_000_000);
-        assert!(result.change.is_some());
+        let voucher = &result.voucher;
+        let change = result.change.as_ref().unwrap();
+        assert!(crate::bulletproof::bullet_proof_verify(&voucher.commitment, &voucher.proof).unwrap());
+        assert!(crate::recovery::recover_output(&extk, &voucher.commitment, &voucher.proof).unwrap().is_none());
+        assert!(crate::recovery::recover_output(&extk, &change.commitment, &change.proof).unwrap().is_some());
+        let mut unbalanced = params.clone();
+        unbalanced.fee += 1;
+        assert!(create_grin_voucher(&unbalanced).is_err());
         assert!(!result.tx_bytes.is_empty());
         assert!(result.tx_bytes.len() > 100); // non-trivial bytes
         // Voucher blind is the secret that will be encrypted to recipient.

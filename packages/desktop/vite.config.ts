@@ -1,3 +1,4 @@
+import { writeWasmNotices } from '../extension/wasm-notices';
 import { nativeSwapProductPlugin, nativeBuildAdmissionPlugin } from '../extension/native-swap-product-plugin';
 import { defineConfig } from 'vite';
 import type { ViteDevServer } from 'vite';
@@ -101,6 +102,7 @@ const REQUIRED_DIST_ASSETS = [
   'fonts/lilita-one.ttf',
   'wasm/smirk_wasm.js',
   'wasm/smirk_wasm_bg.wasm',
+  'wasm/THIRD-PARTY-NOTICES.txt',
 ];
 
 /**
@@ -168,6 +170,7 @@ function copyAssetsForDesktop() {
       // WASM lives in the monorepo's smirk-wasm crate output.
       const wasmDest = `${distDir}/wasm`;
       mkdirSync(wasmDest, { recursive: true });
+      writeWasmNotices(wasmDest, resolve(__dirname, '../../crates/swap-core/vendor/basicswap-secp256k1'));
       try {
         copyFileSync(`${wasmPkgDir}/smirk_wasm.js`, `${wasmDest}/smirk_wasm.js`);
         copyFileSync(`${wasmPkgDir}/smirk_wasm_bg.wasm`, `${wasmDest}/smirk_wasm_bg.wasm`);

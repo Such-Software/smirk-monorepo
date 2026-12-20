@@ -135,7 +135,13 @@ describe('displayed BTC/LTC available never includes a spend the backend sees in
   });
 });
 
-describe('CryptoNote reconcile is unchanged', () => {
+describe('CryptoNote outgoing reconciliation', () => {
+  it('keeps a WOW payment through a slow block and releases it on verified evidence', () => {
+    const ki = 'ac'.repeat(32);
+    const sent = entry({asset:'wow',inputs:[ki]});
+    assert.equal(po.reconcileAfterBalanceRefresh([sent],{wow:{}},{},T0+25*MIN).length,1);
+    assert.equal(po.reconcileAfterBalanceRefresh([sent],{wow:{verifiedSpentInputs:[ki]}},{},T0+25*MIN).length,0);
+  });
   it('XMR entries still drop on verified key images and age out at their own window', () => {
     const ki = 'de'.repeat(32);
     const x = entry({ asset: 'xmr', inputs: [ki], txHash: 'ee'.repeat(32) });

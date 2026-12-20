@@ -24,7 +24,7 @@ import { bytesToHex } from '@noble/hashes/utils';
 import {
   api,
   deriveAppEncryptionKey,
-  isClaimableTipRumor,
+  isPaymentRumor,
   nostrKeySource,
   sealOpen,
   signBitcoinMessage,
@@ -50,7 +50,8 @@ import {
 /**
  * The dapp `signMessage` and `signIn` surfaces MUST NEVER produce a credential
  * the wallet's OWN server accepts. Every such proof starts with `smirk-`:
- * `POST /auth/extension` verifies a BIP-137 signature over `smirk-auth-<ts>`,
+ * `POST /auth/extension` verifies a BIP-137 signature over
+ * `smirk-auth-login-v2|<digest>` (formerly `smirk-auth-<ts>`),
  * and the legacy merge (`POST /auth/legacy-merge`, and the rotation fields of
  * `/auth/extension`) accepts `smirk-auth-rotate-v2|<api>|<key hash>|<ts>`
  * (`smirk-rotate-v1|...` on servers before `legacy_merge_v2`) as proof
@@ -271,24 +272,10 @@ export function openAppSealWithUnlocked(
   } finally { key.privateKey.fill(0); }
 }
 
-/** The refusal a page sees when it tries to read the wallet's own tip rail. */
-export const TIP_RUMOR_REFUSAL =
-  'Refusing to decrypt a Smirk tip for a website: tip messages belong to the wallet, and one can carry what is needed to claim the tip.';
+/** Never expose wallet payment messages through the website DM oracle. */
+export const PAYMENT_RUMOR_REFUSAL =
+  'Refusing to decrypt a Smirk payment for a website. Open the message in the wallet.';
 
-/**
- * NIP-07 DM crypto (NIP-44 v2 / legacy NIP-04) AS an already-resolved identity.
- * `op` selects encrypt/decrypt; `peer` is the counterparty x-only hex pubkey. The
- * caller resolves which identity the origin acts as (see {@link signNostrEventWith}).
- *
- * A decrypt that yields a claimable Smirk tip rumor is refused. Person tips
- * travel as NIP-17 gift wraps to this same key, and after its first crypt
- * prompt a granted site decrypts silently, so it could open every wrap and seal
- * addressed to the user. The claim key is sealed again inside the rumor
- * (`sealNpubTipClaimKey`), which a NIP-07 oracle cannot open; this refusal is
- * the second layer, and it also keeps tip ids, amounts and senders, and any
- * pre-release wrap with a plaintext key, away from the site. Direct messages
- * still decrypt.
- */
 export function nostrCryptWith(
   identity: NostrIdentity | null,
   op: 'encrypt' | 'decrypt',
@@ -303,6 +290,6 @@ export function nostrCryptWith(
     return scheme === 'nip04' ? nip04Encrypt(identity, peer, data) : nip44Encrypt(identity, peer, data);
   }
   const plaintext = scheme === 'nip04' ? nip04Decrypt(identity, peer, data) : nip44Decrypt(identity, peer, data);
-  if (isClaimableTipRumor(plaintext)) throw new Error(TIP_RUMOR_REFUSAL);
+  if (isPaymentRumor(plaintext)) throw new Error(PAYMENT_RUMOR_REFUSAL);
   return plaintext;
 }

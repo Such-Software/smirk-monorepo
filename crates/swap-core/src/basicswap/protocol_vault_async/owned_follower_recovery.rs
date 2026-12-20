@@ -1,5 +1,16 @@
 //! One recovery lease and actual fenced store, separate from protocol authoring.
 use super::{follower_recovery::*, state_follower_recovery as state, *};
+// Preview and execution must bind the same stored effect on every retry.
+pub(super) enum EconomicMutation {
+    ObserveDeposit,
+    Claim(Vec<u8>),
+    Swipe,
+    Refund,
+    Sweep,
+    SignSweep,
+    Dispatch(state::EffectKind),
+    Retry(state::EffectKind),
+}
 pub(super) struct Observation {
     pub(super) wallet: [u8; 32],
     pub(super) capsule: [u8; 32],
@@ -310,7 +321,8 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
             return Err(Failure::Reserved);
         }
         let chain = self.state.capsule.chain(ltc, &self.state.anchor)?;
-        self.state.capsule.verify_lock_branch(&chain)?;
+        let now = self.current()?;
+        self.state.capsule.verify_lock_branch(&chain, now)?;
         self.check_deposit(wow)?;
         let candidate = self.state.capsule.claim_started(frame)?;
         if let Some(old) = &self.state.claim {
@@ -481,7 +493,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         let mut remaining = 30;
         match kind {
             state::EffectKind::Claim => {
-                remaining = remaining.min(self.state.capsule.verify_lock_branch(&chain)?);
+                remaining = remaining.min(self.state.capsule.verify_lock_branch(&chain, checked)?);
             }
             state::EffectKind::Swipe => {
                 let unsigned = self.state.capsule.swipe_recipe(&chain)?;
@@ -547,6 +559,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
             return Err(Failure::Clock);
         }
         Ok(DispatchEnvelope {
+            local_id: self.wire_id(kind, &bytes)?,
             kind,
             digest,
             bytes,
@@ -996,6 +1009,7 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
 
 /// No serialization, clone or JS getter. Only the fixed native dispatch host consumes it.
 pub(super) struct DispatchEnvelope {
+    pub(super) local_id: String,
     pub(super) kind: state::EffectKind,
     pub(super) digest: [u8; 32],
     bytes: Vec<u8>,
@@ -1327,21 +1341,30 @@ impl<S: AsyncFencedStore, C: Context, R: CryptoRngCore> Owner<S, C, R> {
         Ok(receipt)
     }
 
-    /// Exact cached effect data only; no wire or authoring capability leaves this projection.
-    pub(super) fn effect_identity(&mut self, kind: state::EffectKind) -> Result<serde_json::Value> {
-        self.current()?;
-        let wire = self.state.wire(kind)?;
-        let digest = hex::encode(hash(wire));
-        let local = if kind == state::EffectKind::WowSweep {
-            digest.clone()
+    fn wire_id(&self, kind: state::EffectKind, wire: &[u8]) -> Result<String> {
+        if kind == state::EffectKind::WowSweep {
+            let tx = super::wow_settlement::wow_deposit_evidence::parse_transaction_for(
+                self.state.capsule.chain_pair().privacy, wire,
+            )?;
+            Ok(hex::encode(tx.hash()))
         } else {
             let tx: bitcoin::Transaction =
                 bitcoin::consensus::deserialize(wire).map_err(|_| Failure::Encoding)?;
-            tx.compute_txid().to_string()
+            Ok(tx.compute_txid().to_string())
+        }
+    }
+
+    /// Exact cached effect data only; no wire or authoring capability leaves this projection.
+    pub(super) fn economic_identity(&mut self, op: &EconomicMutation) -> Result<Option<(String, String)>> {
+        let (EconomicMutation::Dispatch(kind) | EconomicMutation::Retry(kind)) = *op else {
+            return Ok(None);
         };
-        let value = serde_json::json!({"wireDigest32":digest,"localId":local});
         self.current()?;
-        Ok(value)
+        let wire = self.state.wire(kind)?;
+        let digest = hex::encode(hash(wire));
+        let local = self.wire_id(kind, wire)?;
+        self.current()?;
+        Ok(Some((digest, local)))
     }
 }
 

@@ -341,3 +341,21 @@ fn bitcoin_preserves_fee_priority_and_refuses_dust_or_fee_exhaustion() {
     assert!(graph.refund_spend.output[0].value.to_sat() >= P2WPKH_DUST);
     assert!(graph.swipe.output[0].value.to_sat() >= P2WPKH_DUST);
 }
+
+#[test]
+fn new_swap_fees_match_signed_graph_and_preserve_historical_decoding() {
+    assert!(FeeRate::sat_per_kvb(1).is_ok());
+    assert!(FeeRate::for_new_swap(999, 101_000).is_err());
+    assert!(FeeRate::for_new_swap(1_000, 101_000).is_ok());
+    assert!(FeeRate::for_new_swap(10_000_000, 3_000_293).is_err());
+    assert!(FeeRate::for_new_swap(10_000_000, 3_000_294).is_ok());
+    for rate in [1_000, 1_013, 100_000, 6_000_000] {
+        let mut terms = public_terms();
+        terms.fee_rate = FeeRate::for_new_swap(rate, 10_000_000).unwrap();
+        let graph = Graph::build(&lock(&terms), &terms).unwrap();
+        let fee = (rate * 150).div_ceil(1_000);
+        assert_eq!(graph.refund.output[0].value.to_sat(), 10_000_000 - fee);
+        assert_eq!(graph.refund_spend.output[0].value.to_sat(), 10_000_000 - 2 * fee);
+        assert_eq!(graph.claim.output[0].value.to_sat(), 10_000_000 - fee - 12);
+    }
+}

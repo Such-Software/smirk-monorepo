@@ -2,6 +2,10 @@ import type {OriginPermissionStore} from '@such-software/smirk-dapp-api';
 /** Desktop document authority precedes every permission mutation. */
 export function documentPermissions(store:OriginPermissionStore,commit:()=>Promise<void>):OriginPermissionStore {
   return {get:origin=>store.get(origin),list:()=>store.list(),
+    ...(store.replaceIfCurrent ? {replaceIfCurrent: async (...args: Parameters<NonNullable<OriginPermissionStore['replaceIfCurrent']>>) => {
+      await commit();
+      return store.replaceIfCurrent!(...args);
+    }} : {}),
     async set(permission){await commit();await store.set(permission);},
     async remove(origin){await commit();await store.remove(origin);}};
 }

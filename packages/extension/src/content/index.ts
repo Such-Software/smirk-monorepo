@@ -2,15 +2,10 @@
  * Content-script bridge. Runs in the content-script isolated world
  * (shares the page's DOM but not its JS globals). Three jobs:
  *
- *   1. Inject the page-context script (`inject.js`) into the page so
- *      it can define `window.smirk`. Done via a `<script>` tag with
- *      a chrome-extension://...inject.js src, allowed by the
- *      manifest's `web_accessible_resources`.
- *   2. Relay page → service-worker: listen for `SMIRK_REQUEST`
- *      messages from the page (window.postMessage), forward to the
- *      service worker via chrome.runtime.sendMessage.
- *   3. Relay service-worker → page: post the response back into the
- *      page so the page-context transport can resolve its Promise.
+ *   1. Publish the page API using Firefox's object sharing API or
+ *      Chromium's packaged page script, subject to the injection policy.
+ *   2. Route page requests to the wallet's existing approval handler.
+ *   3. Return each result to its caller.
  *
  * **MV3 quirk: the SW can be evicted between request and response.**
  * chrome.runtime.sendMessage already handles re-spawning the SW per
@@ -27,28 +22,16 @@
 import {
   PROTOCOL_VERSION,
   PAYMENT_STATUS_UNKNOWN,
-  SmirkWireRequest,
-  SmirkWireResponse,
+  type SmirkPageTransport,
+  type SmirkWireRequest,
+  type SmirkWireResponse,
 } from '@such-software/smirk-dapp-api';
+import { installFirefoxProvider } from './firefox-provider';
 import { isInjectDisabled } from '../background/dapp/inject-policy';
 
-// --- Step 1: inject the page-context script (gated by user policy) ---
-//
-// document_start firing in the manifest means the page hasn't started
-// executing its own scripts yet, and we want our `<script src=...>` to
-// run BEFORE the page's modules so `window.smirk` is defined when
-// the dapp's detection code runs. Inserting into <html> works
-// pre-<head>; falls back to documentElement otherwise.
-//
-// **Fingerprinting mitigation (issue #1).** Before we inject, check
-// the user's policy. If they've disabled `window.smirk` in Settings,
-// we skip injection AND skip the message relay below. The page sees
-// no `window.smirk`, no postMessage chatter: there is nothing for a
-// page (or a third-party tracker on a page) to fingerprint against.
-// Storage read is async, so the message-relay listener install also
-// has to wait until after the policy check resolves; otherwise the
-// disabled state would still chatter on the page's message bus.
-function injectPageScript() {
+// At document_start Chromium may not have a head yet. Firefox does not
+// use a script element because its resource URL includes a stable UUID.
+function injectChromiumPageScript() {
   try {
     const url = chrome.runtime.getURL('inject.js');
     const script = document.createElement('script');
@@ -64,6 +47,27 @@ function injectPageScript() {
   }
 }
 
+// Match the Chromium page adapter's timeout. A lost reply after payment
+// approval is ambiguous and must never be presented as a safe retry.
+const firefoxTransport: SmirkPageTransport = request => new Promise(resolve => {
+  const fail = (code: 'INTERNAL' | 'TIMEOUT') => resolve({
+    type: 'SMIRK_RESPONSE', v: PROTOCOL_VERSION, id: request.id,
+    error: { code, message: request.method === 'requestPayment'
+      ? PAYMENT_STATUS_UNKNOWN : code === 'TIMEOUT' ? 'Smirk request timed out' : 'Wallet unavailable' },
+  });
+  const timer = setTimeout(() => fail('TIMEOUT'), 5 * 60 * 1000);
+  try {
+    chrome.runtime.sendMessage(request, response => {
+      clearTimeout(timer);
+      if (chrome.runtime.lastError || !response) fail('INTERNAL');
+      else resolve(response);
+    });
+  } catch {
+    clearTimeout(timer);
+    fail('INTERNAL');
+  }
+});
+
 void (async () => {
   if (await isInjectDisabled()) {
     // User has globally disabled web-API injection. Do nothing,
@@ -71,7 +75,17 @@ void (async () => {
     // observable footprint on the page in this mode.
     return;
   }
-  injectPageScript();
+  // Only inspect the scheme in the isolated world. Never hand Firefox's
+  // per-install URL to the DOM, even if its object-sharing APIs fail.
+  if (chrome.runtime.getURL('').startsWith('moz-extension:')) {
+    try {
+      installFirefoxProvider(firefoxTransport);
+    } catch {
+      console.warn('[smirk-content] Firefox provider unavailable');
+    }
+  } else {
+    injectChromiumPageScript();
+  }
   installMessageRelay();
 })();
 
@@ -105,7 +119,7 @@ function installMessageRelay(): void {
           id: data.id as number,
           error: {
             code: 'INTERNAL',
-            message: data.method === 'requestPayment' ? PAYMENT_STATUS_UNKNOWN : lastError?.message ?? 'no response from service worker',
+            message: data.method === 'requestPayment' ? PAYMENT_STATUS_UNKNOWN : 'no response from service worker',
           },
         };
         // Restrict to the page's own origin (P0 audit fix). Any

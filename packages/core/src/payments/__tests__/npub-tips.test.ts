@@ -245,3 +245,16 @@ test('npub tip: a wrap carrying a plaintext claim key is not a claimable tip', a
   const { received } = await readNpubTips(relay.ioFor(bob));
   assert.equal(received.length, 0);
 });
+
+test('a future-dated wrap cannot outrank a genuine person tip', async t => {
+  const relay = fakeRelay(), alice = generateBurnerIdentity(), bob = generateBurnerIdentity();
+  const original = sealedTip(), later = sealedTip();
+  await deliverNpubTip(relay.ioFor(alice), bob.pubkeyHex, { tipId: TIP_ID, claimKey: original.claimKey, asset:'btc', amount:5000 });
+  const now = Date.now();
+  const clock = t.mock.method(Date, 'now', () => now + 86400000);
+  await deliverNpubTip(relay.ioFor(alice), bob.pubkeyHex, { tipId: TIP_ID, claimKey: later.claimKey, asset:'btc', amount:5000 });
+  clock.mock.restore();
+  const {received} = await readNpubTips(relay.ioFor(bob));
+  assert.equal(received.length, 1);
+  assert.equal(received[0]?.claimKey, original.claimKey);
+});

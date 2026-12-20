@@ -19,6 +19,7 @@ import assert from 'node:assert/strict';
 
 import { AUTO_LOCK_MAX_MINUTES, type UnlockedWallet } from '@smirk/core';
 
+import { createLiveWalletProvider } from '../../dapp-popup/live-wallet-provider';
 import { dappPublicCacheFor } from '../dapp-public-cache';
 
 function makeWallet(): UnlockedWallet {
@@ -30,6 +31,7 @@ function makeWallet(): UnlockedWallet {
   };
   return {
     fingerprint: 'fp-test',
+    sessionSecrets: { grin: { slatepackAddress: 'grin1canonical' } },
     // No `nostr` key and no mnemonic: the warm-restore shape. Keeps the
     // fixture off the bip39 derivation path; nostrPublicKey is simply absent.
     keys: {
@@ -83,4 +85,16 @@ test('legacy negative "Never" clamps to the 24h cap, not to no-expiry', () => {
   const cache = dappPublicCacheFor(makeWallet(), -1);
   assert.equal(typeof cache.sessionExpiresAtMs, 'number');
   assert.ok(cache.sessionExpiresAtMs! >= before + AUTO_LOCK_MAX_MINUTES * 60_000);
+});
+
+test('both dapp providers use the same Grin slatepack address as Receive', async () => {
+  const wallet = makeWallet();
+  assert.equal(dappPublicCacheFor(wallet, 0).addresses.grin, 'grin1canonical');
+  assert.equal((await createLiveWalletProvider(() => wallet).getAddresses(['grin'])).grin, 'grin1canonical');
+});
+
+test('a narrow sign-in grace never substitutes the legacy Grin address', () => {
+  const wallet = makeWallet();
+  Reflect.deleteProperty(wallet, 'sessionSecrets');
+  assert.equal(dappPublicCacheFor(wallet, 0).addresses.grin, null);
 });

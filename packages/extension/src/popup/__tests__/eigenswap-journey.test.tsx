@@ -26,7 +26,7 @@ test('setup distinguishes connection, funding and possible input proof disclosur
     assert.match(setupError(reason), /may have received/);
     assert.doesNotMatch(setupError(reason), /try again|no input proofs/i);
   }
-  assert.match(setupError('eigen-commit-unconfirmed'), /Do not retry/);
+  assert.match(setupError('eigen-commit-unconfirmed'), /No Bitcoin lock was signed/);
   assert.match(setupError('eigen-setup-refused'), /Saved EigenSwaps/);
   assert.doesNotMatch(setupError('untrusted text'), /untrusted text/);
 });
@@ -297,4 +297,41 @@ test('an incomplete restored swap asks for a newer backup while temporary failur
       }
     } finally { render(null, root as unknown as Element); teardown(); }
   }
+});
+
+test('restart reattaches active execution only, keeps going after a damaged record and stops at lock',async()=>{
+ const {resumeSavedOrders}=await import('../eigenswap-journey');
+ const scope=new AbortController();
+ const resumed:string[]=[];
+ const reader={
+   list:async()=>['damaged','terminal','preview','punished','ready-to-lock','restored','live','late'],
+   read:async(id:string)=>{
+     if(id==='damaged')throw Error('unreadable');
+     return {...saved,ordinary_execution:id!=='preview',restored_execution:id==='restored',terminal:id==='terminal',stage:id};
+   },
+   resumeOrdinary:async(id:string)=>{resumed.push(id);scope.abort();},
+ } as unknown as EigenCheckpointReader;
+ assert.equal(await resumeSavedOrders(reader,scope.signal),1);
+ assert.deepEqual(resumed,['live']);
+});
+
+test('a live payout shows the fee and refund deadline and only explicit approval sends the bound request', async()=>{
+  const teardown=installMiniDom(),root=miniDocument.createElement('div');
+  const calls:string[][]=[];
+  const reader={resumeOrdinary:async(id:string,approval:string)=>{calls.push([id,approval]);return saved;}} as unknown as EigenCheckpointReader;
+  const trade={...saved,pendingSweepFeePiconero:'123000000',sweepApprovalId:'12'.repeat(32),
+    notices:['refund-emergency'],refundBlocksLeft:4,latestSafeReturnHeight:980922,
+    stayAwake:true,monitorExpiresAt:2_000_000_000,restored_execution:true};
+  try{
+    act(()=>render(h(EigenProgress,{trade,reader,preview:true}),root as unknown as Element));
+    assert.equal(buttonsByText(root,/Approve/).length,0);
+    act(()=>render(h(EigenProgress,{trade,reader}),root as unknown as Element));
+    assert.match(root.textContent,/4 Bitcoin blocks left/);
+    assert.match(root.textContent,/980922/);
+    assert.match(root.textContent,/renew monitoring/);
+    assert.match(root.textContent,/Reopen this restored swap/);
+    assert.deepEqual(calls,[]);
+    await act(async()=>{assert.ok(click(buttonsByText(root,/Approve 0.000123 XMR fee/)[0]!));});
+    assert.deepEqual(calls,[[trade.swap_id,trade.sweepApprovalId]]);
+  }finally{render(null,root as unknown as Element);teardown();}
 });

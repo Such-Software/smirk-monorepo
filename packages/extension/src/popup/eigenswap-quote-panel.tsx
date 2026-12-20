@@ -43,6 +43,8 @@ export function setupError(cause: unknown): string {
     case 'tor-not-ready':
     case 'tor-off': return quoteError(cause);
     case 'eigen-chain-source-unavailable': return 'Could not verify the wallet server’s chains. Check the server and Tor.';
+    case 'eigen-monitor-api-unavailable':
+    case 'eigen-settlement-api-unavailable': return 'This server cannot monitor and settle this swap. Update the server before funding.';
     case 'eigen-chain-profile-mismatch': return 'The server’s chains could not be verified for this network.';
     case 'backend-changed':
     case 'no-canonical-backend': return 'Check the selected wallet server before starting a swap.';
@@ -60,7 +62,8 @@ export function setupError(cause: unknown): string {
     case 'eigen-stream-after-proofs': return 'Lost contact with the maker. They may have received your input proofs.';
     case 'eigen-refused-after-proofs':
     case 'eigen-setup-aborted': return 'Setup stopped. The maker may have received your input proofs.';
-    case 'eigen-commit-unconfirmed': return 'The maker did not confirm. Do not retry. Check Saved EigenSwaps.';
+    case 'eigen-commit-unconfirmed': return 'The maker did not confirm. No Bitcoin lock was signed. Request a new quote.';
+    case 'eigen-signing-interrupted': return 'Signing was interrupted. Check Saved EigenSwaps before trying again.';
     default: return cause instanceof Error ? cause.message : 'Could not prepare the swap. Check Saved EigenSwaps before trying again.';
   }
 }
@@ -163,7 +166,7 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
     setBusy('Checking fees and terms with the maker…');
     const abort = new AbortController();
     controller.current = abort;
-    let timeout = setTimeout(() => abort.abort(), 150_000);
+    // The maker owns the decision window. Network setup must not consume it.
     const signal = abort.signal;
     let approved = false, declined = false;
     let intent: {id: string; txid: string} | undefined;
@@ -180,31 +183,36 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
             setSubmitting(yes);
             declined = !yes;
             setDecision(null);
-            setBusy(yes ? 'Checking approval for this Bitcoin lock…' : 'Canceling order…');
+            setBusy(yes ? 'Waiting for approval and maker confirmation…' : 'Canceling order…');
             resolve(yes);
           }});
         }), signed => {
           intent = signed;
-          clearTimeout(timeout);
-          timeout = setTimeout(() => abort.abort(), 120_000);
+          // A route change after signing must not abort the maker acknowledgement.
+          controller.current = null;
           setBusy('Saving recovery data before Bitcoin submission…');
         });
       setOrder(result);
+      // The route might have disappeared while the maker was confirming.
+      void reader.resumeOrdinary(result.id).catch(() => {});
     } catch (cause) {
       if (intent) {
         setUncertain(intent);
+        void reader.resumeOrdinary(intent.id).catch(() => {});
         setError('Bitcoin lock signed. Submission is uncertain. Check Saved EigenSwaps before starting another order.');
+      } else if (cause === 'eigen-commit-unconfirmed') {
+        setError(setupError(cause));
       } else if (approved) {
         setError(isOperationCanceled(cause) ? 'Password confirmation canceled.' :
           'Could not confirm the lock. Check Saved EigenSwaps before trying again.');
       } else if (declined) setError('Order canceled before signing.');
-      else if (signal.aborted) setError('Review timed out before signing. Check the quote again.');
+      else if (signal.aborted) setError('Review closed before signing. Check the quote again.');
       else if (typeof cause === 'string' && /^eigen-lock-minimum-[1-9][0-9]{0,15}$/.test(cause)) {
         setError('This lock needs at least ' + cause.slice('eigen-lock-minimum-'.length) + ' sat in fees. Your fee is unchanged.');
       } else setError(setupError(cause));
     } finally {
       setSubmitting(false);
-      clearTimeout(timeout);
+
       controller.current = null;
       setDecision(null);
       setBusy('');
@@ -227,13 +235,13 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
       </form> : submitting ? null : order || uncertain ? <>
         {uncertain && <p>Swap ID<code>{uncertain.id}</code>Bitcoin lock<code>{uncertain.txid}</code></p>}
         {order && <>
-          {status?.trade && <EigenProgress trade={status.trade}/>}
+          {status?.trade && <EigenProgress trade={status.trade} reader={reader}/>}
           {!status?.trade && !status?.error && <p role="status">Bitcoin lock submitted. Checking the saved swap…</p>}
           {status?.error && <p role="alert">{status.error}</p>}
           <details><summary>Transaction details</summary>
             <p>Swap ID<code>{order.id}</code>Bitcoin lock<code>{order.txid}</code>Maker<code>{quote.makerPeer}</code></p>
           </details>
-          <p>After a restart, open Saved EigenSwaps and select {order.id.slice(0, 8)}…{order.id.slice(-4)}.</p>
+          <p>After restarting, unlock and check Saved EigenSwaps for {order.id.slice(0, 8)}…{order.id.slice(-4)}.</p>
         </>}
         {onSaved && <button type="button" onClick={onSaved}>Open saved swaps</button>}
       </> : decision && network ? <EigenReview terms={decision.terms} network={network} maker={quote.makerPeer} decide={decision.resolve}/>

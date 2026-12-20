@@ -10,14 +10,16 @@
  * Runs the real ThorchainSwap against the recorded mainnet fixture.
  */
 import './_chrome-stub';
+import { swapDepositDraft } from '../swap-handoff';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { ThorchainSwap, type SwapError } from '@smirk/swap';
-import { api, invalidateCapabilities, type BackendCapabilities } from '@smirk/core';
+import { api, invalidateCapabilities, type BackendCapabilities, type PendingOutgoingContext } from '@smirk/core';
 
 import {
   MAX_REQUOTE_DRIFT_BPS,
+  checkMemoDeposit,
   confirmThorchainSwap,
   thorchainGatewayHost,
   thorchainQuoteSummary,
@@ -245,5 +247,22 @@ test('Confirm goes ahead within the drift bound, and with a better market', asyn
     assert.equal(sw.depositAddress, MAIN.inbound_addresses[0].address);
     assert.equal(BigInt(sw.toAmountEstimateAtomic), (SHOWN_OUT * BigInt(10_000 + drift)) / 10_000n, `drift ${drift}`);
     assert.ok(sw.memo?.startsWith(`=:l:${LTC_DEST}:`));
+  }
+});
+
+test('the approved THORChain memo survives a restored Send draft and cannot be changed or dropped', async () => {
+  const { swap } = market(0);
+  const quote = await indicative(swap);
+  const trade = await confirmThorchainSwap({ swap, quote, toAddress: LTC_DEST, ownAddress: () => undefined });
+  const restored = JSON.parse(JSON.stringify(swapDepositDraft(trade, NOW).fields));
+  const ctx = restored.pendingContext as Extract<PendingOutgoingContext, { kind: 'swap-deposit' }>;
+  const args = {
+    swap: market(0).swap,
+    seed: restored.pendingContextSeed,
+    fields: { fromAssetId: 'btc', toAddress: trade.depositAddress, amountAtomic: BigInt(trade.fromAmountAtomic), sweep: false },
+  };
+  assert.deepEqual(await checkMemoDeposit({ ...args, ctx }), { kind: 'send-with-memo', memo: trade.memo });
+  for (const memo of [undefined, '', `=:l:${LTC_DEST}:1`, `=:l:${LTC_DEST}/refund:1212699958`]) {
+    assert.equal((await checkMemoDeposit({ ...args, ctx: { ...ctx, memo } })).kind, 'refuse');
   }
 });

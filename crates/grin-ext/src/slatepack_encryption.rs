@@ -17,10 +17,8 @@
 //!   payload : ...      (the actual inner slate)
 //! ```
 //!
-//! For now we always emit an **empty metadata block** (length 2, opt_flags
-//! 0: the bytes `00 00 00 02 00 00`). This is compatible with `grin-wallet`'s
-//! decoder, which sees zero senders + zero recipients and then the payload.
-//! Populating the metadata with sender/recipient info is a follow-up.
+//! The encrypted metadata carries the optional sender. The outer envelope
+//! never exposes that address on newly encrypted packets.
 
 use age::x25519::{Identity as AgeIdentity, Recipient as AgeRecipient};
 use bech32::{ToBase32, Variant};
@@ -32,9 +30,6 @@ use x25519_dalek::{PublicKey as XPublicKey, StaticSecret as XSecret};
 use crate::slatepack::SlatepackBin;
 use crate::slatepack::SlatepackMode;
 use crate::slatepack::SlatepackVersion;
-
-/// Empty metadata block: `meta_len: u32 BE = 2 || opt_flags: u16 BE = 0`.
-const EMPTY_META: [u8; 6] = [0, 0, 0, 2, 0, 0];
 
 /// Convert a 32-byte ed25519 public key (the raw bytes inside a slatepack
 /// address) to its X25519 counterpart, then bech32-encode for `age`.
@@ -138,77 +133,75 @@ pub fn encrypt_to_recipient(
     payload: &[u8],
     recipient_ed25519_pub: &[u8; 32],
 ) -> Result<Vec<u8>, String> {
-    let recipient_str = ed25519_pub_to_age_recipient(recipient_ed25519_pub)?;
-    let recipient: AgeRecipient = recipient_str
-        .parse()
-        .map_err(|e| format!("parse age recipient: {e}"))?;
-
-    // Build the inner plaintext: [empty meta block] || payload.
-    let mut to_encrypt = Vec::with_capacity(EMPTY_META.len() + payload.len());
-    to_encrypt.extend_from_slice(&EMPTY_META);
-    to_encrypt.extend_from_slice(payload);
-
-    let encryptor =
-        age::Encryptor::with_recipients(
-            vec![Box::new(recipient) as Box<dyn age::Recipient + Send>],
-        )
-        .ok_or_else(|| "no recipients (impossible: we just constructed one)".to_string())?;
-    let mut encrypted = Vec::new();
-    let mut writer = encryptor
-        .wrap_output(&mut encrypted)
-        .map_err(|e| format!("age wrap_output: {e}"))?;
-    writer
-        .write_all(&to_encrypt)
-        .map_err(|e| format!("age write_all: {e}"))?;
-    writer.finish().map_err(|e| format!("age finish: {e}"))?;
-
-    Ok(encrypted)
+    encrypt_with_sender(payload, None, recipient_ed25519_pub)
 }
 
-/// Decrypt an age-encrypted payload using the recipient's 32-byte ed25519
-/// secret seed.
-///
-/// Returns just the inner payload bytes; the metadata header is stripped.
+fn validate_address(address: &str) -> Result<(), String> {
+    let (public, _) = crate::slatepack_address_to_pubkey(address)?;
+    ed25519_dalek::VerifyingKey::from_bytes(&public)
+        .map_err(|_| "invalid slatepack metadata public key".to_string())?;
+    Ok(())
+}
+
+fn encrypt_with_sender(
+    payload: &[u8],
+    sender: Option<&str>,
+    recipient: &[u8; 32],
+) -> Result<Vec<u8>, String> {
+    // grin-wallet SlatepackEncMetadataBin length excludes the four-byte
+    // prefix. Bit 0 announces a u8-length-prefixed bech32 address.
+    let mut meta = Vec::from(u16::from(sender.is_some()).to_be_bytes());
+    if let Some(address) = sender {
+        validate_address(address)?;
+        meta.push(u8::try_from(address.len()).map_err(|_| "slatepack sender too long")?);
+        meta.extend_from_slice(address.as_bytes());
+    }
+    let mut framed = Vec::from((meta.len() as u32).to_be_bytes());
+    framed.extend_from_slice(&meta);
+    framed.extend_from_slice(payload);
+    age_seal(&framed, recipient)
+}
+
+fn read_address(meta: &mut &[u8]) -> Result<String, String> {
+    let (&len, rest) = meta.split_first().ok_or("missing metadata address length")?;
+    let (bytes, rest) = rest
+        .split_at_checked(usize::from(len))
+        .ok_or("truncated metadata address")?;
+    let address = std::str::from_utf8(bytes).map_err(|_| "invalid metadata address")?;
+    validate_address(address)?;
+    *meta = rest;
+    Ok(address.to_owned())
+}
+
+fn parse_decrypted(framed: &[u8]) -> Result<(Vec<u8>, Option<String>), String> {
+    let (len, body) = framed.split_first_chunk().ok_or("missing metadata length")?;
+    let (meta, payload) = body
+        .split_at_checked(u32::from_be_bytes(*len) as usize)
+        .ok_or("metadata exceeds decrypted payload")?;
+    let (flags, mut fields) = meta.split_first_chunk().ok_or("missing metadata flags")?;
+    let flags = u16::from_be_bytes(*flags);
+    let sender = if flags & 1 != 0 {
+        Some(read_address(&mut fields)?)
+    } else {
+        None
+    };
+    if flags & 2 != 0 {
+        let (count, rest) = fields.split_first_chunk().ok_or("missing recipient count")?;
+        fields = rest;
+        for _ in 0..u16::from_be_bytes(*count) {
+            read_address(&mut fields)?;
+        }
+    }
+    // Any future fields are bounded by the declared metadata size.
+    Ok((payload.to_vec(), sender))
+}
+
+/// Decrypt a framed payload, discarding its metadata.
 pub fn decrypt_with_secret(
     encrypted_payload: &[u8],
     ed25519_secret: &[u8; 32],
 ) -> Result<Vec<u8>, String> {
-    let identity = ed25519_secret_to_age_identity(ed25519_secret)?;
-
-    let decryptor =
-        age::Decryptor::new(encrypted_payload).map_err(|e| format!("age::Decryptor::new: {e}"))?;
-    let recipients_decryptor = match decryptor {
-        age::Decryptor::Recipients(d) => d,
-        age::Decryptor::Passphrase(_) => {
-            return Err("expected recipients-mode age stream, got passphrase mode".to_string())
-        }
-    };
-
-    let mut decrypted = Vec::new();
-    let mut reader = recipients_decryptor
-        .decrypt(std::iter::once(&identity as &dyn age::Identity))
-        .map_err(|e| format!("age decrypt: {e}"))?;
-    reader
-        .read_to_end(&mut decrypted)
-        .map_err(|e| format!("age read_to_end: {e}"))?;
-
-    // Strip the metadata block.
-    if decrypted.len() < 4 {
-        return Err(format!(
-            "decrypted payload too short ({} bytes)",
-            decrypted.len()
-        ));
-    }
-    let mut meta_len_bytes = [0u8; 4];
-    meta_len_bytes.copy_from_slice(&decrypted[0..4]);
-    let meta_len = u32::from_be_bytes(meta_len_bytes) as usize;
-    if decrypted.len() < 4 + meta_len {
-        return Err(format!(
-            "metadata length {meta_len} exceeds decrypted payload size ({})",
-            decrypted.len()
-        ));
-    }
-    Ok(decrypted[4 + meta_len..].to_vec())
+    parse_decrypted(&age_open(encrypted_payload, ed25519_secret)?).map(|(payload, _)| payload)
 }
 
 /// Build a complete encrypted-mode SlatepackBin from a payload + recipient.
@@ -217,11 +210,11 @@ pub fn pack_encrypted(
     sender: Option<String>,
     recipient_ed25519_pub: &[u8; 32],
 ) -> Result<SlatepackBin, String> {
-    let encrypted_payload = encrypt_to_recipient(payload, recipient_ed25519_pub)?;
+    let encrypted_payload = encrypt_with_sender(payload, sender.as_deref(), recipient_ed25519_pub)?;
     Ok(SlatepackBin {
         version: SlatepackVersion::V1_0,
         mode: SlatepackMode::Encrypted,
-        sender,
+        sender: None,
         payload: encrypted_payload,
     })
 }
@@ -231,12 +224,27 @@ pub fn pack_encrypted(
 ///
 /// Errors if `bin.mode` is not `Encrypted`.
 pub fn unpack_encrypted(bin: &SlatepackBin, ed25519_secret: &[u8; 32]) -> Result<Vec<u8>, String> {
-    match bin.mode {
-        SlatepackMode::Encrypted => decrypt_with_secret(&bin.payload, ed25519_secret),
-        SlatepackMode::Plain => {
-            Err("slatepack is plaintext-mode; no decryption needed".to_string())
+    unpack_encrypted_with_sender(bin, ed25519_secret).map(|(payload, _)| payload)
+}
+
+/// Recover the peer's reply address alongside the slate. A reply address
+/// alone does not authenticate the sender.
+pub fn unpack_encrypted_with_sender(
+    bin: &SlatepackBin,
+    ed25519_secret: &[u8; 32],
+) -> Result<(Vec<u8>, Option<String>), String> {
+    if bin.mode != SlatepackMode::Encrypted {
+        return Err("slatepack is plaintext-mode; no decryption needed".to_string());
+    }
+    let (payload, sender) = parse_decrypted(&age_open(&bin.payload, ed25519_secret)?)?;
+    // Earlier Smirk versions placed the address only in the outer header.
+    if let Some(legacy) = &bin.sender {
+        validate_address(legacy)?;
+        if sender.as_ref().is_some_and(|inner| inner != legacy) {
+            return Err("conflicting slatepack sender addresses".to_string());
         }
     }
+    Ok((payload, sender.or_else(|| bin.sender.clone())))
 }
 
 #[cfg(test)]
@@ -379,15 +387,34 @@ mod tests {
     fn pack_unpack_round_trip() {
         let (sk, pk) = keypair_from_seed(&[99u8; 32]);
         let payload = b"end-to-end encrypted slatepack payload".to_vec();
-        let sender =
-            Some("grin1senderaddrxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx".to_string());
+        let sender = Some(bech32::encode("grin", pk.to_base32(), Variant::Bech32).unwrap());
 
         let bin = pack_encrypted(&payload, sender.clone(), &pk).expect("pack");
         assert_eq!(bin.mode, SlatepackMode::Encrypted);
-        assert_eq!(bin.sender, sender);
-
-        let recovered = unpack_encrypted(&bin, &sk).expect("unpack");
+        assert_eq!(bin.sender, None);
+        let (recovered, peer) = unpack_encrypted_with_sender(&bin, &sk).expect("unpack");
         assert_eq!(recovered, payload);
+        assert_eq!(peer, sender);
+
+        let mut legacy = pack_encrypted(&payload, None, &pk).unwrap();
+        legacy.sender = sender.clone();
+        assert_eq!(unpack_encrypted_with_sender(&legacy, &sk).unwrap().1, sender);
+        let mut conflict = bin;
+        conflict.sender = Some(bech32::encode("tgrin", pk.to_base32(), Variant::Bech32).unwrap());
+        assert!(unpack_encrypted_with_sender(&conflict, &sk).is_err());
+    }
+
+    #[test]
+    fn metadata_fields_cannot_read_into_the_slate() {
+        for bytes in [
+            &[0xff, 0xff, 0xff, 0xff][..],
+            &[0, 0, 0, 1, 0, 0],
+            &[0, 0, 0, 3, 0, 1, 1, 65],
+            &[0, 0, 0, 4, 0, 2, 0, 1, 1, 65],
+        ] {
+            assert!(parse_decrypted(bytes).is_err());
+        }
+        assert_eq!(parse_decrypted(&[0, 0, 0, 3, 0, 4, 42, 7]).unwrap(), (vec![7], None));
     }
 
     #[test]

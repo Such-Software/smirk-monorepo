@@ -41,7 +41,7 @@ test('the rumor of a tip wrap is refused, sealed claim key or not', () => {
   for (const payload of shapes) {
     const wrap = wrapPayment(alice, bob.pubkeyHex, payload);
     const rumor = openAsSite(bob, wrap);
-    assert.throws(rumor, /Refusing to decrypt a Smirk tip/);
+    assert.throws(rumor, /Refusing to decrypt a Smirk payment/);
   }
 });
 
@@ -60,4 +60,17 @@ test('a direct message that merely mentions a tip is not mistaken for one', () =
   const text = JSON.stringify({ type: 'note', tipId: TIP_ID });
   const wrap = wrapDm(alice.privateKey, { publicKey: bob.pubkeyHex }, text);
   assert.equal((JSON.parse(openAsSite(bob, wrap)()) as { content: string }).content, text);
+});
+
+test('all Grin exchange roles and informational tips are private to the wallet', () => {
+  const alice = generateBurnerIdentity();
+  const bob = generateBurnerIdentity();
+  for (const role of ['offer', 'response', 'cancel', 'finalize'] as const) {
+    const wrap = wrapPayment(alice, bob.pubkeyHex, {
+      type: 'grin-slatepack', v: 1, role, slateId: TIP_ID, slatepack: 'test-only',
+    });
+    assert.throws(openAsSite(bob, wrap), /Refusing to decrypt a Smirk payment/);
+  }
+  const tip = wrapPayment(alice, bob.pubkeyHex, { type: 'tip', v: 1, asset: 'btc', amount: 1 });
+  assert.throws(openAsSite(bob, tip), /Refusing to decrypt a Smirk payment/);
 });

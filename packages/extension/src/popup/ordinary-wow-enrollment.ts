@@ -33,7 +33,8 @@ export async function enterOrdinaryPrivacySpend(wallet: UnlockedWallet, asset:Na
     try { admission = await gate.enter(wallet, signal); }
     catch (error) {
       current();
-      if (!(error instanceof WowLedgerRefusal) || error.cause !== 'ledger_enrollment_required') throw error;
+      if (!(error instanceof WowLedgerRefusal) ||
+          (error.cause !== 'ledger_enrollment_required' && error.cause !== 'installation_incomplete')) throw error;
       await walletKeystore.installPrivacySpendLedger(wallet,asset,signal); current();
       admission = await gate.enter(wallet, signal);
       current();

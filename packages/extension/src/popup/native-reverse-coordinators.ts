@@ -105,14 +105,35 @@ export class NativeReverseMakerCoordinator extends ReverseCoordinatorBase<OwnedI
   return this.run(async()=>{const frame=await this.#owner.prepareOfferOnce(recipient);try{this.check();this.cache('offer',copyReverseFrame(frame,'offer',this.check()));this.offerExpiresAt=Math.min(frame.semanticDeadline,frame.transportExpiresAt);this.phase='offer-prepared';}finally{frame.wire.fill(0);}});}
  publishOffer():Promise<void>{this.require('offer-prepared','awaiting-connect');return this.publishFrame('offer','awaiting-connect');}
  override listen():void{this.require('awaiting-connect','awaiting-intent');super.listen();}
+ readonly #rejected=new Set<string>();
+ #inspectionPhase='';
+ protected override beginListen(limited:boolean):void{
+  // Only an explicit listen after stopping an exhausted subscription can
+  // rearm it. Discard the incomplete candidate set and inspect again.
+  if(limited)this.clearCandidates();
+  this.#inspections=0;this.#ingressBytes=0;
+ }
  protected override receiveFrame(raw:Uint8Array):void{
   if(!['awaiting-connect','awaiting-intent'].includes(this.phase))return;
-  if(!(raw instanceof Uint8Array)||!raw.length||raw.length>72*1024)return;if(this.#inspections>=128||this.#ingressBytes+raw.length>4*1024*1024){this.markLimited();return;}this.#inspections++;this.#ingressBytes+=raw.length;const wire=input(raw);let retained=false;
-  try{const digest32=reverseHash(wire),now=this.check();
+  if(!(raw instanceof Uint8Array)||!raw.length||raw.length>72*1024)return;
+  if(this.#inspectionPhase!==this.phase){
+   this.#inspectionPhase=this.phase;this.#rejected.clear();this.#inspections=0;this.#ingressBytes=0;
+  }
+  const digest32=reverseHash(raw);
+  if(this.#rejected.has(digest32)||this.#connects.has(digest32)||this.#intents.has(digest32))return;
+  if(this.#inspections>=128||this.#ingressBytes+raw.length>4*1024*1024){this.markLimited();return;}
+  this.#inspections++;this.#ingressBytes+=raw.length;
+  const wire=input(raw);let retained=false;
+  try{const now=this.check();
    if(this.phase==='awaiting-connect'){const row=connection(this.#owner.inspectConnect(wire),digest32,now);this.check();if(reverseHash(wire)!==digest32)return reverseRefuse('candidate');
     if(!this.#connects.has(digest32)){if(this.#connects.size>=8||this.#bytes+wire.length>1024*1024){this.markLimited();return;}this.#connects.set(digest32,{...row,wire});this.#bytes+=wire.length;retained=true;}}
    else{const row=intent(this.#owner.inspectIntent(wire),digest32,now);this.check();if(reverseHash(wire)!==digest32)return reverseRefuse('candidate');
     if(!this.#intents.has(digest32)){if(this.#intents.size>=8||this.#bytes+wire.length>1024*1024){this.markLimited();return;}this.#intents.set(digest32,{...row,wire});this.#bytes+=wire.length;retained=true;}}
+  }catch(error){
+   // Keep a bounded digest cache so relay history replay does not immediately
+   // consume the next listen. Never retain invalid wire data.
+   if(this.#rejected.size>=256)this.#rejected.delete(this.#rejected.values().next().value!);
+   this.#rejected.add(digest32);throw error;
   }finally{if(!retained)wire.fill(0);}
  }
  answerConnect(digest32:string):Promise<void>{this.require('awaiting-connect');if(this.inboxLimited)return Promise.reject(new NativeReverseRefusal('bounds'));const row=this.#connects.get(digest32);if(!row)return Promise.reject(new NativeReverseRefusal('candidate'));

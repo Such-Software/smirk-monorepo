@@ -86,6 +86,7 @@ export function PremiumPurchase({
 
   const planId = plan?.id;
   const [railIdx, setRailIdx] = useState(0);
+  const [loaded, setLoaded] = useState(false);
   const [pending, setPending] = useState<PendingPremiumInvoice | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ tone: 'info' | 'error'; text: string } | null>(null);
@@ -102,9 +103,18 @@ export function PremiumPurchase({
 
   useEffect(() => {
     let cancelled = false;
+    setLoaded(false);
+    setPending(null);
     void loadPendingPremium(fingerprint).then((p) => {
       if (cancelled) return;
-      setPending(isPendingRedeemable(p, apiBase, Date.now()) ? p : null);
+      if (p && !isPendingRedeemable(p, apiBase, Date.now())) {
+        setMessage({ tone: 'error', text: 'A saved invoice needs its original server and the correct device time.' });
+        return;
+      }
+      setPending(p);
+      setLoaded(true);
+    }).catch(() => {
+      if (!cancelled) setMessage({ tone: 'error', text: 'Cannot read saved invoices. Reopen the wallet before paying.' });
     });
     return () => {
       cancelled = true;
@@ -114,7 +124,7 @@ export function PremiumPurchase({
 
   const pay = async () => {
     const rail = rails[railIdx];
-    if (!planId || !rail) return;
+    if (!loaded || pending || busy || !planId || !rail) return;
     setBusy(true);
     setMessage(null);
     try {
@@ -133,7 +143,15 @@ export function PremiumPurchase({
         createdAt: Date.now(),
       };
       // Remember it BEFORE opening the checkout: opening a tab closes this popup.
-      await savePendingPremium(fingerprint, p);
+      assertDialogCurrent();
+      try {
+        await savePendingPremium(fingerprint, p);
+      } catch {
+        setMessage({ tone: 'error', text: 'Could not save the invoice. Checkout stayed closed. Reopen the wallet to check.' });
+        setLoaded(false);
+        return;
+      }
+      assertDialogCurrent();
       setPending(p);
       // Payable from this wallet: offer Send rather than leaving for a page
       // whose wallet button cannot reach Smirk.
@@ -154,9 +172,10 @@ export function PremiumPurchase({
     if (!automatic) setMessage(null);
     try {
       const r = await api.activatePremium(pending.invoiceId);
+      assertDialogCurrent();
       setLastChecked(Date.now());
       if (r.data?.active) {
-        await clearPendingPremium(fingerprint);
+        await clearPendingPremium(fingerprint, pending);
         setPending(null);
         setMessage({ tone: 'info', text: 'Premium is active. You can post now.' });
         onActivated();
@@ -212,11 +231,22 @@ export function PremiumPurchase({
   };
 
   const abandon = async () => {
-    await clearPendingPremium(fingerprint);
-    setPending(null);
-    setMessage(null);
-    setAuto('running');
-    setLastChecked(null);
+    if (!pending || checking.current || busy) return;
+    setBusy(true);
+    try {
+      if (!await confirmAction('Forget this invoice? If you already paid, keep it and use Check now to activate Premium.', actionDialog.signal)) return;
+      assertDialogCurrent();
+      if (checking.current) throw new Error('Check in progress.');
+      await clearPendingPremium(fingerprint, pending);
+      setPending(null);
+      setMessage(null);
+      setAuto('running');
+      setLastChecked(null);
+    } catch {
+      setMessage({ tone: 'error', text: 'Could not forget this invoice. Reopen the wallet to check its status.' });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const autoStatus =
@@ -330,7 +360,7 @@ export function PremiumPurchase({
             <button
               type="button"
               data-testid="premium-buy"
-              disabled={busy || !planId}
+              disabled={busy || !loaded || !planId}
               onClick={() => void pay()}
               style={button(!busy && !!planId)}
             >

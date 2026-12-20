@@ -9,13 +9,14 @@ import { assertOperationSession, authorizeOperation } from '../operation-auth';
 import { storage } from '../singletons';
 
 const stages = {
-  unknown: 'Unseen. Wait or retry the same transfer.',
+  unknown: 'Unseen. Check fees and retry only this transfer.',
   pending: 'Pending on Ethereum',
   included: 'Included · awaiting finality',
   reverted: 'Reverted · awaiting finality',
   finalized: 'Transfer finalized',
   failed: 'Transfer failed · fee charged',
-  nonce_used: 'Nonce used. Check your history before sending again.',
+  nonce_used: 'Missing receipt. Check with another Ethereum server.',
+  receipt_missing: 'Missing receipt. Check with another Ethereum server.',
 };
 type Action = 'receive' | 'check' | 'review' | 'send' | 'status' | 'retry' | 'done';
 
@@ -134,7 +135,7 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, ava
           const saved = await payments.resume();
           if (!saved) throw Error('No saved transfer.');
           setPayment(saved);
-          if (refused) setError('Server refused this attempt. Check status later.');
+          if (refused) setError('Relay refused. Check your ETH balance and fees before retrying.');
         } finally {
           setEditing(false);
           setRetrying(false);
@@ -159,7 +160,7 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, ava
     }
   }
 
-  const terminal = payment?.stage === 'finalized' || payment?.stage === 'failed' || payment?.stage === 'nonce_used';
+  const terminal = payment?.stage === 'finalized' || payment?.stage === 'failed';
   const showingPayment = !!payment && !viewAccount;
   const selected = showingPayment ? payment.token : review ? review.transaction.token : token;
   const asset = selected ?? 'ETH';
@@ -194,7 +195,7 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, ava
   const target = review?.transaction.to ?? payment?.to;
   const value = review ? formatEth(review.transaction.value, review.transaction.token) : payment?.amount;
   const limit = review ? formatEth(review.networkFeeLimit) : payment?.limit;
-  return <section style={{display:'grid', gap:payment || review ? 7 : 12, fontSize:16, overflowWrap:'anywhere', minWidth:0, maxWidth:500, margin:'0 auto'}}>
+  return <section style={{display:'grid', gap:payment || review ? 5 : 12, lineHeight:1.25, fontSize:16, overflowWrap:'anywhere', minWidth:0, maxWidth:500, margin:'0 auto'}}>
     <div style={{display:'flex', alignItems:'center', gap:10}}>
       <Button variant="secondary" fullWidth={false} onClick={back} disabled={busy}>‹ {editing || retrying || receiving ? 'Back' : viewAccount ? 'Transfer' : 'Home'}</Button>
       {showingPayment && !retrying ?
@@ -208,8 +209,8 @@ export function EthereumAccount({ wallet, hidden, transfers, tokens = false, ava
     {!wallet.seed ? <span>Unlock with your password to check Ethereum.</span> :
       review || showingPayment ? <>
         {payment && <strong role={error ? 'alert' : 'status'}>{error || (retrying ? 'Retry the same transfer?' :
-          !available ? 'Saved. Connect to a server with Ethereum support.' :
-          payment.stage === 'unknown' && !canSend ? 'Unseen. Keep this transfer and check again later.' :
+          !available ? 'Saved. Connect to an ETH server.' :
+          payment.stage === 'unknown' && !canSend ? 'Unseen. Check again later.' :
           payment.stage ? stages[payment.stage] : 'Saved · check status')}</strong>}
         <strong style={{fontSize:review ? 21 : 16}}>{hidden ? '••••' : value} {asset}</strong>
         <div>Recipient <span style={identifier}>{target}</span></div>

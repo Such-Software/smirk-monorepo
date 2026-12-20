@@ -316,6 +316,10 @@ export function safeErrorClass(shape, depth = 0) {
  * through its CommonJS transform, where the module cannot locate itself.
  */
 const BACKEND_WORDS = [
+  'account', 'activity_multi', 'allocate', 'bitcoin_graph', 'btc', 'chains',
+  'confirmed_transaction', 'current', 'eigenswap', 'estimate', 'eth', 'header',
+  'kernel', 'monero_read', 'monero_sweep', 'receipt', 'receive', 'receive_admission',
+  'restore-origin-v2', 'ringct_distribution',
   '.well-known', 'activate', 'address', 'assets', 'attach-funding', 'auth', 'balance', 'balance_multi', 'broadcast',
   'by-username', 'cancel', 'capabilities', 'challenge', 'check-restore', 'claim', 'claimable', 'clawback', 'confirm-sweep',
   'confirmations', 'create', 'extension', 'fee', 'finalize', 'get', 'grin', 'health', 'height', 'heights', 'history',

@@ -455,11 +455,22 @@ function ProviderSwapRouter({ activeSwapLink, wallet, session, restoreContext = 
       // Send draft in progress is replaced only if the user agrees, and a Grin
       // payment waiting for its reply never is. Resolves false when Send did
       // not open, so the swap stays on its deposit step.
-      onOpenSend={swapOpenSendHandler(store, {
+      onOpenSend={async deposit => {
+        if ((deposit.provider ?? 'trocador') === 'trocador') {
+          assertDialogCurrent();
+          const accepts = await trocador?.acceptsDeposit(deposit.id, deposit.depositAddress).catch(() => false);
+          assertDialogCurrent();
+          if (!accepts) {
+            await showMessage('Trocador could not confirm this deposit address is still open. Check the trade before sending.', actionDialog.signal);
+            return false;
+          }
+        }
+        return swapOpenSendHandler(store, {
         confirm: (question) => confirmAction(question, actionDialog.signal),
         alert: (message) => showMessage(message, actionDialog.signal),
         assertCurrent: assertDialogCurrent,
-      })}
+        })(deposit);
+      }}
       onTrocadorFetchStatus={async (id) => {
         if (!trocador) throw new Error(connectionError ?? 'Trocador is unavailable in this app.');
         // The backend's record is consulted only at the backend that recorded

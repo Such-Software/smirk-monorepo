@@ -12,6 +12,7 @@ import { api, admitImportRestore, planImportRestore, revokeRestoreContext,
   type BackendCapabilities, type ImportIntent, type RestoreContext, type UnlockedWallet } from '@smirk/core';
 import { StateProvider, type InboxItem, type InboxTipItem } from '@smirk/ui';
 import { store, router } from '../singletons';
+import { InboxSession } from '../inbox-session';
 import { InboxRouter } from '../routes/inbox';
 import { buttonsByText, byTestId, click, installMiniDom, miniDocument, type MiniElement } from '../../../../ui/src/components/__tests__/mini-dom';
 
@@ -190,4 +191,14 @@ test('saved bound response requires explicit continuation without requesting ano
   await flush();
   assert.equal(continuations, 1);
   assert.equal(peerFinalizers, 0);
+});
+
+test('pending sign-in cannot show restore guidance or stale tip actions', async () => {
+  const owner = new InboxSession(() => false, () => {});
+  render(h(StateProvider, { store, router, children: null }, h(InboxRouter, { wallet, owner, userId: '',
+    inbox: { items, loading: false, error: null }, tips, onRefresh: async () => {}, onClaimTip: async () => {} })), root as unknown as Element);
+  await flush();
+  assert.ok(byTestId(root, 'inbox-signing-in'));
+  assert.doesNotMatch(root.textContent, /restore|Incoming tips appear/i);
+  assert.equal(byTestId(root, 'tip-claimable-row-public-tip'), null);
 });

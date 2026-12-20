@@ -21,7 +21,12 @@ test.beforeAll(async () => {
       import {StateProvider} from '../../ui/src/state/hooks';
       import {AppShell} from '../../ui/src/components/shell/AppShell';
       import {EthereumAccount} from '../../extension/src/popup/routes/ethereum-account';
-      import {applyTheme, defaultTheme} from '../../ui/src/themes';
+      import {applyTheme, defaultTheme, listThemes} from '../../ui/src/themes';
+      window.reviewThemes = () => listThemes().map(theme => {
+        applyTheme(theme);
+        const main = document.querySelector('main');
+        const result = {id:theme.id, x:main.scrollWidth-main.clientWidth, y:main.scrollHeight-main.clientHeight}; applyTheme(defaultTheme); return result;
+      });
       applyTheme(defaultTheme);
       const store = new SessionStateStore(new InMemoryStorage());
       api.setAccessToken(crypto.randomUUID());
@@ -113,6 +118,11 @@ for (const viewport of [{width:320,height:560},{width:380,height:600},{width:101
     const click = async (name: string) => {
       const control = page.getByRole('button',{name,exact:true});
       await expect(control).toBeEnabled({timeout:5000});
+      const overflowByTheme = await page.evaluate(() => {
+        const app = window as unknown as {reviewThemes:()=>Array<{id:string;x:number;y:number}>};
+        return app.reviewThemes().filter(t=>t.x>1 || t.y>1);
+      });
+      expect(overflowByTheme, name).toEqual([]);
       await expectNoHorizontalOverflow(page);
       // Check before scrollIntoView can hide an offscreen sibling action.
       const overflow = await page.locator('main').evaluate(el => Math.max(el.scrollWidth - el.clientWidth,
@@ -145,7 +155,7 @@ for (const viewport of [{width:320,height:560},{width:380,height:600},{width:101
     } else await expect(page.getByText('Total up to 0.123456789012450678 ETH')).toBeVisible();
     expect(attempts).toBe(0);
     await click('Confirm and send ' + asset);
-    await expect(page.getByText(asset === 'USDT' ? 'Server refused this attempt. Check status later.' : 'Saved · check status')).toBeVisible();
+    await expect(page.getByText(asset === 'USDT' ? 'Relay refused. Check your ETH balance and fees before retrying.' : 'Saved · check status')).toBeVisible();
     const before = requests;
     // Losing both the capability and authenticated session must leave the
     // encrypted transfer and the local Receive address reachable.

@@ -13,20 +13,31 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 #[derive(Deserialize)]
-struct History {
-    address: String,
-    asset: String,
-    transactions: Vec<Row>,
-}
-#[derive(Deserialize)]
-struct Row {
-    txid: String,
-    height: i64,
-}
-#[derive(Deserialize)]
-struct Tip {
+struct GraphHeights {
     height: u32,
-    asset: String,
+    header: String,
+    // An explicit null means Fulcrum has not seen this txid. Missing rows
+    // must fail validation, even for transactions we expect to be absent.
+    transactions: Vec<(String, Option<u32>)>,
+}
+
+impl GraphHeights {
+    fn checked(self, ids: &[String]) -> Result<Vec<Option<u32>>> {
+        if self.transactions.len() != ids.len()
+            || self
+                .transactions
+                .iter()
+                .zip(ids)
+                .any(|((txid, _), id)| txid != id)
+        {
+            return Err(bad());
+        }
+        Ok(self
+            .transactions
+            .into_iter()
+            .map(|(_, height)| height)
+            .collect())
+    }
 }
 #[derive(Deserialize)]
 struct Header {
@@ -89,6 +100,7 @@ fn check_proof(id: Txid, height: u32, active: &Header, p: Inclusion) -> Result<T
     Ok(tx)
 }
 pub(super) struct GraphObservation {
+    pub tip: u32,
     pub view: BitcoinView,
     pub redeem: Option<Transaction>,
 }
@@ -100,54 +112,39 @@ impl WalletNodes<'_> {
     }
     pub async fn bitcoin_graph(&self, record: &SwapRecord) -> Result<GraphObservation> {
         let graph = record.graph();
-        // Wallet API descriptors carry the ordinary product's bc1 prefix. The
-        // separately authenticated chain genesis determines which blockchain is read.
-        let address = graph
-            .shared()
-            .address(&eigenswap_core::params::SwapNetwork::Mainnet.profile());
-        let history: History = self
-            .post(
-                "wallet/utxo/history",
-                &json!({"asset":"btc","address":address}),
-                1_048_576,
-            )
-            .await?;
-        if history.address != address || history.asset != "btc" {
-            return Err(bad());
-        }
-        let tip: Tip = self
-            .post("wallet/utxo/tip", &json!({"asset":"btc"}), 1024)
-            .await?;
-        if tip.asset != "btc" || tip.height == 0 {
-            return Err(bad());
-        }
-        let anchor = self.active_header(tip.height).await?;
-        if anchor.height != tip.height || anchor.header.len() != 160 {
-            return Err(bad());
-        }
         let mut statuses = HashMap::new();
         let mut redeem = None;
         let lock = record.signed_lock().txid();
-        for id in std::iter::once(lock).chain(graph.templates().iter().map(|t| t.txid())) {
-            let text = id.to_string();
-            let mut found = history.transactions.iter().filter(|r| r.txid == text);
-            let Some(row) = found.next() else { continue };
-            if found.next().is_some() {
-                return Err(bad());
-            }
-            if row.height <= 0 {
+        let graph_ids: Vec<_> = std::iter::once(lock)
+            .chain(graph.templates().iter().map(|t| t.txid()))
+            .collect();
+        let ids: Vec<_> = graph_ids.iter().map(ToString::to_string).collect();
+        let heights: GraphHeights = self
+            .post(
+                "wallet/eigenswap/bitcoin_graph",
+                &json!({"txids":ids}),
+                2048,
+            )
+            .await?;
+        let tip = heights.height;
+        if tip == 0 || heights.header.len() != 160 {
+            return Err(bad());
+        }
+        let anchor = heights.header.clone();
+        for (id, height) in graph_ids.into_iter().zip(heights.checked(&ids)?) {
+            let Some(height) = height else { continue };
+            if height == 0 {
                 statuses.insert(id, TxStatus::InMempool);
                 continue;
             }
-            let height = u32::try_from(row.height).map_err(|_| bad())?;
-            if height > tip.height {
+            if height > tip {
                 return Err(bad());
             }
             let active = self.active_header(height).await?;
             let inclusion = self
                 .post(
                     "wallet/btc/confirmed_transaction",
-                    &json!({"txid":text,"height":height}),
+                    &json!({"txid":id.to_string(),"height":height}),
                     8_004_096,
                 )
                 .await?;
@@ -155,9 +152,10 @@ impl WalletNodes<'_> {
             if graph.identify(&id) == Some(TxKind::Redeem) {
                 redeem = Some(wire);
             }
-            statuses.insert(id, TxStatus::Confirmed(tip.height - height + 1));
+            statuses.insert(id, TxStatus::Confirmed(tip - height + 1));
         }
-        if self.active_header(tip.height).await?.header != anchor.header {
+        let active = self.active_header(tip).await?;
+        if active.height != tip || active.header != anchor {
             return Err(bad());
         }
         let status = |kind| {
@@ -168,6 +166,7 @@ impl WalletNodes<'_> {
                 .unwrap_or_default()
         };
         Ok(GraphObservation {
+            tip,
             view: BitcoinView {
                 lock: statuses.get(&lock).copied().unwrap_or_default(),
                 redeem: status(TxKind::Redeem),
@@ -207,6 +206,26 @@ impl WalletNodes<'_> {
 mod tests {
     use super::*;
     use eigenswap_core::bitcoin::tx::{OutPoint, TxIn, TxOut};
+    #[test]
+    fn graph_requires_one_explicit_ordered_status_per_txid() {
+        let ids = ["lock".into(), "cancel".into(), "refund".into()];
+        let check = |rows| {
+            serde_json::from_value::<GraphHeights>(
+                json!({"height":99,"header":"00".repeat(80),"transactions":rows}),
+            )
+            .map_err(|_| bad())?
+            .checked(&ids)
+        };
+        assert_eq!(
+            check(json!([["lock", 99], ["cancel", 0], ["refund", null]])).unwrap(),
+            vec![Some(99), Some(0), None]
+        );
+        assert!(check(json!([["lock", 99], ["cancel", 0]])).is_err());
+        assert!(check(json!([["lock", 99], ["cancel", 0], ["cancel", null]])).is_err());
+        assert!(check(json!([["lock", 99], ["cancel", -1], ["refund", null]])).is_err());
+        assert!(check(json!([["lock", 99], ["cancel", 0], ["refund"]])).is_err());
+    }
+
     #[test]
     fn rejects_changed_active_header_and_incorrect_merkle_position() {
         let wire = Transaction {

@@ -68,8 +68,16 @@ impl FundingPolicy {
         &self,
         now: u64,
         amount: u64,
+        asset: crate::basicswap::chain_pair::PrivacyAsset,
     ) -> Result<()> {
+        self.check_destination(asset)?;
         self.validate(now, now.checked_add(3600).ok_or(Failure::Clock)?, amount)
+    }
+
+    fn check_destination(&self, asset: crate::basicswap::chain_pair::PrivacyAsset) -> Result<()> {
+        wow_settlement::parse_destination_for(asset, &self.wow_destination)
+            .map_err(|_| Failure::Identity)?;
+        Ok(())
     }
 
     fn validate(&self, now: u64, message_until: u64, amount: u64) -> Result<()> {
@@ -631,6 +639,8 @@ impl SettlementCapsule {
         let prepared = state.prepared.as_ref().ok_or(Failure::Reserved)?;
         prepared.validate(state, &original.original.admission.session)?;
         release.validate(&association, &state.binding)?;
+        let pair = original.original.admission.session.direction.pair();
+        policy.check_destination(pair.privacy)?;
         policy.validate(
             now,
             state.binding.expires.min(release.expires),
@@ -660,7 +670,6 @@ impl SettlementCapsule {
         let recovery = state.previous.prepared.as_ref().ok_or(Failure::Reserved)?;
         recovery.validate(own, &state.previous.binding)?;
         let policy_json = policy.json()?;
-        let pair = original.original.admission.session.direction.pair();
         let capsule = Self {
             pair: (!pair.is_legacy()).then_some(pair),
             schema: 1,
@@ -1633,4 +1642,27 @@ mod deposit_candidate_tests {
         }
         assert!(validate_deposit_candidates(&response(vec![]), [7; 32]).is_ok());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn leader_previews_only_a_matching_payout_address() {
+    use crate::basicswap::chain_pair::PrivacyAsset;
+    let mut policy = FundingPolicy {
+        schema: 1,
+        wow_destination: "4B33mFPMq6mKi7Eiyd5XuyKRVMGVZz1Rqb9ZTyGApXW5d1aT7UBDZ89ewmnWFkzJ5wPd2SFbn313vCT8a4E2Qf4KQH4pNey".into(),
+        wow_max_fee: "100".into(),
+        wow_fee_per_weight: "1".into(),
+        wow_fee_mask: "1".into(),
+        wow_restore_origin: "10".into(),
+        funding_valid_until: "1000".into(),
+        wow_min_confirmations: 10,
+        ltc_lock_min_confirmations: 6,
+        ltc_release_margin_seconds: RELEASE_MARGIN_SECONDS,
+        refund_spend_min_confirmations: 6,
+    };
+    assert!(policy.assert_preview(900, 1000, PrivacyAsset::Monero).is_ok());
+    assert!(policy.assert_preview(900, 1000, PrivacyAsset::Wownero).is_err());
+    policy.wow_destination.pop();
+    assert!(policy.assert_preview(900, 1000, PrivacyAsset::Monero).is_err());
 }

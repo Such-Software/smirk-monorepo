@@ -1,5 +1,5 @@
 import { IS_DESKTOP, DESKTOP_AUTO_LOCK_MINUTES } from '../singletons';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useState, useRef } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import {
   AUTO_LOCK_MAX_MINUTES,
@@ -27,6 +27,7 @@ import { LegacyFundsRoute } from './legacy-funds';
 import { NostrIdentityRoute } from './nostr-identity';
 import { BackendRoute } from './backend';
 import { ExtensionConnectionOptions } from './desktop-status-settings';
+import { authorizeKeyExport, assertOperationSession } from '../operation-auth';
 import { OperationAuthSettings } from '../operation-auth-settings';
 import { DesktopAutoLockChoices } from './desktop-autolock-choices';
 
@@ -760,7 +761,37 @@ function ChangePasswordPanel({ onClose }: { onClose: () => void }) {
 }
 
 function ExportKeysPanel({ wallet }: { wallet: UnlockedWallet }) {
-  const [revealed, setRevealed] = useState(false);
+  const [authorized, setAuthorized] = useState<UnlockedWallet | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const prompt = useRef<AbortController | null>(null);
+  const revealed = authorized === wallet;
+  useEffect(() => {
+    const hide = () => {
+      prompt.current?.abort();
+      prompt.current = null;
+      setAuthorized(null);
+      setBusy(false);
+    };
+    window.addEventListener('blur', hide);
+    return () => { window.removeEventListener('blur', hide); hide(); };
+  }, [wallet]);
+  async function reveal() {
+    if (prompt.current) return;
+    const request = new AbortController();
+    prompt.current = request;
+    setBusy(true);
+    setError('');
+    try {
+      await authorizeKeyExport(wallet, request.signal);
+      assertOperationSession(wallet);
+      if (!request.signal.aborted) setAuthorized(wallet);
+    } catch {
+      if (!request.signal.aborted) setError('Private keys remain hidden. Confirm your password to reveal them.');
+    } finally {
+      if (prompt.current === request) { prompt.current = null; setBusy(false); }
+    }
+  }
   const [powHash, setPowHash] = useState<string>('computing…');
   const keys = wallet.keys;
 
@@ -868,7 +899,7 @@ function ExportKeysPanel({ wallet }: { wallet: UnlockedWallet }) {
           For recovering your wallet in another tool (Monero CLI,
           grin-wallet, Sparrow, Electrum, etc.) and for backend
           anti-abuse config. Public material below is safe to copy;
-          private keys require a confirmation tap.
+          private keys require your wallet password.
         </p>
         {publicMaterial}
         <div
@@ -887,8 +918,10 @@ function ExportKeysPanel({ wallet }: { wallet: UnlockedWallet }) {
           for these. Don&apos;t paste them into websites, chat apps,
           or AI assistants.
         </div>
+        {error && <div role="alert">{error}</div>}
         <button
-          onClick={() => setRevealed(true)}
+          disabled={busy}
+          onClick={() => void reveal()}
           style={{
             alignSelf: 'flex-start',
             padding: '6px 12px',
@@ -958,7 +991,7 @@ function ExportKeysPanel({ wallet }: { wallet: UnlockedWallet }) {
         value={bytesToHex(keys.grin.privateKey)}
       />
       <button
-        onClick={() => setRevealed(false)}
+        onClick={() => setAuthorized(null)}
         style={{
           alignSelf: 'flex-start',
           padding: '4px 10px',
@@ -1152,7 +1185,7 @@ function SettingsStub({ wallet, onLock, onForgetComplete, sessionState, navigate
           user they had disabled an exposure that never existed. A control that
           reports a protection it does not provide is worse than its absence.
           Same gating the auto-lock callout above already uses. */}
-      {browserController && (
+      {!browserController && (
       <section style={{ marginTop: 20 }}>
         <label
           style={{

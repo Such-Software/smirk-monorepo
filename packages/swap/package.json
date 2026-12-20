@@ -29,6 +29,8 @@
     "tsx": "^4.7.0"
   },
   "dependencies": {
+    "@scure/base": "^2.0.0",
+    "@scure/btc-signer": "^1.3.0",
     "@smirk/assets": "*"
   },
   "license": "MIT",

@@ -11,6 +11,22 @@ use bitcoin::{
 };
 use serde_json::{json, Value};
 use std::str::FromStr;
+// Check the actual retained wire after the unknown outcome, before retrying it.
+macro_rules! assert_retry_identity {
+    ($owner:expr, $kind:ident, $wire:expr) => {{
+        let kind = durable::EffectKind::$kind;
+        let retry = $owner.economic_identity(&owner::EconomicMutation::Retry(kind)).unwrap().unwrap();
+        let dispatch = $owner.economic_identity(&owner::EconomicMutation::Dispatch(kind)).unwrap().unwrap();
+        assert_eq!(retry, dispatch);
+        assert_eq!(retry.0, hex::encode(hash(&$wire)));
+        if kind == durable::EffectKind::WowSweep {
+            assert_ne!(retry.1, retry.0);
+        } else {
+            let tx: Transaction = deserialize(&$wire).unwrap();
+            assert_eq!(retry.1, tx.compute_txid().to_string());
+        }
+    }};
+}
 struct Lease {
     now: Cell<u64>,
     until: Cell<u64>,
@@ -705,7 +721,10 @@ pub(super) fn exercise(
     let mut recovery_draws = Rc::new(Cell::new(0));
     let mut rng = Rng::new(Rc::clone(&recovery_draws));
     rng.counter = 90000;
-    let mut recovery_ctx = lease(locator.clone(), 200000);
+    // Restore after the message lease has expired but before the CSV safety
+    // margin. A wall clock of 200000 would already be past that margin.
+    const RESTORED_AT: u64 = 180_000;
+    let mut recovery_ctx = lease(locator.clone(), RESTORED_AT);
     let mut backends = [
         Rc::clone(&setup.outbox),
         Rc::clone(&setup.protocol),
@@ -799,7 +818,7 @@ pub(super) fn exercise(
                 b.borrow_mut().restart_after_known_release().unwrap(),
             ))
         });
-        recovery_ctx = lease(locator.clone(), 200000);
+        recovery_ctx = lease(locator.clone(), RESTORED_AT);
         recovery_draws = Rc::new(Cell::new(0));
         let mut rng = Rng::new(Rc::clone(&recovery_draws));
         rng.counter = 91000 + index as u64 * 1000;
@@ -879,6 +898,7 @@ pub(super) fn exercise(
             let first = recovered.take_effect(durable::EffectKind::Refund, digest).unwrap().into_wire();
             assert_eq!(first, refund);
             advance(&backend, recovered.finish_effect(durable::EffectKind::Refund, durable::Outcome::Unknown)).unwrap();
+            assert_retry_identity!(recovered, Refund, first);
             let second_digest = advance(&backend, recovered.retry_effect(durable::EffectKind::Refund, again.to_string().as_bytes(), &wow)).unwrap();
             assert_eq!(second_digest, digest);
             let second = recovered.take_effect(durable::EffectKind::Refund, second_digest).unwrap().into_wire();
@@ -887,6 +907,8 @@ pub(super) fn exercise(
             return;
         }
         let cutoff = maturity - ltc_evidence::RELEASE_MARGIN_SECONDS;
+        assert!(native.verify_lock_branch(&source, 200_000).is_err());
+        assert!(native.verify_lock_branch(&source, RESTORED_AT).is_ok());
         for offset in [0, 1] {
             let raw = chain_times(
                 &graph,
@@ -898,7 +920,8 @@ pub(super) fn exercise(
                 Some((cutoff - offset) as u32),
             );
             let actual = native.chain(raw.to_string().as_bytes(), &prior).unwrap();
-            assert_eq!(native.verify_lock_branch(&actual).is_ok(), offset == 1);
+            assert_eq!(native.verify_lock_branch(&actual, cutoff - 1).is_ok(), offset == 1);
+            assert!(native.verify_lock_branch(&actual, cutoff).is_err());
         }
     }
     if mode == 61 {
@@ -974,7 +997,7 @@ pub(super) fn exercise(
         });
         backends = next;
         backend = Rc::clone(&backends[2]);
-        recovery_ctx = lease(locator.clone(), 200000);
+        recovery_ctx = lease(locator.clone(), RESTORED_AT);
         let stores = backends.each_ref().map(|b| FakeStore(Rc::clone(b)));
         recovery_draws = Rc::new(Cell::new(0));
         let mut rng = Rng::new(Rc::clone(&recovery_draws));
@@ -1012,8 +1035,9 @@ pub(super) fn exercise(
         computation_count
     );
     let identity = recovered
-        .effect_identity(durable::EffectKind::Claim)
-        .unwrap();
+        .economic_identity(&owner::EconomicMutation::Dispatch(durable::EffectKind::Claim))
+        .unwrap().unwrap();
+    assert!(recovered.economic_identity(&owner::EconomicMutation::ObserveDeposit).unwrap().is_none());
     let key = requester_owner_keys::recovery_protector(
         &setup.root,
         locator.wallet,
@@ -1024,8 +1048,8 @@ pub(super) fn exercise(
     let actual = durable::State::decode(&record, &key, &locator).unwrap();
     let wire = actual.wire(durable::EffectKind::Claim).unwrap();
     let tx: Transaction = deserialize(wire).unwrap();
-    assert_eq!(identity["wireDigest32"], hex::encode(hash(wire)));
-    assert_eq!(identity["localId"], tx.compute_txid().to_string());
+    assert_eq!(identity.0, hex::encode(hash(wire)));
+    assert_eq!(identity.1, tx.compute_txid().to_string());
     // The observation is read-only and binds the actual retained signed wire and graph.
     let mut credit = claim_chain.clone();
     credit["prior_anchor"] = anchor(&claim_chain);
@@ -1119,7 +1143,7 @@ pub(super) fn exercise(
             drive_all(&backends,recovered.close()).unwrap();
             backends=backends.each_ref().map(|b|Rc::new(RefCell::new(b.borrow_mut().restart_after_known_release().unwrap())));
             backend=Rc::clone(&backends[2]);backend.borrow_mut().record=Some(legacy_raw.clone());
-            recovery_ctx=lease(locator.clone(),200000);recovery_draws=Rc::new(Cell::new(0));
+            recovery_ctx=lease(locator.clone(),RESTORED_AT);recovery_draws=Rc::new(Cell::new(0));
             let mut restore_rng=Rng::new(Rc::clone(&recovery_draws));restore_rng.counter=98000;
             recovered=drive_all(&backends,owner::Owner::restore(backends.each_ref().map(|b|FakeStore(Rc::clone(b))),
                 Rc::clone(&recovery_ctx),setup.root.clone(),locator.clone(),restore_rng)).unwrap();
@@ -1163,6 +1187,7 @@ pub(super) fn exercise(
             assert_eq!(stored.wire(durable::EffectKind::Claim).unwrap(),first);
             drive_all(&backends,recovered.close()).unwrap();return;
         }
+        assert_retry_identity!(recovered, Claim, first);
         let before_computations = follower_claim::recovery_completions().len();
         for _ in 0..10 {
             let digest = advance(&backend, recovered.retry_effect(durable::EffectKind::Claim, again.to_string().as_bytes(), &wow)).unwrap();
@@ -1232,6 +1257,7 @@ pub(super) fn exercise(
     let protector=requester_owner_keys::recovery_protector(&setup.root,locator.wallet,locator.scope,locator.session);
     let saved=backend.borrow().record.clone().unwrap();let stored=durable::State::decode(&saved,&protector,&locator).unwrap();
     let swipe_wire=stored.wire(durable::EffectKind::Swipe).unwrap().to_vec();
+    assert_retry_identity!(recovered, Swipe, swipe_wire);
     let swipe_again=advance(&backend,recovered.retry_effect(durable::EffectKind::Swipe,swipe_retry.to_string().as_bytes(),&wow)).unwrap();
     assert_eq!(swipe_again,swipe_intent);
     assert_eq!(recovered.take_effect(durable::EffectKind::Swipe,swipe_again).unwrap().into_wire(),swipe_wire);
@@ -1334,7 +1360,7 @@ pub(super) fn exercise(
         ))
     });
     backend = Rc::clone(&backends[2]);
-    recovery_ctx = lease(locator.clone(), 200030);
+    recovery_ctx = lease(locator.clone(), RESTORED_AT + 30);
     recovery_draws = Rc::new(Cell::new(0));
     let mut rng = Rng::new(Rc::clone(&recovery_draws));
     rng.counter = 99000;
@@ -1449,6 +1475,7 @@ pub(super) fn exercise(
         .take_effect(durable::EffectKind::WowSweep, first)
         .unwrap();
     assert_eq!(dispatched.digest, first);
+    assert_eq!(dispatched.local_id, request["transaction"]);
     let first_wire=dispatched.into_wire();
     assert!(!first_wire.is_empty());
     assert!(recovered
@@ -1477,6 +1504,7 @@ pub(super) fn exercise(
         )
     )
     .is_err());
+    assert_retry_identity!(recovered, WowSweep, first_wire);
     let retry=advance(&backend,recovered.retry_effect(durable::EffectKind::WowSweep,renewed.to_string().as_bytes(),&wow)).unwrap();
     assert_eq!(retry,first);
     assert_eq!(recovered.take_effect(durable::EffectKind::WowSweep,retry).unwrap().into_wire(),first_wire);

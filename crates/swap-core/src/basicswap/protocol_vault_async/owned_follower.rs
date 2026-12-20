@@ -62,7 +62,7 @@ fn offer_projection_for(received: &ReceivedMessage, now: u64, digest: [u8; 32],r
     {
         return Err(Error("ordinary stock follower offer required"));
     }
-    crate::basicswap::ltc_graph::FeeRate::sat_per_kvb(ltc_fee)?;
+    crate::basicswap::ltc_graph::FeeRate::for_new_swap(ltc_fee, if utxo_first { t.amount_from } else { t.amount_to })?;
     Ok(
         json!({"schema":1,"kind":"offer","digest32":hex::encode(digest),"eventId32":hex::encode(checked.event_id),
         "offerId28":hex::encode(checked.advertisement.id),"sender33":hex::encode(checked.advertisement.sender),

@@ -32,6 +32,7 @@
  * send stops at the Compose step, so the scene never broadcasts. Use a wallet that holds Grin
  * and whose Grin scan the server has finished, or the balance screen shows scan progress.
  */
+import { fillImportPages, continueSavedScans } from '../fixtures/import-restore.mjs';
 import { chromium } from 'playwright-core';
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -88,8 +89,11 @@ async function setUp(context, extensionId, words) {
   await setup.goto(`chrome-extension://${extensionId}/popup.html`);
   await setup.getByTestId('onboarding-import-btn').click();
   await setup.getByTestId('onboarding-import-warning-continue').click();
-  for (let i = 0; i < words.length; i++) await setup.getByTestId(`onboarding-import-word-${i}`).fill(words[i]);
+  await fillImportPages(setup, words.length, async (i) => {
+    await setup.getByTestId(`onboarding-import-word-${i}`).fill(words[i]);
+  });
   await setup.getByTestId('onboarding-import-continue').click();
+  await continueSavedScans(setup);
   // The wizard fails closed until the backend's sign-up requirements resolve;
   // its retry rebuilds the step with empty fields, so re-enter before each press.
   const submit = setup.getByTestId('onboarding-set-password-submit');

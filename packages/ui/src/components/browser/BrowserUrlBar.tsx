@@ -99,6 +99,7 @@ export function BrowserUrlBar(props: BrowserUrlBarProps): JSX.Element {
         value={displayedValue}
         spellcheck={false}
         aria-label="Address"
+        placeholder="Enter address"
         onFocus={() => {
           setDraft(props.state.url);
           setFocused(true);

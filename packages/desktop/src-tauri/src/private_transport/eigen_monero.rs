@@ -1,10 +1,12 @@
 //! Monero lock verification and payout through bounded methods on the selected wallet backend.
 use super::{eigen_backend::WalletNodes, fail, Result};
 use crate::wallet_store::eigen_execution::Execution;
+use base64::{engine::general_purpose::STANDARD, Engine};
 use eigenswap_core::{
     keys::MakerSpendShare,
     machine::SwapRecord,
     monero::{LockEvidence, LockTransactionBytes, VerifiedLock},
+    params::SwapNetwork,
     sweep,
 };
 use monero_wallet::{
@@ -13,10 +15,12 @@ use monero_wallet::{
         EvaluateUnlocked, InterfaceError, ProvidesBlockchainMeta, ProvidesUnvalidatedDecoys,
         TransactionsError,
     },
+    io::VarInt,
     DecoyParameters, OutputWithDecoys,
 };
 use rand_core::SeedableRng;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::ops::{Bound, RangeBounds};
 
 fn bad() -> String {
@@ -25,6 +29,32 @@ fn bad() -> String {
 fn interface(message: impl ToString) -> InterfaceError {
     InterfaceError::InvalidInterface(message.to_string())
 }
+pub(super) enum SweepOutcome {
+    Signed(Vec<u8>),
+    Review { fee: u64, id: String },
+}
+
+fn approval_id(
+    swap: &[u8],
+    payout: &str,
+    output: &[u8; 32],
+    ring: &[u8],
+    amount: u64,
+    fee: u64,
+) -> String {
+    hex::encode(
+        Sha256::new()
+            .chain_update(b"Smirk/eigenswap/sweep-review/v1\0")
+            .chain_update(swap)
+            .chain_update(Sha256::digest(payout.as_bytes()))
+            .chain_update(output)
+            .chain_update(Sha256::digest(ring))
+            .chain_update(amount.to_le_bytes())
+            .chain_update(fee.to_le_bytes())
+            .finalize(),
+    )
+}
+
 pub struct Mined {
     pub raw: Vec<u8>,
     pub height: u64,
@@ -148,7 +178,8 @@ impl WalletNodes<'_> {
         record: &SwapRecord,
         share: &MakerSpendShare,
         verified: &VerifiedLock,
-    ) -> Result<Vec<u8>> {
+        approval: Option<&str>,
+    ) -> Result<SweepOutcome> {
         let tx = self.mined(&verified.txid).await?.ok_or_else(bad)?;
         let top = self.monero_top().await?;
         if top < tx.height
@@ -210,9 +241,32 @@ impl WalletNodes<'_> {
                     tx.height + eigenswap_core::params::MONERO_SPENDABLE_CONFIRMATIONS - 1,
                 )
                 .map_err(|_| bad())?;
+                let source = SweepSource {
+                    network: record.profile().network,
+                    top: usize::try_from(top).map_err(|_| bad())?,
+                    fetch: |request| async move {
+                        match request {
+                            SweepRead::Distribution(to) => {
+                                self.post(
+                                    "wallet/eigenswap/ringct_distribution",
+                                    &json!({"to":to}),
+                                    12 * 1024 * 1024,
+                                )
+                                .await
+                            }
+                            SweepRead::Outputs(indices) => {
+                                self.monero(
+                                    json!({"operation":"outputs","indices":indices}),
+                                    256 * 1024,
+                                )
+                                .await
+                            }
+                        }
+                    },
+                };
                 let ring = OutputWithDecoys::new_for_chain(
                     &mut rng,
-                    self,
+                    &source,
                     DecoyParameters::MONERO,
                     sweep::RING_SIZE,
                     block,
@@ -246,22 +300,59 @@ impl WalletNodes<'_> {
             fee_rate,
             destination,
         };
+        let mut pending = None;
         let signed =
-            sweep::sign(&plan, &key.to_le_bytes(), &mut rand_core::OsRng).map_err(|_| bad())?;
-        Ok(signed.bytes)
+            sweep::sign_with_review(&plan, &key.to_le_bytes(), &mut rand_core::OsRng, |fee| {
+                let id = approval_id(
+                    record.swap_id().as_bytes(),
+                    &journal.runtime_context().payout,
+                    scope,
+                    &bytes,
+                    verified.amount,
+                    fee,
+                );
+                if approval == Some(id.as_str()) {
+                    return true;
+                }
+                pending = Some(SweepOutcome::Review { fee, id });
+                false
+            })
+            .map_err(|_| bad())?;
+        signed
+            .map(|s| SweepOutcome::Signed(s.bytes))
+            .or(pending)
+            .ok_or_else(bad)
     }
 }
-impl ProvidesBlockchainMeta for WalletNodes<'_> {
+enum SweepRead {
+    Distribution(usize),
+    Outputs(Vec<u64>),
+}
+
+struct SweepSource<F> {
+    network: SwapNetwork,
+    top: usize,
+    fetch: F,
+}
+
+impl<F: Sync> ProvidesBlockchainMeta for SweepSource<F> {
     async fn latest_block_number(&self) -> std::result::Result<usize, InterfaceError> {
-        usize::try_from(self.monero_top().await.map_err(interface)?).map_err(interface)
+        Ok(self.top)
     }
 }
-impl ProvidesUnvalidatedDecoys for WalletNodes<'_> {
+
+const MAINNET_RINGCT: usize = 1_220_516;
+
+impl<F, Fut> ProvidesUnvalidatedDecoys for SweepSource<F>
+where
+    F: Fn(SweepRead) -> Fut + Sync,
+    Fut: std::future::Future<Output = Result<Value>> + Send,
+{
     async fn ringct_output_distribution(
         &self,
         range: impl Send + RangeBounds<usize>,
     ) -> std::result::Result<Vec<u64>, InterfaceError> {
-        let mut from = match range.start_bound() {
+        let from = match range.start_bound() {
             Bound::Unbounded => 0,
             Bound::Included(v) => *v,
             Bound::Excluded(v) => v.checked_add(1).ok_or_else(|| interface("invalid start"))?,
@@ -271,40 +362,41 @@ impl ProvidesUnvalidatedDecoys for WalletNodes<'_> {
             Bound::Included(v) => *v,
             Bound::Excluded(v) => v.checked_sub(1).ok_or_else(|| interface("invalid end"))?,
         };
-        if from > to || to - from > 400_000 {
+        let start = match self.network {
+            SwapNetwork::Mainnet if (MAINNET_RINGCT..=6_000_000).contains(&to) => MAINNET_RINGCT,
+            SwapNetwork::Regtest if (1..=400_000).contains(&to) => 0,
+            _ => return Err(interface("unsupported distribution height")),
+        };
+        if from > to || to > self.top {
             return Err(interface("invalid distribution range"));
         }
-        let mut counts = Vec::new();
-        while from <= to {
-            let last = from.saturating_add(8191).min(to);
-            let r = self
-                .monero(
-                    json!({"operation":"distribution","from":from,"to":last.max(1)}),
-                    256 * 1024,
-                )
-                .await
-                .map_err(interface)?;
-            let d = &r["distributions"][0];
-            let start = d["start_height"]
-                .as_u64()
-                .and_then(|h| usize::try_from(h).ok())
-                .ok_or_else(|| interface("distribution start missing"))?;
-            if start < from || start > last.max(1) || (!counts.is_empty() && start != from) {
-                return Err(interface("distribution gap"));
-            }
-            let mut part: Vec<u64> =
-                serde_json::from_value(d["distribution"].clone()).map_err(interface)?;
-            if last == 0 {
-                part.truncate(1);
-            }
-            if part.len() != last.saturating_sub(start) + 1 {
-                return Err(interface("incomplete distribution"));
-            }
-            counts.extend(part);
-            from = last + 1;
+        let reply = (self.fetch)(SweepRead::Distribution(to))
+            .await
+            .map_err(interface)?;
+        if reply["start_height"] != start || reply["to_height"] != to {
+            return Err(interface("wrong distribution interval"));
         }
-        if counts.windows(2).any(|p| p[0] > p[1]) {
-            return Err(interface("decreasing distribution"));
+        let encoded = reply["deltas"]
+            .as_str()
+            .ok_or_else(|| interface("missing distribution"))?;
+        let packed = STANDARD.decode(encoded).map_err(interface)?;
+        if packed.len() > 8 * 1024 * 1024 || packed.len() < to - start + 1 {
+            return Err(interface("invalid distribution size"));
+        }
+        let mut reader = packed.as_slice();
+        let mut counts = Vec::with_capacity(to - from.max(start) + 1);
+        let mut count = 0u64;
+        for height in start..=to {
+            let delta: u64 = VarInt::read(&mut reader).map_err(interface)?;
+            count = count
+                .checked_add(delta)
+                .ok_or_else(|| interface("distribution overflow"))?;
+            if height >= from {
+                counts.push(count);
+            }
+        }
+        if !reader.is_empty() {
+            return Err(interface("trailing distribution data"));
         }
         Ok(counts)
     }
@@ -316,8 +408,11 @@ impl ProvidesUnvalidatedDecoys for WalletNodes<'_> {
         if !matches!(unlocked, EvaluateUnlocked::Normal) {
             return Err(interface("invalid unlock policy").into());
         }
-        let v = self
-            .monero(json!({"operation":"outputs","indices":indices}), 256 * 1024)
+        // Selection asks for one ring, then smaller batches of replacements.
+        if indices.is_empty() || indices.len() > 256 {
+            return Err(interface("invalid output count").into());
+        }
+        let v = (self.fetch)(SweepRead::Outputs(indices.to_vec()))
             .await
             .map_err(interface)?;
         let outs = v["outs"]
@@ -348,5 +443,144 @@ impl ProvidesUnvalidatedDecoys for WalletNodes<'_> {
                 Ok(Some([point("key")?, point("mask")?]))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use monero_wallet::{
+        address::{AddressType, MoneroAddress, Network},
+        ed25519::{Commitment, Scalar},
+        WalletOutput,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use zeroize::Zeroizing;
+
+    #[tokio::test]
+    async fn signs_a_sweep_at_mainnet_height_with_a_single_distribution_read() {
+        const TOP: usize = 3_832_029;
+        const AMOUNT: u64 = 1_000_000_000_000;
+        const PER_BLOCK: u8 = 100;
+        const REAL: u64 = ((TOP - MAINNET_RINGCT - 9) as u64) * PER_BLOCK as u64;
+        let mut rng = rand_chacha::ChaCha20Rng::from_seed([34; 32]);
+        let spend = Scalar::random(&mut rng);
+        let key = Commitment::new(spend, 0).commit();
+        let commitment = Commitment::new(Scalar::random(&mut rng), AMOUNT);
+        // Synthetic serialized WalletOutput with no additional timelock or metadata.
+        let mut raw = vec![0; 40];
+        raw.extend(REAL.to_le_bytes());
+        raw.extend(key.compress().to_bytes());
+        Scalar::ZERO.write(&mut raw).unwrap();
+        commitment.write(&mut raw).unwrap();
+        raw.extend([0; 4]);
+        let output = WalletOutput::read(&mut raw.as_slice()).unwrap();
+        let reads = AtomicUsize::new(0);
+        let source = SweepSource {
+            network: SwapNetwork::Mainnet,
+            top: TOP,
+            fetch: |request| async {
+                match request {
+                    SweepRead::Distribution(to) => {
+                        assert_eq!(to, TOP);
+                        reads.fetch_add(1, Ordering::Relaxed);
+                        let deltas = STANDARD.encode(vec![PER_BLOCK; TOP - MAINNET_RINGCT + 1]);
+                        Ok(json!({"start_height":MAINNET_RINGCT,"to_height":TOP,"deltas":deltas}))
+                    }
+                    SweepRead::Outputs(indices) => {
+                        assert_eq!(indices.len(), usize::from(sweep::RING_SIZE));
+                        assert!(indices.contains(&REAL));
+                        let outs = indices.into_iter().map(|i| {
+                            let (k,m) = if i == REAL { (key,commitment.commit()) }
+                            else { (Commitment::new(Scalar::ONE,i).commit(), Commitment::new(Scalar::ONE,i+1).commit()) };
+                            json!({"unlocked":true,"key":hex::encode(k.compress().to_bytes()),"mask":hex::encode(m.compress().to_bytes())})
+                        }).collect::<Vec<_>>();
+                        assert!(serde_json::to_vec(&outs).unwrap().len() < 256 * 1024);
+                        Ok(json!({"outs":outs}))
+                    }
+                }
+            },
+        };
+        let input = OutputWithDecoys::new_for_chain(
+            &mut rng,
+            &source,
+            DecoyParameters::MONERO,
+            sweep::RING_SIZE,
+            TOP,
+            output,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+        let input = OutputWithDecoys::read(&mut input.serialize().as_slice()).unwrap();
+        let plan = sweep::SweepPlan {
+            input,
+            input_amount: AMOUNT,
+            fee_rate: sweep::fee_rate(&[20_000, 40_000], 10_000).unwrap(),
+            destination: MoneroAddress::new(
+                Network::Mainnet,
+                AddressType::Legacy,
+                Point::biased_hash([9; 32]),
+                Point::biased_hash([10; 32]),
+            ),
+        };
+        let mut expensive = sweep::SweepPlan {
+            input: plan.input.clone(),
+            input_amount: AMOUNT,
+            fee_rate: sweep::fee_rate(&[10_000_000], 10_000).unwrap(),
+            destination: plan.destination,
+        };
+        let mut offered = None;
+        let key = Zeroizing::new(spend.into().to_bytes());
+        let held = sweep::sign_with_review(&expensive, &key, &mut rng, |fee| {
+            offered = Some(fee);
+            false
+        })
+        .unwrap();
+        assert!(held.is_none());
+        let approved =
+            sweep::sign_with_review(&expensive, &key, &mut rng, |fee| Some(fee) == offered)
+                .unwrap()
+                .unwrap();
+        assert_eq!(Some(approved.fee), offered);
+        expensive.fee_rate = sweep::fee_rate(&[9_900_000], 10_000).unwrap();
+        assert!(
+            sweep::sign_with_review(&expensive, &key, &mut rng, |fee| Some(fee) == offered)
+                .unwrap()
+                .is_none()
+        );
+        let id = |fee, ring: &[u8]| approval_id(&[2; 16], "payout", &[3; 32], ring, AMOUNT, fee);
+        assert_ne!(id(42, &[1]), id(43, &[1]));
+        assert_ne!(id(42, &[1]), id(42, &[2]));
+        let signed =
+            sweep::sign(&plan, &Zeroizing::new(spend.into().to_bytes()), &mut rng).unwrap();
+        assert_eq!(sweep::transaction_hash(&signed.bytes), Some(signed.txid));
+        assert_eq!(signed.amount + signed.fee, AMOUNT);
+    }
+
+    #[tokio::test]
+    async fn validates_snapshot_interval_and_canonical_deltas() {
+        async fn read(
+            start: usize,
+            deltas: &[u8],
+        ) -> std::result::Result<Vec<u64>, InterfaceError> {
+            let source = SweepSource {
+                network: SwapNetwork::Regtest,
+                top: 2,
+                fetch: |_| async {
+                    Ok(json!({"start_height":start,"to_height":2,"deltas":STANDARD.encode(deltas)}))
+                },
+            };
+            source.ringct_output_distribution(1..=2).await
+        }
+        assert_eq!(read(0, &[7, 128, 1, 0]).await.unwrap(), vec![135, 135]);
+        assert!(read(1, &[1, 1, 1]).await.is_err());
+        assert!(read(0, &[1, 1]).await.is_err());
+        assert!(read(0, &[1, 1, 1, 1]).await.is_err());
+        assert!(read(0, &[1, 1, 128]).await.is_err());
+        assert!(read(0, &[1, 1, 128, 0]).await.is_err());
+        let mut overflow = vec![255; 9];
+        overflow.extend([1, 1, 0]);
+        assert!(read(0, &overflow).await.is_err());
     }
 }

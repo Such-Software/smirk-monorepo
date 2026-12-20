@@ -14,6 +14,7 @@ import {
   dmChatStatus,
   assertOutgoingChatText,
   dmSenderNameHint,
+  normalizeDmNip05,
   verifyDmSenderName,
   formatNostrAuthority,
   encodeNpub,
@@ -62,7 +63,7 @@ export function MessagesRoute({ wallet }: { wallet: UnlockedWallet }) {
   const [messages, setMessages] = useState<DirectMessage[]>([]);
   const [reply, setReply] = useState<DirectMessage | null>(null);
   const [senderNames, setSenderNames] = useState<Record<string, { hint?: string; verified?: string; error?: string }>>({});
-  const nameTasks = useRef(new Map<string, { hint?: string; at: number }>());
+  const nameTasks = useRef(new Set<string>());
   const selection = useRef({ pubkey: '', generation: 0 });
   // The composer survives the popup closing on blur (ui-drafts.ts). Cleared on lock and wallet switch.
   // The sender keeps the same pending operation while switching Inbox sections.
@@ -127,40 +128,30 @@ export function MessagesRoute({ wallet }: { wallet: UnlockedWallet }) {
     selection.current = { pubkey: selectedPubkey, generation: selection.current.generation + 1 };
   }
 
-  const verifySender = async (key: string, hint: string, allowForeign: boolean) => {
+  // Fetching a public profile identifies the sender to the relay. Looking up
+  // the handle then discloses the name to that domain. Both are opt-in.
+  const verifySender = async (message: DirectMessage, hint?: string) => {
+    const key = message.fromPubkeyHex;
+    if (nameTasks.current.has(key)) return;
+    nameTasks.current.add(key);
     const currentSelection = selection.current;
     const scope = backendScope(api);
-    const verified = await verifyDmSenderName(key, hint, { homeDomain: nip05HomeDomain(), allowForeign });
-    if (selection.current !== currentSelection || !scope.current()) return;
-    setSenderNames((prev) => prev[key]?.hint !== hint ? prev : ({ ...prev, [key]: {
-      hint, ...(verified ? { verified } : { error: 'Name could not be verified for this key.' }),
-    } }));
+    try {
+      if (!hint) {
+        const found = await dmSenderNameHint(message).catch(() => undefined);
+        if (selection.current !== currentSelection || !scope.current()) return;
+        setSenderNames(prev => ({ ...prev, [key]: found ? { hint: found } : { error: 'No sender name found.' } }));
+        return;
+      }
+      const verified = await verifyDmSenderName(key, hint, { homeDomain: nip05HomeDomain(), allowForeign: true });
+      if (selection.current !== currentSelection || !scope.current()) return;
+      setSenderNames(prev => ({ ...prev, [key]: {
+        hint, ...(verified ? { verified } : { error: 'Name could not be verified for this key.' }),
+      } }));
+    } finally {
+      if (selection.current === currentSelection) nameTasks.current.delete(key);
+    }
   };
-
-  useEffect(() => {
-    if (identity?.pubkeyHex !== selectedPubkey) return;
-    const currentSelection = selection.current;
-    const scope = backendScope(api);
-    void (async () => {
-      // Prefer an encrypted hint when old messages from the same author lack one.
-      const senders = new Map<string, DirectMessage>();
-      for (const dm of messages) {
-        if (!senders.has(dm.fromPubkeyHex) || (!senders.get(dm.fromPubkeyHex)?.senderNip05 && dm.senderNip05)) senders.set(dm.fromPubkeyHex, dm);
-      }
-      for (const dm of senders.values()) {
-        if (selection.current !== currentSelection || !scope.current()) return;
-        const previous = nameTasks.current.get(dm.fromPubkeyHex);
-        if (previous && previous.hint === dm.senderNip05 && Date.now() - previous.at < 60000) continue;
-        const task = { ...(dm.senderNip05 ? { hint: dm.senderNip05 } : {}), at: Date.now() };
-        nameTasks.current.set(dm.fromPubkeyHex, task);
-        const hint = await dmSenderNameHint(dm).catch(() => undefined);
-        if (selection.current !== currentSelection || !scope.current()) return;
-        if (!hint || nameTasks.current.get(dm.fromPubkeyHex) !== task) continue;
-        setSenderNames((prev) => prev[dm.fromPubkeyHex]?.hint === hint ? prev : ({ ...prev, [dm.fromPubkeyHex]: { hint } }));
-        if (hint.split('@')[1] === nip05HomeDomain()) await verifySender(dm.fromPubkeyHex, hint, false);
-      }
-    })();
-  }, [messages, selectedPubkey, identity]);
 
   useEffect(() => {
     let cancelled = false;
@@ -561,6 +552,7 @@ export function MessagesRoute({ wallet }: { wallet: UnlockedWallet }) {
             ) : (
               messages.map((m) => {
                 const name = senderNames[m.fromPubkeyHex];
+                const hint = normalizeDmNip05(m.senderNip05) ?? name?.hint;
                 const display = formatNostrAuthority({ npub: m.fromNpub, nip05: name?.verified,
                   verified: !!name?.verified, homeDomain: nip05HomeDomain() });
                 const parent = identity ? dmReplyParent(m, messages, identity.pubkeyHex) : undefined;
@@ -586,9 +578,10 @@ export function MessagesRoute({ wallet }: { wallet: UnlockedWallet }) {
                   {m.fromPubkeyHex === identity?.pubkeyHex && peer && <div data-testid="message-recipient" style={{ fontSize: 14, overflowWrap: 'anywhere' }}>
                     To {senderNames[peer]?.verified ?? encodeNpub(Uint8Array.from(peer.match(/../g)!, (x) => parseInt(x, 16)))}
                   </div>}
-                  {name?.hint && !name.verified && name.hint.split('@')[1] !== nip05HomeDomain() && (
-                    <button type="button" data-testid="message-verify-handle" onClick={() => void verifySender(m.fromPubkeyHex, name.hint!, true)}>
-                      Verify name with {name.hint.split('@')[1]}
+                  {!name?.verified && identity && m.fromPubkeyHex !== identity.pubkeyHex && (
+                    <button type="button" data-testid="message-verify-handle" style={{ overflowWrap: 'anywhere' }}
+                      onClick={() => void verifySender(m, hint)}>
+                      {hint ? 'Verify name with ' + hint.split('@')[1] : 'Find name on relay'}
                     </button>
                   )}
                   {name?.error && <div role="status" style={{ fontSize: 14 }}>{name.error}</div>}

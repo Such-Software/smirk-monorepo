@@ -4,17 +4,9 @@
  *
  *   goblin:<npub|nprofile>?amount=<GRIN>&memo=&proof=<grin1…>&order=MM-<hex>&notify=<npub>&count=<n>
  *
- * We accept both the `goblin:` and `nostr:` schemes. Parsing is pure + total:
- * every field is validated and decoded here, so the send-review UI gets a
- * structured, prefilled request it can render without re-parsing. A throw means
- * "not a pay-link we can honor"; the caller surfaces it, never guesses.
- *
- *   - `amount`:   GRIN, decimal; also converted to nanogrin (1 GRIN = 1e9 nano).
- *   - `proof`:    a `grin1…` proof address; its PRESENCE turns on native Grin
- *                 payment-proof mode (the recipient wants a signed payment proof).
- *   - `order`:    opaque `MM-<hex>` invoice id, echoed back in a payment-request tag.
- *   - `notify`:   a watcher npub the wallet gift-wraps the proof to on settlement.
- *   - `count`:    batch invoice count (≥1).
+ * Parse the recipient and requested fields for the wallet handoff. This
+ * does not execute an order, create a proof or contact a watcher. A wallet
+ * must refuse unsupported checkout terms before opening an ordinary send.
  */
 
 import { decode as nip19decode } from 'nostr-tools/nip19';
@@ -32,7 +24,7 @@ export interface GoblinPayRequest {
   /** …converted to integer nanogrin. */
   amountNanogrin?: number;
   memo?: string;
-  /** `grin1…` proof address; presence ⇒ payment-proof mode. */
+  /** `grin1…` proof address; indicates a request for payment-proof mode. */
   proofAddress?: string;
   proofMode: boolean;
   /** Opaque `MM-<hex>` invoice id. */

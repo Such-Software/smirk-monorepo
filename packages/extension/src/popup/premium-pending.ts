@@ -20,39 +20,53 @@ function scoped(fingerprint: string): string {
   return `${KEY}:${fingerprint}`;
 }
 
-/** The remembered invoice for this wallet, or `null`. Never throws. */
+/** Only an absent record means no invoice. Never erase on a failed read. */
 export async function loadPendingPremium(
   fingerprint: string | undefined,
 ): Promise<PendingPremiumInvoice | null> {
-  if (!fingerprint) return null;
-  try {
-    const got = await chrome.storage.local.get(scoped(fingerprint));
-    const v = got[scoped(fingerprint)] as PendingPremiumInvoice | undefined;
-    return v && typeof v.invoiceId === 'string' ? v : null;
-  } catch {
-    return null;
-  }
+  if (!fingerprint) throw new Error('Wallet unavailable.');
+  const key = scoped(fingerprint);
+  const v = (await chrome.storage.local.get(key))[key] as PendingPremiumInvoice | undefined;
+  if (v === undefined) return null;
+  if (!v || typeof v.invoiceId !== 'string' || !v.invoiceId || typeof v.apiBase !== 'string' ||
+      typeof v.payTo !== 'string' || !Number.isSafeInteger(v.createdAt) ||
+      (v.payOptions !== undefined && !Array.isArray(v.payOptions))) throw new Error('Unreadable invoice.');
+  return v;
 }
 
-/** Remember an invoice. Best-effort: losing it costs a retry, never money. */
+async function withInvoiceLock<T>(key: string, action: () => Promise<T>): Promise<T> {
+  // Serialize popup and tab mutations where Web Locks are available.
+  return globalThis.navigator?.locks ? navigator.locks.request(key, action) : action();
+}
+
 export async function savePendingPremium(
   fingerprint: string | undefined,
   pending: PendingPremiumInvoice,
 ): Promise<void> {
-  if (!fingerprint) return;
-  try {
-    await chrome.storage.local.set({ [scoped(fingerprint)]: pending });
-  } catch {
-    // Display state only.
-  }
+  if (!fingerprint) throw new Error('Wallet unavailable.');
+  const key = scoped(fingerprint);
+  await withInvoiceLock(key, async () => {
+    if (await loadPendingPremium(fingerprint)) throw new Error('Review your existing invoice first.');
+    await chrome.storage.local.set({ [key]: pending });
+    const saved = await loadPendingPremium(fingerprint);
+    if (saved?.invoiceId !== pending.invoiceId || saved.apiBase !== pending.apiBase ||
+        saved.createdAt !== pending.createdAt || saved.payTo !== pending.payTo) throw new Error('Invoice save failed.');
+  });
 }
 
-/** Forget the invoice, once redeemed or abandoned. */
-export async function clearPendingPremium(fingerprint: string | undefined): Promise<void> {
+/** Only Forget Wallet may remove without an exact invoice match. */
+export async function clearPendingPremium(
+  fingerprint: string | undefined, expected?: PendingPremiumInvoice,
+): Promise<void> {
   if (!fingerprint) return;
-  try {
-    await chrome.storage.local.remove(scoped(fingerprint));
-  } catch {
-    // Display state only.
-  }
+  const key = scoped(fingerprint);
+  await withInvoiceLock(key, async () => {
+    if (expected) {
+      const saved = await loadPendingPremium(fingerprint);
+      if (saved?.invoiceId !== expected.invoiceId || saved.apiBase !== expected.apiBase ||
+          saved.createdAt !== expected.createdAt) throw new Error('Invoice changed.');
+    }
+    await chrome.storage.local.remove(key);
+    if (await loadPendingPremium(fingerprint)) throw new Error('Invoice removal failed.');
+  });
 }

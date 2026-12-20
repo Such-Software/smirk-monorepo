@@ -25,7 +25,7 @@ export function NativeReverseMakerPanel({sourceAvailable,view,onAction,canHandof
   <MakerOfferStatus phase={view.phase} offerExpiresAt={view.offerExpiresAt} listenUntil={view.listenUntil} offerDelivery={view.deliveries.find(row=>row.stage==='offer')?.outcome}
    listening={view.listening} subscribedRelays={view.subscribedRelays} suspended={view.foregroundSuspended} expired={offerExpired}/>
   {!sourceAvailable&&<p role="status">This swap direction is not available right now. Use Trocador or THORChain to swap in the meantime.</p>}
-  {view.inboxLimited&&<p role="status">Message limit reached. Close this session and start again.</p>}
+  {view.inboxLimited&&<p role="status">Message limit reached. {view.listening?'Stop listening, then listen again.':'Listen again to check for new requests.'}</p>}
   {view.listenOutcome==='unknown'&&<p role="status">The relay listening outcome is unknown.</p>}
   {view.foregroundSuspended&&<Button testid="reverse-maker-resume" disabled={!sourceAvailable||view.busy||view.phase==='closed'} onClick={()=>{if(currentResume())onAction('resume');}}>Resume swap</Button>}
   {view.phase==='local'&&button('prepare-offer','Prepare offer')}
@@ -33,7 +33,7 @@ export function NativeReverseMakerPanel({sourceAvailable,view,onAction,canHandof
   {view.phase==='awaiting-connect'&&<>{button('publish-offer','Resend cached offer',!offerExpired)}{view.connects.map(row=><div key={row.digest32}>{button('answer-connect','Review and answer connection',!offerExpired&&!view.inboxLimited,row.digest32)}</div>)}</>}
   {view.phase==='ack-prepared'&&button('publish-ack','Send connection reply')}
   {view.phase==='awaiting-intent'&&<>{button('publish-ack','Resend cached reply')}{view.intents.map(row=><div key={row.digest32}><p>Swap request ready for review.</p>{button('accept-intent','Review request and continue',!view.inboxLimited&&canAcceptIntent,row.digest32)}</div>)}</>}
-  {['awaiting-connect','awaiting-intent'].includes(view.phase)&&<div>{view.listening?button('stop-listening','Stop listening'):button('listen','Listen for peer',!offerExpired&&!view.inboxLimited)}</div>}
+  {['awaiting-connect','awaiting-intent'].includes(view.phase)&&<div>{view.listening?button('stop-listening','Stop listening'):button('listen','Listen for peer',!offerExpired)}</div>}
   {view.phase==='handoff-ready'&&button('take-handoff',`Continue as ${pair.privacy.toUpperCase()}-paying follower`,canHandoff)}
  </section>;
 }

@@ -49,7 +49,7 @@ export interface AuthMethods {
     wowStartHeight?: number;
     /** Unix timestamp (seconds) that was signed. */
     signedTimestamp: number;
-    /** Bitcoin message signature of `smirk-auth-{timestamp}` using BTC private key. */
+    /** Single-use instance-bound Bitcoin login proof from walletLoginProof. */
     signature: string;
     /**
      * Derivation-rotation proof for a wallet registered under its pre-v0.3 BTC
@@ -300,6 +300,15 @@ export function createAuthMethods(client: ApiClient): AuthMethods {
           payment_invoice_id: params.paymentInvoiceId,
         }),
       });
+      // Older servers expect bare base64. A retry with their timestamp-only
+      // format would lose instance binding, so give a concrete upgrade path.
+      if (params.signature.startsWith('v2:')) {
+        if (result.status === 400 && result.error === 'Invalid signature encoding (expected base64)') {
+          result.error = 'This server needs an update for single-use wallet sign-in. Contact its operator.';
+        } else if (result.status === 401 && result.error === 'signature verification failed') {
+          result.error = 'Wallet sign-in failed. Check that the selected API URL matches the server’s public API URL.';
+        }
+      }
       return transformResponse(result, snakeToCamel<AuthResponseCamel>);
     },
 

@@ -23,7 +23,7 @@ import { ensureWasmInit } from '../wasm-init';
 import { send } from '../send-handler';
 import { claimPublicTip } from '../tip-claim-handler';
 import { approvalPopupBridge, type PendingApproval } from '../../background/dapp/approval';
-import { writeDappPublicCache } from '../../background/dapp/provider';
+import { writeDappPublicCache, clearDappPublicCache } from '../../background/dapp/provider';
 import { executeApproval } from '../../dapp-popup';
 
 interface ApprovalAppProps {
@@ -137,12 +137,14 @@ export function ApprovalApp({ approvalId }: ApprovalAppProps) {
   // the SW provider's session-expiry check works (Finding 13).
   useEffect(() => {
     if (walletState?.kind === 'unlocked') {
-      void store.load().then((s) => {
-        const minutes = s.ui.autoLockMinutes ?? 0;
-        void writeDappPublicCache(
-          dappPublicCacheFor(walletState.wallet, minutes),
-        );
-      });
+      let active = true;
+      const wallet = walletState.wallet;
+      const ready = wallet.mnemonic && !wallet.sessionSecrets?.grin ? ensureWasmInit() : Promise.resolve();
+      void Promise.all([store.load(), ready]).then(async ([s]) => {
+        if (!active || walletKeystore.getUnlocked() !== wallet) return;
+        await writeDappPublicCache(dappPublicCacheFor(wallet, s.ui.autoLockMinutes ?? 0));
+      }).catch(async () => { if (active) await clearDappPublicCache(); });
+      return () => { active = false; };
     }
   }, [walletState]);
 

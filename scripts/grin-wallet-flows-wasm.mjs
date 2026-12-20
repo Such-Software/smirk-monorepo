@@ -54,8 +54,9 @@ try {
   check(parse(wasm.grin_slatepack_unpack_with_secret(plainPack, transportSecret)).payload_hex === plaintextHex);
   const encryptedPack = wasm.grin_slatepack_pack_encrypted(plaintextHex, transportAddress, transportPublic);
   const encrypted = parse(wasm.grin_slatepack_unpack(encryptedPack));
-  check(encrypted.mode === 'encrypted' && encrypted.sender === transportAddress && encrypted.payload_hex !== plaintextHex);
-  check(parse(wasm.grin_slatepack_unpack_with_secret(encryptedPack, transportSecret)).payload_hex === plaintextHex);
+  check(encrypted.mode === 'encrypted' && encrypted.sender === null && encrypted.payload_hex !== plaintextHex);
+  const opened = parse(wasm.grin_slatepack_unpack_with_secret(encryptedPack, transportSecret));
+  check(opened.sender === transportAddress && opened.payload_hex === plaintextHex);
   passed += 1;
 
   const nonce = () => wasm.grin_random_secret_nonce();
@@ -89,6 +90,23 @@ try {
   check(completedSend.tx_bytes_hex.length > 0 && completedSend.tx_json.body.outputs.length === 2);
   check(parse(completedSend.slate_json).sigs.every(value => typeof value.part === 'string'));
   check(completedSend.final_signature_hex.length === 128);
+  passed += 1;
+
+  phase = 'standard_receiver_proof';
+  const initial = parse(parse(wasm.grin_sender_init_s1(crypto.randomUUID(), 10n, 1n, 'plain',
+    undefined, undefined, nonce(), nonce(), nonce())).slate_json);
+  const sender = wasm.grin_slatepack_address_to_pubkey_hex(
+    wasm.grin_slatepack_address(generateMnemonic(wordlist), 0, 'mainnet'));
+  initial.proof = { saddr: sender, raddr: transportPublic };
+  const receive = extended_private_key_hex => parse(wasm.grin_sign_incoming_send_slate(JSON.stringify({
+    extended_private_key_hex, s1_slate_json: JSON.stringify(initial), output_path: [0, 0, 0, 0],
+    receiver_kernel_nonce_hex: nonce(), bp_rewind_nonce_hex: nonce(), bp_private_nonce_hex: nonce(),
+  })));
+  rejected(() => receive(bob));
+  const signed = receive(parse(wasm.grin_derive_extended_key(transportMnemonic)).extended_private_key_hex);
+  const proof = parse(wasm.grin_slate_v4_from_bin_hex(signed.slate_bin_hex)).proof;
+  check(proof.rsig === parse(signed.slate_json).proof.rsig);
+  check(wasm.grin_verify_payment_proof(10n, signed.kernel_excess_hex, sender, transportPublic, proof.rsig));
   passed += 1;
 
   phase = 'invoice_fee_and_preparation';

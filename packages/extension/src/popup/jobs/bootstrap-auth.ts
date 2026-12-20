@@ -94,6 +94,7 @@ export async function runBootstrapInBackground(
     keys: ReadonlyArray<{ asset: string; publicKey: string }>;
     signedTimestamp: number;
     signature: string;
+    retrySignature?: string;
     inviteCode?: string;
     paymentInvoiceId?: string;
     rotationPublicKey?: string;

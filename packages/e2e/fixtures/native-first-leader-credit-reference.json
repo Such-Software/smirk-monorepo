@@ -76,7 +76,7 @@
     "crates/swap-core/tests/fixtures/wownero-hf20-public-evidence.json": "1370647149c62323c503a063becfd998e87b419d6e4b1a35d5735b1939514728",
     "crates/monero-oxide/monero-oxide/src/transaction.rs": "35d2be648e406a725ee8040b3756ddc2c8da9898eaf1023024429b58c21eefb1",
     "crates/monero-oxide/monero-oxide/src/ringct.rs": "a55bc4f1ab8eb95bb60ecac667a15101e32304b0fedc1e845e3aeb28ea2c4cfc",
-    "crates/monero-oxide/monero-oxide/wallet/src/lib.rs": "f45516aa3f433bdbe322d9d519d4416e1b15d51b8a0dacc8ed740325c95c6530",
+    "crates/monero-oxide/monero-oxide/wallet/src/lib.rs": "87eb86e177821795648e7749dd2a8af55e0bf0642200919d972d0e7934fa71bc",
     "crates/monero-oxide/monero-oxide/wallet/src/scan.rs": "e3b8180729bec93a3bd38300d18371be69d1592c29e04b1a53829a0314e6d28c",
     "crates/monero-oxide/monero-oxide/wallet/src/send/tx.rs": "4dade3935cf4566e72a933c0855ada410f5c36c88fcaaa66bd26805075728f78",
     "crates/monero-oxide/monero-oxide/ed25519/src/commitment.rs": "3e00c0b3fac9430e68553c00d75464bf42b6372eed5276088c6f22cdba7725b5"

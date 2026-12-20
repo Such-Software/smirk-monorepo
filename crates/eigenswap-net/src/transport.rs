@@ -39,6 +39,9 @@ use crate::{
 /// A refusal or failure to establish a connection to a maker.
 #[derive(Debug, thiserror::Error)]
 pub enum ConnectError {
+    /// The selected peer cannot be represented by a durable maker record.
+    #[error("refused: unsupported maker identity length")]
+    InvalidPeerIdentity,
     /// The resume route changed before a network request.
     #[error("refused: the selected maker or transport differs from the saved swap")]
     SavedRouteChanged,

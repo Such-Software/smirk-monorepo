@@ -827,13 +827,7 @@ impl Record {
         let until = mtp
             .checked_add(csv_seconds(tx.input[0].sequence)?)
             .ok_or(Failure::Clock)?;
-        if decimal(&o.tip.median_time)?
-            .checked_add(leader_settlement::RELEASE_MARGIN_SECONDS)
-            .ok_or(Failure::Clock)?
-            >= until
-        {
-            return Err(Failure::Clock);
-        }
+        remaining_window(decimal(&o.tip.median_time)?, now, until, RELEASE_MARGIN_SECONDS)?;
         self.retain_deposit(wow.ok_or(Failure::Reserved)?)?;
         Ok(())
     }
@@ -1304,8 +1298,7 @@ impl Record {
         }
         let source_mtp = preflight.source_mtp.ok_or(Failure::Reserved)?;
         if let Some(maturity) = preflight.lock_maturity {
-            if source_mtp.checked_add(super::ltc_evidence::minimum_funding_csv_seconds(self.capsule.chain_pair()))
-                .ok_or(Failure::Clock)? >= maturity { return Err(Failure::Clock); }
+            remaining_window(source_mtp, now, maturity, minimum_funding_csv_seconds(self.capsule.chain_pair()))?;
         }
         self.capsule
             .acknowledgement(checkpoint, self.revision, preflight.digest)

@@ -75,6 +75,7 @@ test('a known fingerprint refused for want of PoW solves once and resends the sa
     keys: KEYS,
     signedTimestamp: 1_790_000_000,
     signature: 'sig-from-popup',
+    retrySignature: 'fresh-proof-from-popup',
     rotationPublicKey: '03'.padEnd(66, 'b'),
     rotationSignature: 'rotation-sig-from-popup',
   };
@@ -86,7 +87,7 @@ test('a known fingerprint refused for want of PoW solves once and resends the sa
   assert.equal(sent.length, 2);
   assert.equal('altchaSolution' in sent[0]!, false, 'the fast path sends no solution');
   assert.ok(sent[1]!.altchaSolution, 'the resend carries one');
-  assert.equal(sent[1]!.signature, input.signature);
+  assert.equal(sent[1]!.signature, input.retrySignature);
   assert.equal(sent[1]!.signedTimestamp, input.signedTimestamp);
   assert.deepStrictEqual(sent[1]!.keys, sent[0]!.keys);
   for (const body of sent) {

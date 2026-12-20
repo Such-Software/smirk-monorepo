@@ -221,3 +221,26 @@ test('extensionRegister: no rotation fields when there is nothing to rotate', as
   assert.equal('rotation_public_key' in captured.bodyJson, false);
   assert.equal('rotation_signature' in captured.bodyJson, false);
 });
+
+test('single-use proof failures explain server upgrade or URL mismatch without downgrading', async () => {
+  const original = globalThis.fetch;
+  try {
+    for (const [status, error, expected] of [
+      [400, 'Invalid signature encoding (expected base64)', /server needs an update/],
+      [401, 'signature verification failed', /public API URL/],
+    ] as const) {
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        return Response.json({ error }, { status });
+      };
+      const auth = createAuthMethods(new ApiClient('https://test.example/api/v1'));
+      const result = await auth.extensionRegister({ ...MINIMAL_REGISTER_PARAMS, signature: 'v2:example' });
+      assert.equal(result.status, status);
+      assert.match(result.error!, expected);
+      assert.equal(calls, 1);
+    }
+  } finally {
+    globalThis.fetch = original;
+  }
+});

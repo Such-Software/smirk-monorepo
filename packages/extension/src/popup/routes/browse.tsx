@@ -22,7 +22,7 @@ import { readBootstrapCache } from '../bootstrap-cache';
 import { rememberedBackendAccounts } from '../../backend-accounts';
 import { bindDocumentEffect, documentPermissions } from '../../dapp-popup/document-permissions';
 import type { BrowserControllerGlobal, IframeBrowserController } from '../browser-controller';
-import { chromeStoragePermissionStore } from '../../background/dapp/permissions';
+import { chromeStoragePermissionStore, grantEpoch } from '../../background/dapp/permissions';
 import { nip05HomeDomain } from '../nip05';
 import { getPrivateTransportController } from '../private-transport-controller';
 import {
@@ -106,11 +106,11 @@ function ActiveBrowseTab({ controller, walletStateRef }: BrowseTabProps) {
       const ws = walletStateRef.current;
       return ws && ws.kind === 'unlocked' ? ws.wallet : null;
     });
-    const permissions = chromeStoragePermissionStore();
     void controller.setPageRequestHandler(async (req) => {
       const nativeEffect=(req as typeof req & {effect?:Readonly<{signal:AbortSignal;commit():Promise<void>}>}).effect;
       if (requiresEffectGuard && !nativeEffect) throw Error('Desktop request authority unavailable.');
       const effect=nativeEffect?bindDocumentEffect(nativeEffect,()=>({url:api.getBaseUrl(),generation:api.getBackendGeneration(),style:api.getWalletApiStyle(),wallet:walletStateRef.current?.kind==='unlocked'?walletStateRef.current.wallet:null,walletGeneration:walletStateRef.current?.kind==='unlocked'?walletKeystore.captureSessionGeneration():null})):undefined;
+      const permissions = chromeStoragePermissionStore(await grantEpoch());
       const guardedPermissions = effect ? documentPermissions(permissions,()=>effect.commit()) : permissions;
       const dispatch=createWalletHandler({provider,permissions:guardedPermissions,approval:effect?queue.handlerFor(effect):queue.handler,...(effect?{commitEffect:()=>effect.commit()}:{})});
       return createPageRequestBridge(dispatch)(req);

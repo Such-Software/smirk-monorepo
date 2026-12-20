@@ -1,4 +1,5 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
+import { BASICSWAP_MAX_RELAYS } from './relay-presets';
 import { extensionPageOk } from '../../internal/extension-page';
 import {activePrivateBrowserCandidate,currentPrivateBrowserCandidatePin,type PrivateBrowserCandidatePin} from '../../internal/native-private-browser-candidate';
 import { matchesCreatedReadyHistory, selectedPrivateC8ReadyHistory } from '../../internal/native-private-c8-history';
@@ -643,7 +644,7 @@ interface SettlementHostState {
   backupJobs?: Set<Promise<unknown>>;
   backupAbort?: () => void;
 }
-function settlementPair(state:SettlementHostState):Readonly<NativeChainPair>{
+function settlementPair(state:Pick<SettlementHostState,'descriptor'>):Readonly<NativeChainPair>{
  const recovery=validateRecoveryDescriptor(state.descriptor.recoveryDescriptorJson);return nativePairFromDirection(JSON.parse(recovery.ownerDescriptorJson).direction).pair;
 }
 const settlementHosts = new WeakMap<NativeSettlementHost, SettlementHostState>();
@@ -1389,13 +1390,16 @@ export function closeNativeOriginalChildProof(proof:NativeOriginalChildProof):vo
 /** Opaque, short-lived source observation. It does not release an input or authorize funding. */
 export interface NativeSettledSourceProof { readonly type:'native-settled-source-proof' }
 interface NativeSettledSourceState {
-  readonly state:SettlementHostState;
+  readonly state:Pick<SettlementHostState,'id'|'wallet'|'descriptor'|'descriptorJson'|'revision'|'store'>;
+  readonly pending?:true;
+  readonly preparedOnly?:NativeRecoveryLocator;
   readonly facts:Readonly<Record<string,unknown>>;
   readonly history?: NativeRetainedHistory;
   current():void; free():void;
 }
 export interface NativeRetainedHistoryProof { readonly type:'native-retained-history-proof' }
-export type NativePriorCaseProof = NativeSettledSourceProof | NativeRetainedHistoryProof;
+interface NativePendingCaseProof { readonly type:'native-pending-case-proof' }
+export type NativePriorCaseProof = NativeSettledSourceProof | NativeRetainedHistoryProof | NativePendingCaseProof;
 const settledSourceProofs=new WeakMap<NativePriorCaseProof,NativeSettledSourceState>();
 const settledSourceIoUnknown=new WeakSet<SettlementHostState>();
 /** The host fetches both frames from its captured transport; callers cannot supply evidence. */
@@ -1481,7 +1485,7 @@ export function assertNativeSettledSourceProof(proof:NativeSettledSourceProof,wa
   protocolNamespace32:string;fundingTxid32:string;fundingWireDigest32:string;
 }>):void {
   const saved=proof&&typeof proof==='object'?settledSourceProofs.get(proof):undefined;
-  if(!saved||saved.history||saved.state.wallet!==wallet)throw refused();
+  if(!saved||saved.history||saved.pending||saved.state.wallet!==wallet)throw refused();
   saved.current();
   const f=saved.facts;
   if(f.reservationOperation32!==expected.operation32||f.planDigest32!==expected.planDigest32
@@ -1821,7 +1825,7 @@ export function settlementFundingIdentity(host:NativeSettlementHost):Readonly<{u
 }
 
 function settlementRelaySnapshot(input:readonly string[]):readonly string[] {
-  if(!Array.isArray(input)||input.length<1||input.length>3)throw refused();
+  if(!Array.isArray(input)||input.length<1||input.length>BASICSWAP_MAX_RELAYS)throw refused();
   const result=input.map(text=>{
     if(typeof text!=='string'||text.length>2048)throw refused();
     let url:URL;try{url=new URL(text);}catch{throw refused();}
@@ -2130,16 +2134,23 @@ async function collectLeaderMultiBackupPass(host:NativeSettlementHost,state:Sett
   }else assertLtcMultiBackupInventoryUnfunded(ltc,descriptor,state.wallet,proofsForAsset(proofs,state.wallet,settlementPair(state).utxoAsset));
   const catalogRows=await catalog.snapshotCiphertextsForMultiBackup();current();
   const settlementRows=await state.store.snapshotCiphertextsForMultiBackup();current();
-  if(catalogRows.locators.length!==settlementRows.cases.length||settlementRows.cases.length!==proofStates.length+1)return backupFail('additional_settlement_case');
+  const preparedOnly=proofStates.filter(proof=>proof.preparedOnly);
+  if(catalogRows.locators.length!==settlementRows.cases.length+preparedOnly.length||catalogRows.locators.length!==proofStates.length+1)return backupFail('additional_settlement_case');
   const children:NativeMultiBackupPass['children'][number][]=[],used=new Set<NativeSettledSourceState>(),usedLocators=new Set<string>();
   let selectedChild:NativeSettlementBackupComponents['child']|undefined;
   const digestObject=(value:unknown)=>bytesToHex(sha256(new TextEncoder().encode(canonicalJson(value))));
   for(const envelope of settlementRows.cases){
     const record=await state.store.readCase(envelope.id);current();
-    if(record.phase!=='Ready'||!record.capsule)return backupFail('settlement_association');
     const saved=record.id===state.id?undefined:proofStates.find(proof=>proof.state.id===record.id);
-    if(record.id===state.id){if(record.descriptor!==state.descriptorJson||record.capsule.digest32!==checkpoint)return backupFail('settlement_association');}
-    else if(!saved||used.has(saved)||saved.state.descriptorJson!==record.descriptor||saved.facts.checkpointDigest32!==record.capsule.digest32)return backupFail('settlement_association');
+    if(record.id!==envelope.id)return backupFail('settlement_association');
+    if(record.id===state.id){
+      if(record.phase!=='Ready'||record.descriptor!==state.descriptorJson||record.capsule?.digest32!==checkpoint)return backupFail('settlement_association');
+    } else {
+      if(!saved||used.has(saved)||saved.state.descriptorJson!==record.descriptor)return backupFail('settlement_association');
+      if(saved.pending){
+        if(record.phase!=='Pending'||record.revision!==1||record.capsule!==null||preserveCreated)return backupFail('pending_association');
+      } else if(record.phase!=='Ready'||!record.capsule||saved.facts.checkpointDigest32!==record.capsule.digest32)return backupFail('settlement_association');
+    }
     const caseDescriptor=validateSettlementDescriptor(record.descriptor),recovery=validateRecoveryDescriptor(caseDescriptor.recoveryDescriptorJson);
 
     const locator=await catalog.read(caseDescriptor.readyLocatorId);current();
@@ -2149,12 +2160,23 @@ async function collectLeaderMultiBackupPass(host:NativeSettlementHost,state:Sett
       ||locator.prepared.checkpointDigest32!==caseDescriptor.sourceV5Digest32||locator.prepared.preparedDigest32!==caseDescriptor.readyPreparedDigest32
       ||bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(locator.prepared))))!==caseDescriptor.readyAcknowledgementDigest32)return backupFail('catalog_association');
     const expected=record.id===state.id?bytesToHex(originalV6):saved!.facts.originalChildDigest32;
+    if(saved?.pending&&expected!==caseDescriptor.sourceV5Digest32)return backupFail('pending_association');
     if(typeof expected!=='string'||! /^[0-9a-f]{64}$/.test(expected))return backupFail('original_child_digest');
     const child=await readRetainedBackupChild(recovery.protocolNamespace32,expected,current,state.runtime.signal);
     const value=Object.freeze({namespace32:child.namespace32,fence:Object.freeze({present:true as const,value:Object.freeze({...child.fence.value})}),
       record:Object.freeze({present:true as const,ciphertextHex:bytesToHex(child.record.ciphertext),digest32:expected})});
     children.push(Object.freeze({child:value,originalChildDigest32:expected}));
     if(record.id===state.id)selectedChild=value;else used.add(saved!);
+  }
+  for(const saved of preparedOnly){
+    const locator=await catalog.read(saved.preparedOnly!.id);current();
+    if(preserveCreated||usedLocators.has(locator.id)||!catalogRows.locators.some(row=>row.id===locator.id)
+      ||!locator.prepared||locator.phase!=='Ready'||canonicalJson(locator)!==canonicalJson(saved.preparedOnly))return backupFail('catalog_association');
+    const recovery=validateRecoveryDescriptor(locator.descriptor),expected=locator.prepared.checkpointDigest32;
+    const child=await readRetainedBackupChild(recovery.protocolNamespace32,expected,current,state.runtime.signal);
+    children.push(Object.freeze({child:{namespace32:child.namespace32,fence:child.fence,
+      record:{present:true as const,ciphertextHex:bytesToHex(child.record.ciphertext),digest32:expected}},originalChildDigest32:expected}));
+    usedLocators.add(locator.id);used.add(saved);
   }
   if(!selectedChild||used.size!==proofStates.length||usedLocators.size!==catalogRows.locators.length)return backupFail('association');
   const allRows=[ltc.ledger,catalogRows.anchor,catalogRows.index,...catalogRows.locators,settlementRows.anchor,settlementRows.index,...settlementRows.cases];
@@ -2457,11 +2479,84 @@ export async function readLeaderPriorBackupCases(host:NativeSettlementHost):Prom
  if(result.state!=='ready'||result.summaries.length<1||result.summaries.length>256)return backupFail('additional_settlement_case');
  const seen=new Set<string>(),prior:string[]=[];let selected=0;
  for(const row of result.summaries){
-  if(row.phase!=='Ready'||row.backendIdentity32!==state.descriptor.backendIdentity32||seen.has(row.id))return backupFail('additional_settlement_case');
-  seen.add(row.id);if(row.id===state.id)selected++;else prior.push(row.id);
+  if(row.backendIdentity32!==state.descriptor.backendIdentity32||seen.has(row.id))return backupFail('additional_settlement_case');
+  seen.add(row.id);
+  if(row.id===state.id){
+    if(row.phase!=='Ready')return backupFail('original_ready_required');
+    selected++;
+  }else if(row.phase==='Ready')prior.push(row.id);
+  else if(row.phase==='Pending')prior.push('pending:'+row.id);
+  else return backupFail('additional_settlement_case');
  }
- if(selected!==1)return backupFail('additional_settlement_case');prior.sort();current();return Object.freeze(prior);
+ if(selected!==1)return backupFail('additional_settlement_case');
+ const access=state.original?.leader?.trade?.recoveryCatalog;
+ if(!access)return backupFail('original_ready_required');
+ const catalog=await recoveryStore(access,state.wallet).snapshotCiphertextsForMultiBackup();current();
+ if(catalog.locators.length<seen.size||catalog.locators.length>256)return backupFail('catalog_association');
+ if(catalog.locators.length>seen.size){
+  const extra=new Set(catalog.locators.map(row=>row.id));
+  for(const id of seen){
+   const record=await state.store.readCase(id);current();
+   if(record.id!==id||!extra.delete(validateSettlementDescriptor(record.descriptor).readyLocatorId))return backupFail('catalog_association');
+  }
+  for(const id of extra)prior.push('prepared:'+id);
+ }
+ prior.sort();current();return Object.freeze(prior);
 }
+/** Prior Pending rows have no settlement capsule. Preserve the prepared
+ * checkpoint only if the authenticated locator and released child still
+ * match exactly. No funding, release or settled-state proof is issued. */
+export async function captureLeaderPendingBackupProof(host:NativeSettlementHost,id:string,
+  continuity:Readonly<{signal:AbortSignal;assertCurrent():void}>):Promise<NativePriorCaseProof> {
+  const owner=readyBackupOwner(host);
+  const current=()=>{
+    continuity.assertCurrent();
+    if(continuity.signal.aborted||settlementOwner(host)!==owner||owner.closed)throw refused();
+    owner.runtime.assertCurrent();
+  };
+  current();
+  if(id.startsWith('prepared:')){
+    const access=owner.original?.leader?.trade?.recoveryCatalog;
+    if(!access)return backupFail('original_ready_required');
+    const locatorId=id.slice(9);settlementHash(locatorId);
+    const locator=await recoveryStore(access,owner.wallet).read(locatorId);current();
+    const recovery=validateRecoveryDescriptor(locator.descriptor),original=JSON.parse(recovery.ownerDescriptorJson);
+    if(locator.id!==locatorId||locator.phase!=='Ready'||locator.revision!==2||!locator.prepared
+      ||locator.id!==nativeRecoveryLocatorId(locator.descriptor)||recovery.session.walletScope32!==owner.wallet32
+      ||original.backendIdentity32!==owner.descriptor.backendIdentity32||nativePairFromDirection(original.direction).pair.id!==settlementPair(owner).id)
+      return backupFail('pending_association');
+    const proof:NativePendingCaseProof=Object.freeze({type:'native-pending-case-proof'});
+    settledSourceProofs.set(proof,{state:owner,pending:true,preparedOnly:locator,current,free(){},
+      facts:{protocolNamespace32:recovery.protocolNamespace32,originalChildDigest32:locator.prepared.checkpointDigest32}});
+    return proof;
+  }
+  settlementHash(id);
+  const record=await owner.store.readCase(id);current();
+  if(id===owner.id||record.id!==id||record.phase!=='Pending'||record.revision!==1||record.capsule!==null)
+    return backupFail('pending_association');
+  const descriptor=validateSettlementDescriptor(record.descriptor);
+  const recovery=validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
+  const original=JSON.parse(recovery.ownerDescriptorJson);
+  if(recovery.session.walletScope32!==owner.wallet32||descriptor.backendIdentity32!==owner.descriptor.backendIdentity32
+    ||descriptor.backendIdentity32!==original.backendIdentity32||descriptor.session32!==recovery.session32
+    ||descriptor.graphDigest32!==recovery.graphDigest32||descriptor.readyLocatorId!==nativeRecoveryLocatorId(descriptor.recoveryDescriptorJson)
+    ||descriptor.reservationOperation32!==recovery.reservation.operationId||descriptor.planDigest32!==recovery.reservation.planDigest
+    ||descriptor.authorityHistory32!==recovery.reservation.authorityHistory)return backupFail('pending_association');
+  const proof:NativePendingCaseProof=Object.freeze({type:'native-pending-case-proof'});
+  const state={id,wallet:owner.wallet,descriptor,descriptorJson:record.descriptor,revision:1,store:owner.store};
+  current();
+  settledSourceProofs.set(proof,{state,pending:true,current,free(){},
+    facts:{protocolNamespace32:recovery.protocolNamespace32,originalChildDigest32:descriptor.sourceV5Digest32}});
+  return proof;
+}
+
+export function pendingBackupDescriptor(proof:NativePriorCaseProof,wallet:UnlockedWallet):SettlementDescriptor|NativeRecoveryLocator {
+  const saved=settledSourceProofs.get(proof);
+  if(!saved?.pending||saved.state.wallet!==wallet)throw refused();
+  saved.current();
+  return saved.preparedOnly??saved.state.descriptor;
+}
+
 /** Explicit private preservation selection. Malformed supplied evidence fails inside the owning action. */
 export function requestsCreatedArchiveFile():boolean {
   return (import.meta as ImportMeta & {__SMIRK_PRIVATE_LTC_RETAINED_HISTORY__?:{createdArchivePacketSha256?:string}})
@@ -2665,11 +2760,18 @@ export function prepareLeaderReadyMultiBackupFile(host:NativeSettlementHost,refe
   return fileRef;
  });
 }
-function backupFileJob<T>(file: BackupFile, work: () => Promise<T>): Promise<T> {
+function backupFileJob<T>(file: BackupFile, work: () => Promise<T>, gesture = false): Promise<T> {
   if (file.jobs.size) return backupFail('busy');
   let resolve!: (value: T) => void, reject!: (error: unknown) => void;
   const pending = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); file.jobs.add(pending);
-  void pending.then(() => file.jobs.delete(pending), error => { file.jobs.delete(pending); file.failures.push(error); if (!file.closed) file.phase = 'failed'; });
+  void pending.then(() => file.jobs.delete(pending), error => {
+    file.jobs.delete(pending);
+    // The gesture promise already reports a canceled picker or wrong file.
+    // Retire this flow. Only independent cleanup or verification failures
+    // should also poison the owner when it closes the failed file.
+    if (!gesture || file.closed || error instanceof AggregateError) file.failures.push(error);
+    if (!file.closed) file.phase = 'failed';
+  });
   void backupJob(file.stamp.state, work).then(resolve, reject); return pending;
 }
 export function saveLeaderReadyBackupFile(reference: LeaderReadyBackupFile): Promise<'needs-reopen' | 'pending-verification'> {
@@ -2677,11 +2779,11 @@ export function saveLeaderReadyBackupFile(reference: LeaderReadyBackupFile): Pro
   return backupFileJob(file, async () => {
     const proof = await saveReadyBackupFile(file.flow!); backupFile(reference);
     if (proof) { file.proof = proof; file.phase = 'pending-verification'; } else file.phase = 'needs-reopen'; return file.phase;
-  });
+  }, true);
 }
 export function reopenLeaderReadyBackupFile(reference: LeaderReadyBackupFile): Promise<void> {
   const file = backupFile(reference); if (file.phase !== 'needs-reopen' || !file.flow) return backupFail('busy');
-  return backupFileJob(file, async () => { const proof = await reopenReadyBackupFile(file.flow!); backupFile(reference); file.proof = proof; file.phase = 'pending-verification'; });
+  return backupFileJob(file, async () => { const proof = await reopenReadyBackupFile(file.flow!); backupFile(reference); file.proof = proof; file.phase = 'pending-verification'; }, true);
 }
 export function verifyLeaderReadyBackupFile(host: NativeSettlementHost, reference: LeaderReadyBackupFile, codec: NativeSettlementBackupCodec,
   source: BackupSource, nativeMetadataText: string): Promise<LeaderReadyBackupVerifiedData> {

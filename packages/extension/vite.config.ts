@@ -1,3 +1,4 @@
+import { writeWasmNotices } from '../extension/wasm-notices';
 import { nativeSwapProductPlugin, nativeBuildAdmissionPlugin } from './native-swap-product-plugin';
 import { defineConfig } from 'vite';
 import { resolve } from 'path';
@@ -90,6 +91,7 @@ function copyMonorepoAssets() {
       const wasmPkgDir = '../../crates/smirk-wasm/pkg';
       const wasmDest = 'dist/wasm';
       mkdirSync(wasmDest, { recursive: true });
+      writeWasmNotices(wasmDest, resolve(__dirname, '../../crates/swap-core/vendor/basicswap-secp256k1'));
       try {
         copyFileSync(`${wasmPkgDir}/smirk_wasm.js`, `${wasmDest}/smirk_wasm.js`);
         copyFileSync(`${wasmPkgDir}/smirk_wasm_bg.wasm`, `${wasmDest}/smirk_wasm_bg.wasm`);

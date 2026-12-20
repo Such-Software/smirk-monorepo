@@ -177,3 +177,13 @@ it('keeps a trade trackable after an unrecognized provider status', async () => 
     state: 'pending', reason: 'awaiting_confirmations',
   });
 });
+
+it('requires a fresh open trade with the same deposit address before opening Send', async () => {
+  for (const status of ['new', 'waiting', 'confirming', 'expired', 'provider_review']) {
+    const adapter = trocadorWithFetchStub(async () =>
+      Response.json([{ trade_id: 'TRADE-XYZ', address_provider: 'destination', status }]));
+    assert.equal(await adapter.acceptsDeposit('TRADE-XYZ', 'destination'), ['new', 'waiting'].includes(status));
+    assert.equal(await adapter.acceptsDeposit('TRADE-XYZ', 'other'), false);
+    await assert.rejects(adapter.acceptsDeposit('other', 'destination'));
+  }
+});

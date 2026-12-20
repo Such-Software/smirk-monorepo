@@ -17,6 +17,15 @@ pub(super) fn minimum_funding_csv_seconds(pair: ChainPair) -> u64 {
     completion_budget_seconds(pair) + RELEASE_MARGIN_SECONDS
 }
 
+/// A lagging backend must not extend the remaining window for an irreversible
+/// action. This only narrows admission. Refund and swipe maturity always use MTP.
+pub(super) fn remaining_window(mtp: u64, now: u64, maturity: u64, margin: u64) -> Result<u64> {
+    maturity.checked_sub(mtp.max(now))
+        .and_then(|remaining| remaining.checked_sub(margin))
+        .filter(|remaining| *remaining > 0)
+        .ok_or(Failure::Clock)
+}
+
 pub(super) fn check_completion_budget(
     now: u64,
     msg4_until: u64,
@@ -59,6 +68,21 @@ pub(super) fn check_completion_budget_for_pair(
 mod pair_budget_tests {
     use super::*;
     use crate::basicswap::ltc_graph::CsvDelay;
+
+    #[test]
+    fn delayed_blocks_consume_only_the_remaining_safety_window() {
+        for utxo in [UtxoAsset::Litecoin, UtxoAsset::Bitcoin] {
+            let pair = ChainPair { utxo, privacy: PrivacyAsset::Monero };
+            for margin in [minimum_funding_csv_seconds(pair), RELEASE_MARGIN_SECONDS] {
+                let mtp = 1_700_000_000;
+                let delayed = mtp + 8 * utxo.block_seconds();
+                let maturity = delayed + margin + 120;
+                assert_eq!(remaining_window(mtp, delayed, maturity, margin).unwrap(), 120);
+                assert!(remaining_window(mtp, delayed + 120, maturity, margin).is_err());
+                assert!(remaining_window(delayed + 120, mtp, maturity, margin).is_err());
+            }
+        }
+    }
 
     #[test]
     fn pair_budgets_preserve_legacy_and_follow_each_chain_timing() {

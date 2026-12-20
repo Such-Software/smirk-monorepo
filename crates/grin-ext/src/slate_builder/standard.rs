@@ -282,6 +282,35 @@ pub fn receiver_round_s2(params: &ReceiverRoundParams) -> Result<ReceiverRoundOu
     s2.sigs = sigs;
     s2.coms = Some(coms);
 
+    if let Some(request) = &mut s2.proof {
+        // Standard V4 proofs attest to this wallet's own recoverable
+        // output and the aggregate kernel, using the primary address.
+        if s2.ver.version != 4 || s2.num_parts != 2 || amount == 0 || request.rsig.is_some() {
+            return Err("invalid standard payment proof request".to_string());
+        }
+        let (Some(ext), Some(path)) = (&params.extended_private_key, &params.output_path) else {
+            return Err("payment proof requires a wallet-derived output".to_string());
+        };
+        let blind = crate::derive_blind(ext, path, amount, SwitchCommitmentType::Regular)?;
+        if blind != params.receiver_output_blind {
+            return Err("payment proof output does not belong to this wallet".to_string());
+        }
+        let sender = ed25519_dalek::VerifyingKey::from_bytes(&request.saddr)
+            .map_err(|_| "invalid payment proof sender")?;
+        if sender.is_weak() {
+            return Err("invalid payment proof sender".to_string());
+        }
+        let secret = zeroize::Zeroizing::new(
+            crate::slatepack_address::address_secret_from_extended(ext, 0)?,
+        );
+        let receiver = ed25519_dalek::SigningKey::from_bytes(&secret).verifying_key();
+        if receiver.to_bytes() != request.raddr {
+            return Err("payment proof receiver does not match this wallet".to_string());
+        }
+        let kernel = crate::transaction::pubkey_to_commitment(&p_total)?;
+        request.rsig = Some(crate::sign_payment_proof(amount, &kernel, &request.saddr, &secret));
+    }
+
     let context = ReceiverContext {
         slate_id: s2.id.clone(),
         amount,

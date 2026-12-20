@@ -3,6 +3,7 @@ import {exactCryptonoteFeePlan} from './cryptonote-fee-plan';
 import { assertDistinctPrivacySweepSource } from '@smirk/core/internal/wallet-authority';
 import { assertUtxoSpendLease,createUtxoSpendPlan,type LtcSpendLease,assertRestoreAssetReady, type RestoreContext } from '@smirk/core';
 import { utxoSpendLedger } from './singletons';
+import { tipSweepReports, type SweepCheckpoint } from './tip-sweep-reports';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 /**
  * Receiver-side tip claim handler.
@@ -182,12 +183,19 @@ export async function claimSocialTip(
   }
   // Step 1: backend claim returns encrypted_key + tip_address.
   documentScope?.current();
+  const reports = tipSweepReports(wallet, userId);
+  const saved = await reports.check(tipId);
+  if (saved) return saved;
+  const checkpoint: SweepCheckpoint = (txid, images) => reports.prepare(tipId, txid, images);
+  documentScope?.current();
   const claim = await api.claimSocialTip(tipId);
   documentScope?.current();
   if (claim.error || !claim.data) {
     return { ok: false, error: claim.error ?? 'Backend rejected claim' };
   }
   const { encrypted_key, tip_address, reported_sweep_txid } = claim.data;
+  if (reported_sweep_txid && asset !== 'xmr' && asset !== 'wow')
+    return { ok: true, txid: reported_sweep_txid, confirming: true };
   if (!encrypted_key) {
     return { ok: false, error: 'Tip has no encrypted key — cannot decrypt' };
   }
@@ -214,14 +222,14 @@ export async function claimSocialTip(
     switch (asset) {
       case 'btc':
       case 'ltc':
-        sweep = await sweepUtxoKey(asset, decrypted, tip_address, wallet, documentScope ? { documentScope } : {});
+        sweep = await sweepUtxoKey(asset, decrypted, tip_address, wallet, { checkpoint, ...(documentScope ? { documentScope } : {}) });
         break;
       case 'xmr':
       case 'wow':
-        sweep = await sweepXmrWow(asset, decrypted, tip_address, wallet, tipId, reported_sweep_txid ?? undefined, documentScope);
+        sweep = await sweepXmrWow(asset, decrypted, tip_address, wallet, tipId, reported_sweep_txid ?? undefined, documentScope, checkpoint);
         break;
       case 'grin':
-        sweep = await sweepGrin(decrypted, wallet, userId, restoreContext, documentScope);
+        sweep = await sweepGrin(decrypted, wallet, userId, restoreContext, documentScope, checkpoint);
         break;
     }
   } catch (e) {
@@ -233,63 +241,21 @@ export async function claimSocialTip(
 
   if (!sweep.ok) return sweep;
 
-  // Step 4: confirm sweep server-side. Per Finding 3 in the v0.3.0
-  // pre-ship audit: 3x exponential backoff so a transient failure
-  // doesn't leave the backend stuck at `claiming` while the funds
-  // are already moved on-chain. Still don't surface an error on
-  // total failure (the on-chain sweep is the source of truth and
-  // backend reconciliation can happen later), but log so support
-  // can detect the desync if it ever lands in prod. Targeted tips
-  // don't race (one recipient), so we ignore the response data.
-  void (await confirmSweepWithRetry(tipId, sweep.txid, sweep.keyImages, documentScope));
-
+  await confirmSavedSweep(reports, tipId, sweep);
   return sweep;
 }
 
-/**
- * Backend `confirm_tip_sweep` retry helper. Mirrors
- * `attachFundingWithRetry` in tip-handler.ts. The backend keeps one
- * report per claimer and re-reporting the same sweep is idempotent, so
- * repeated attempts are safe. `keyImages` (XMR/WOW) go with every attempt.
- *
- * Returns the response data on success so callers (specifically the
- * public-tip race detection) can inspect `sweep_txid` for race
- * resolution. Returns `null` on total failure: funds are already
- * on-chain at that point; caller should not block on this.
- */
-async function confirmSweepWithRetry(
-  tipId: string,
-  sweepTxid: string,
-  keyImages?: TipSweepKeyImage[],
-  documentScope?: ClaimScope,
-): Promise<{ sweep_txid: string | null; status: string } | null> {
-  const delays = [1_000, 3_000, 9_000];
-  let lastErr: string | undefined;
-  for (let attempt = 0; attempt < delays.length; attempt++) {
-    if (attempt > 0) {
-      await new Promise((resolve) => setTimeout(resolve, delays[attempt - 1]!));
+/** Save legacy proven sweeps too. A lost reply or wallet switch leaves the
+ * original encrypted report for the next matching Inbox session. */
+async function confirmSavedSweep(reports: ReturnType<typeof tipSweepReports>, tipId: string, sweep: ClaimResult) {
+  try {
+    if (sweep.confirming && !await reports.read(tipId)) {
+      const submitted = await reports.prepare(tipId, sweep.txid, sweep.keyImages);
+      await submitted();
     }
-    documentScope?.current();
-    try {
-      const conf = await api.confirmTipSweep(tipId, sweepTxid, keyImages);
-      if (!conf.error && conf.data) return conf.data;
-      lastErr = conf.error ?? 'unknown';
-      console.warn(
-        `[tip-claim] confirmTipSweep attempt ${attempt + 1}/${delays.length} failed: ${lastErr}`,
-      );
-    } catch (e) {
-      lastErr = e instanceof Error ? e.message : String(e);
-      console.warn(
-        `[tip-claim] confirmTipSweep attempt ${attempt + 1}/${delays.length} threw: ${lastErr}`,
-      );
-    }
-  }
-  // All retries exhausted. The on-chain sweep already moved funds;
-  // backend will reconcile via its own poller or manual cleanup.
-  // Surface a console error so support can find it in logs.
-  console.error(
-    `[tip-claim] confirmTipSweep exhausted retries for tip ${tipId} sweep ${sweepTxid}: ${lastErr}. Funds are on-chain; backend mark is stale.`,
-  );
+    const saved = await reports.read(tipId);
+    if (saved && saved.txid === sweep.txid) return await reports.report(saved);
+  } catch { /* Keep the signed receipt for a later poll. */ }
   return null;
 }
 
@@ -613,6 +579,11 @@ export async function claimPublicTip(
   documentScope?.current();
   if(beforeEffect){await beforeEffect();assertOperationSession(wallet);}
   documentScope?.current();
+  const reports = tipSweepReports(wallet, userId);
+  const saved = await reports.check(tipId);
+  if (saved) return saved;
+  const checkpoint: SweepCheckpoint = (txid, images) => reports.prepare(tipId, txid, images);
+  documentScope?.current();
   const claim = await api.claimSocialTip(tipId);
   documentScope?.current();
   if (claim.error || !claim.data) {
@@ -622,21 +593,23 @@ export async function claimPublicTip(
 
   // Step 4: per-asset sweep, identical to the targeted flow.
   const asset = t.asset as ClaimAsset;
+  if (earlierSweep && asset !== 'xmr' && asset !== 'wow')
+    return { ok: true, txid: earlierSweep, confirming: true };
   let sweep: ClaimOutcome;
   try {
     switch (asset) {
       case 'btc':
       case 'ltc':
         documentScope?.current();
-        sweep = await sweepUtxoKey(asset, decrypted, t.tip_address, wallet,{...(documentScope?{documentScope}:{})});
+        sweep = await sweepUtxoKey(asset, decrypted, t.tip_address, wallet, { checkpoint, ...(documentScope ? { documentScope } : {}) });
         break;
       case 'xmr':
       case 'wow':
         documentScope?.current();
-        sweep = await sweepXmrWow(asset, decrypted, t.tip_address, wallet, tipId, earlierSweep,documentScope);
+        sweep = await sweepXmrWow(asset, decrypted, t.tip_address, wallet, tipId, earlierSweep, documentScope, checkpoint);
         break;
       case 'grin':
-        sweep = await sweepGrin(decrypted, wallet, userId, restoreContext, documentScope);
+        sweep = await sweepGrin(decrypted, wallet, userId, restoreContext, documentScope, checkpoint);
         break;
     }
   } catch (e) {
@@ -656,8 +629,7 @@ export async function claimPublicTip(
   // kept an earlier report of ours that the chain already showed spending
   // the tip. Surface that to the caller as a distinct outcome so the UI can
   // render "swept by someone else" instead of generic success.
-  // Retry via the shared helper per Finding 3.
-  const conf = await confirmSweepWithRetry(tipId, sweep.txid, sweep.keyImages, documentScope);
+  const conf = await confirmSavedSweep(reports, tipId, sweep);
   if (conf?.sweep_txid && conf.sweep_txid !== sweep.txid) {
     // Race loser: backend already had a different winning sweep_txid.
     // Our own broadcast may still confirm on-chain (mempool race
@@ -780,6 +752,7 @@ export interface SweepSummary {
 }
 
 export interface SweepOptions {
+  checkpoint?: SweepCheckpoint;
   /**
    * BTC/LTC: leave unconfirmed outputs alone. XMR/WOW: leave outputs younger
    * than the network's unlock window alone. A later sweep picks them up.
@@ -936,7 +909,13 @@ async function sweepUtxoKeyOwned(asset:'btc'|'ltc',tipPrivateKey:Uint8Array,tipA
   assertOperationSession(wallet);
   approval.assertCurrent(exactPlan);
   lease.assertCurrent();
-  if(operation){const submitted=await operation.submit(txHex);return submitted.ok?{ok:true,txid:submitted.txid,assetId:asset,amountAtomic:summary.amountAtomic,summary}:{ok:false,error:submitted.error??'The exact signed sweep is retained because submission is uncertain.'};}
+  const accepted = await opts.checkpoint?.(tx.id);
+  lease.assertCurrent();
+  approval.assertCurrent(exactPlan);
+  if(operation){
+    const submitted=await operation.submit(txHex);
+    if(submitted.ok) await accepted?.();
+    return submitted.ok?{ok:true,txid:submitted.txid,assetId:asset,amountAtomic:summary.amountAtomic,summary}:{ok:false,error:submitted.error??'The exact signed sweep is retained because submission is uncertain.'};}
   const broadcast = await provider.broadcast(txHex);
   if (broadcast.error || !broadcast.data) {
     return {
@@ -944,6 +923,7 @@ async function sweepUtxoKeyOwned(asset:'btc'|'ltc',tipPrivateKey:Uint8Array,tipA
       error: `Broadcast failed: ${broadcast.error ?? 'unknown'}`,
     };
   }
+  await accepted?.();
   return { ok: true, txid: broadcast.data.txid, assetId: asset, amountAtomic: summary.amountAtomic, summary };
 }
 
@@ -985,6 +965,7 @@ async function sweepXmrWow(
    *  `reported_sweep_txid`). */
   earlierSweepTxid?: string,
   documentScope?: Readonly<{signal:AbortSignal;current():void}>,
+  checkpoint?: SweepCheckpoint,
 ): Promise<ClaimOutcome> {
   // Smirk's tip view key derivation. Matches sender side exactly so
   // the LWS-registered tip address is the same one we now scan.
@@ -992,6 +973,7 @@ async function sweepXmrWow(
   return sweepCryptonoteKeys(asset, tipSpendKey, tipViewKey, tipAddress, wallet, {
     // Keep the sender's tip address scanning after recovery submission.
     deactivateSource: tipId !== undefined,
+    ...(checkpoint ? { checkpoint } : {}),
     ...(documentScope?{documentScope}:{}),
     ...(tipId ? { proveForTipId: tipId } : {}),
     ...(tipId && earlierSweepTxid ? { earlierSweepTxid } : {}),
@@ -1059,6 +1041,7 @@ export async function sweepCryptonoteKeys(
       wallet,
     );
     if (earlier) return earlier;
+    if (opts.checkpoint) return { ok: false, error: 'An earlier claim is still unverified. Check Activity before trying again.' };
   }
 
   // Filter out outputs LWS already flags as spent against the tip's
@@ -1247,6 +1230,8 @@ export async function sweepCryptonoteKeys(
   assertOperationSession(wallet);
   approval.assertCurrent(quoted.parametersJson);
   if(!Number.isSafeInteger(signed.fee)||signed.fee<0||BigInt(signed.fee)>BigInt(quoted.feeAtomic))throw Error('The signed sweep fee differs from the approved plan.');
+  const accepted = await opts.checkpoint?.(signed.tx_hash, keyImages);
+  approval.assertCurrent(quoted.parametersJson);
   const submit = await chainProviders.lws(asset).broadcast(signed.tx_hex);
   if (submit.error || submit.data?.success !== true) {
     return {
@@ -1255,6 +1240,7 @@ export async function sweepCryptonoteKeys(
     };
   }
 
+  await accepted?.();
   // Best-effort LWS cleanup: deactivate the tip address now that
   // it'll never receive again. Server resource hygiene, not safety.
   if (opts.deactivateSource) {
@@ -1466,6 +1452,7 @@ async function sweepGrin(
   userId: string,
   restoreContext?: RestoreContext,
   documentScope?: ClaimScope,
+  checkpoint?: SweepCheckpoint,
 ): Promise<ClaimOutcome> {
   // GRINVCH1, or the legacy untagged shape for anything still in flight.
   // decodeGrinVoucher validates every field it returns, so a voucher that gets
@@ -1579,6 +1566,10 @@ async function sweepGrin(
   // crates/grin-ext/src/voucher.rs.
   const sweepSlateId = uuidV4();
   assertOperationSession(wallet);
+  documentScope?.current();
+  const accepted = await checkpoint?.(result.kernel_excess_hex);
+  assertOperationSession(wallet);
+  documentScope?.current();
   const broadcast = await chainProviders.grin().broadcast({
     tx: result.tx_json as object,
   });
@@ -1589,16 +1580,20 @@ async function sweepGrin(
     };
   }
 
+  await accepted?.();
   // Show the swept value as pending incoming until scan confirms it on chain.
   // The claimer output's index was already reserved atomically above; do NOT
   // bump again here or it would double-advance and skip an index.
-  documentScope?.current();
-  await overlay.addPending(sweepSlateId, {
+  try {
+    documentScope?.current();
+    assertOperationSession(wallet);
+    await overlay.addPending(sweepSlateId, {
     // The overlay carries a display delta as a JS number. Exact here: the
     // MAX_SAFE_INTEGER guard above already refused anything a double cannot
     // represent, so this is the same value the sweep was built with.
     incoming: { commit: result.output.commitment_hex, value: Number(voucher.amount) - fee },
-  });
+    });
+  } catch { /* An expired display scope cannot cancel settlement reporting. */ }
 
   // Use the kernel excess as the txid for UI display: Grin txs
   // don't have stable txids the way UTXO chains do, but the kernel

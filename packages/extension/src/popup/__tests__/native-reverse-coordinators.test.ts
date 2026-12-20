@@ -99,7 +99,11 @@ test('an authenticated intent arriving during ACK publication is buffered until 
 
 test('an exhausted inbox cannot act on an earlier candidate or silently rearm',async()=>{
  const f=setup(),c=new NativeReverseMakerCoordinator(f.maker,f.io);await c.prepareOffer('02'+'11'.repeat(32));await c.publishOffer();c.listen();f.deliver(f.addConnect());const candidate=c.view().connects[0]!;
- for(let i=0;i<200;i++)f.deliver(wire('invalid-overflow-'+i));assert.equal(c.view().inboxLimited,true);await assert.rejects(c.answerConnect(candidate.digest32));assert.equal(f.calls.answer,0);await c.stopListening();assert.throws(()=>c.listen());await c.close();
+ for(let i=0;i<200;i++)f.deliver(wire('invalid-overflow-'+i));assert.equal(c.view().inboxLimited,true);await assert.rejects(c.answerConnect(candidate.digest32));assert.equal(f.calls.answer,0);await c.stopListening();
+ c.listen();assert.equal(c.view().inboxLimited,false);assert.equal(c.view().connects.length,0);
+ for(let i=0;i<200;i++)f.deliver(wire('invalid-overflow-'+i));
+ f.deliver(f.addConnect('fresh'));assert.equal(c.view().connects.length,1);
+ assert.equal(c.view().inboxLimited,false);assert.equal(f.calls.answer,0);await c.close();
 });
 test('a failed relay listener is displayed as unknown rather than a successful scan',async()=>{
  const f=setup();f.io.listen=()=>({done:Promise.reject(Error('unavailable')),async close(){}});const c=new NativeReverseMakerCoordinator(f.maker,f.io);await c.prepareOffer('02'+'11'.repeat(32));await c.publishOffer();c.listen();await new Promise<void>(yes=>setImmediate(yes));assert.equal(c.view().listenOutcome,'unknown');assert.equal(c.view().connects.length,0);await c.close();
@@ -160,4 +164,13 @@ test('reverse maker acquisition follows the signed deadline and expired offers c
  await c.prepareOffer('02'+'11'.repeat(32));await c.publishOffer();f.advance(200);c.listen();
  assert.equal(c.view().listenUntil,800);assert.equal(c.view().offerExpiresAt,800);assert.deepEqual(deadlines,[800]);
  await c.stopListening();f.advance(800);assert.throws(()=>c.listen());assert.equal(deadlines.length,1);await c.close();
+});
+
+test('duplicate relay delivery does not exhaust the reverse maker listener',async()=>{
+ const f=setup(),c=new NativeReverseMakerCoordinator(f.maker,f.io);
+ await c.prepareOffer('02'+'11'.repeat(32));await c.publishOffer();c.listen();
+ const candidate=f.addConnect();
+ for(let i=0;i<300;i++){f.deliver(wire('unrelated'));f.deliver(candidate);}
+ assert.equal(c.view().connects.length,1);assert.equal(c.view().inboxLimited,false);
+ await c.answerConnect(hash(candidate));assert.equal(f.calls.answer,1);await c.close();
 });

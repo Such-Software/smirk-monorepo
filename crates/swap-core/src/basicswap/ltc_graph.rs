@@ -68,6 +68,23 @@ impl FeeRate {
         }
         Ok(Self(value))
     }
+    /// Stock BasicSwap offers use a minimum of one atomic unit per vbyte for
+    /// both supported UTXO chains. Unlike a wallet send we cannot raise the
+    /// peer's signed rate. Keep historical graph decoding on sat_per_kvb.
+    pub(in crate::basicswap) fn for_new_swap(value: u64, amount: u64) -> Result<Self> {
+        let rate = Self::sat_per_kvb(value)?;
+        if value < 1_000 {
+            return Err(Error("swap fee below 1 sat/vB relay floor"));
+        }
+        // The ordinary SegWit refund and refund-spend are each 150 vB with
+        // the maximum-size signatures reserved in Graph::build.
+        let fee = (rate.0 * 150).div_ceil(1_000);
+        if amount < fee * 2 + P2WPKH_DUST {
+            return Err(Error("swap fees leave no spendable refund"));
+        }
+        Ok(rate)
+    }
+
     pub fn value(self) -> u64 {
         self.0
     }

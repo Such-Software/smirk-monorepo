@@ -77,7 +77,7 @@ const WORKSPACE_LINKS: Readonly<Record<string, string>> = Object.freeze({
     '@smirk/swap': 'packages/swap', '@smirk/wasm': 'packages/wasm',
     '@smirk/desktop': 'packages/desktop', '@smirk/keymap': 'packages/keymap',
     '@smirk/e2e': 'packages/e2e', '@smirk/assets': 'packages/assets',
-    '@smirk/dapp-browser': 'packages/dapp-browser',
+    '@smirk/dapp-browser': 'packages/dapp-browser', '@smirk/mobile': 'packages/mobile',
 });
 export function runtimeLinkAllowed(link: string, target: string): boolean {
     return target.startsWith('node_modules/') || WORKSPACE_LINKS[link] === target;

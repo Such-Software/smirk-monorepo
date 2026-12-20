@@ -42,7 +42,7 @@ export interface JobKindMap {
    * Full wallet bootstrap (the whole `@smirk/core.bootstrapAuth`
    * pipeline) executed in the background so popup close can't strand
    * a half-completed registration. Input includes the popup-computed
-   * BIP-137 signature over `smirk-auth-${timestamp}` (which the SW
+   * BIP-137 signature over the single-use login descriptor (which the SW
    * can't sign: it doesn't see the unlocked-wallet private key).
    * The handler does the rest: optional `checkRestore` for resume
    * heights, PoW solve, the `/auth/extension` POST. Output is the
@@ -70,6 +70,7 @@ export interface JobKindMap {
       keys: ReadonlyArray<{ asset: string; publicKey: string }>;
       signedTimestamp: number;
       signature: string;
+      retrySignature?: string;
       /** Registration-gate credentials (see `/capabilities` registration).
        *  Sent to `/auth/extension` only when present; ignored server-side when
        *  the gate is off or the wallet is returning. */

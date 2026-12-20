@@ -128,22 +128,27 @@ export function LegacyFundsRoute({
   const move = async (f: LegacyFinding) => {
     setBusy(`move:${f.address}`);
     setMessage(null);
-    const outcome = await moveLegacyFunds(
-      wallet,
-      f,
-      (summary) =>
-        new Promise<void>((resolve, reject) => setConfirm({ finding: f, summary, resolve, reject })),
-    );
-    setConfirm(null);
-    setBusy(null);
-    if (outcome.ok) {
-      setMessage(
-        `Moved ${formatAmountWithTicker(outcome.summary.amountAtomic, f.asset)} to your wallet. It shows in your balance once the network confirms it.`,
+    try {
+      const outcome = await moveLegacyFunds(
+        wallet,
+        f,
+        (summary) =>
+          new Promise<void>((resolve, reject) => setConfirm({ finding: f, summary, resolve, reject })),
       );
-      setRecord(await readLegacyCheck(wallet.fingerprint));
-      void onRefresh();
-    } else if (outcome.error !== 'Not moved.') {
-      setMessage(outcome.error);
+      if (outcome.ok) {
+        setMessage(
+          `Moved ${formatAmountWithTicker(outcome.summary.amountAtomic, f.asset)} to your wallet. It shows in your balance once the network confirms it.`,
+        );
+        setRecord(await readLegacyCheck(wallet.fingerprint));
+        void onRefresh();
+      } else if (outcome.error !== 'Not moved.') {
+        setMessage(outcome.error);
+      }
+    } catch {
+      setMessage('Could not verify the move. Check wallet history before trying again.');
+    } finally {
+      setConfirm(null);
+      setBusy(null);
     }
   };
 

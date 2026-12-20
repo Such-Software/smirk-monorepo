@@ -136,7 +136,7 @@ export function IframeBrowserContent(
     >
       {props.controller.browsingOnly && (
         <div role="status" style={{ padding: '8px 12px', flexShrink: 0, color: 'var(--smirk-text)', fontSize: 13 }}>
-          Browsing only. Wallet connections and signing are unavailable on Linux desktop.
+          Current address unknown. Wallet connections and signing are unavailable on Linux desktop.
         </div>
       )}
       <div style={{ position: 'relative', flex: 1, minHeight: 0 }}>

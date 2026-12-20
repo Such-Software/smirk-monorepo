@@ -28,6 +28,7 @@ export interface GrinControllerOpen {
 }
 export interface GrinStartSend {
   amount: number;
+  memo?: string;
   restoreContext?: RestoreContext;
   channels: SlatepackChannels;
   recipientSlatepackAddress?: string;
@@ -166,7 +167,11 @@ export class GrinSessionController {
     const result = await resolver.fetchSpendable({ client: this.client, provider: this.provider,
       readOptions: Object.freeze({ signal: this.cancellation.signal, timeoutMs: 10_000, maxResponseBytes: 2 * 1024 * 1024,
         assertCurrent: () => this.assertCurrent() }) });
-    this.assertCurrent(); return result;
+    this.assertCurrent();
+    const { grinVoucherCommitments } = await import('./tip-key-backup');
+    const vouchers = await grinVoucherCommitments();
+    this.assertCurrent();
+    return { ...result, outputs: result.outputs.filter(o => !vouchers.has(o.commitment_hex.toLowerCase())) };
   }
   private observation(outputs: readonly { commit: string }[]): GrinReservationObservation {
     this.assertCurrent();
@@ -574,6 +579,15 @@ export class GrinSessionController {
       return await this.expose(ref);
     });
   }
+  async expectedNostrPeer(slateId: string, identity: string): Promise<string | undefined> {
+    this.assertCurrent();
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(slateId)) return;
+    const record = await this.store.find({ namespace: this.codec.namespace, slateId });
+    this.assertCurrent();
+    const peer = record?.original.counterparty;
+    if (record?.role === 'initiator' && peer?.channel === 'nostr' && peer.senderPubkeyHex === identity)
+      return peer.pubkeyHex?.toLowerCase();
+  }
   async finalize(options: GrinFinalizeExchange): Promise<GrinSessionSummary> {
     this.assertCurrent(); let record = await this.withSelection(async () => {
       const current = await this.store.read(options.sessionRef); this.assertRecordRoute(current);
@@ -588,6 +602,24 @@ export class GrinSessionController {
       : { i2_slate_json: response, receiver_context_json: original.contextJson, sender_inputs: responseInputs(response) };
     this.assertCurrent();
     const canonical = 's2_slate_json' in params ? wasmGrin.prepareFinalizeSend(params) : wasmGrin.prepareFinalizeInvoice(params);
+    // A pasted response or a saved pre-upgrade response carries no proof of
+    // authorship. Match the validated slate against the signed peer message
+    // before binding/signing, including when resuming a response-bound draft.
+    const peer = original.counterparty;
+    if ('s2_slate_json' in params && peer?.channel === 'nostr' && !record.signed) {
+      const identity = await this.actualSenderIdentity();
+      if (this.client !== api || !peer.pubkeyHex || identity.pubkeyHex !== peer.senderPubkeyHex)
+        throw new GrinSessionRefusal('wallet_identity');
+      const channel = buildSlatepackChannels({ grin: this.client, userId: '', identity }).nostr;
+      const items = await channel.inbox(async id => id === record.slateId ? peer.pubkeyHex!.toLowerCase() : undefined);
+      this.assertCurrent();
+      const verified = items.find(item => item.stage === 'to-finalize' && item.slateId === record.slateId
+        && item.counterpartyRef === peer.pubkeyHex!.toLowerCase());
+      if (!verified) throw new Error('Could not verify the Grin response from the saved recipient. Refresh the inbox and try again.');
+      const slate = dearmorSlate(verified.slatepack, grinSlatepackSecret(this.source));
+      if (wasmGrin.prepareFinalizeSend({ ...params, s2_slate_json: slate }) !== canonical)
+        throw new GrinSessionRefusal('response_changed');
+    }
     record = await this.store.bindResponse(options.sessionRef, record.revision, canonical); this.assertCurrent();
     if (record.phase === 'response_bound') {
       const stored = record.response!.slateJson;

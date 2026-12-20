@@ -172,7 +172,7 @@ async fn the_client_names_the_maker_endpoint_for_the_record() {
     // dialed and the provider, from the connection itself.
     let (stub, client, _) = connected(Behavior::default()).await;
     let endpoint = client.endpoint().expect("storable");
-    assert_eq!(endpoint.peer(), &peer_identity(&stub.peer_id));
+    assert_eq!(endpoint.peer(), &peer_identity(&stub.peer_id).expect("valid peer"));
     assert_eq!(endpoint.peer().as_bytes(), stub.peer_id.to_bytes());
     assert_eq!(endpoint.peer().to_string(), stub.peer_id.to_string());
     assert_eq!(endpoint.address(), ADDRESS);
@@ -180,7 +180,7 @@ async fn the_client_names_the_maker_endpoint_for_the_record() {
     // Another peer has another identity.
     assert_ne!(
         endpoint.peer(),
-        &peer_identity(&NetworkIdentity::generate().peer_id())
+        &peer_identity(&NetworkIdentity::generate().peer_id()).expect("valid peer")
     );
 }
 

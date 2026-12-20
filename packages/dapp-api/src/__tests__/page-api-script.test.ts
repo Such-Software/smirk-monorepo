@@ -492,3 +492,13 @@ it('tauri bridge readiness wait is bounded when no top-frame hook arrives',async
  const pending=window.smirk!.isUnlocked();let turns=0;while(timers.length){timers.shift()!();turns++;assert.ok(turns<401);}
  await assert.rejects(pending,/Tauri bridge unavailable/);assert.ok(turns>0);
 });
+
+it('a lost desktop payment reply reports an unknown outcome', async () => {
+  const sandbox = evalInSandbox({ kind: 'tauri', event: 'smirk:dapp:rpc' });
+  sandbox.window.__smirkNativeRequest = async () => { throw new Error('request expired'); };
+  const result = await sandbox.window.smirk!.requestPayment({ asset: 'btc', amount: '0.01' }) as { success: boolean; outcomeUnknown?: boolean; error: string };
+  assert.equal(result.success, false);
+  assert.equal(result.outcomeUnknown, true);
+  assert.match(result.error, /Check wallet Activity/);
+  await assert.rejects(sandbox.window.smirk!.getNostrPublicKey(), /refused/);
+});

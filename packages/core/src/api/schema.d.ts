@@ -871,9 +871,8 @@ export interface paths {
          * Report the caller's broadcast sweep. RECORD, not settle: the tip stays
          *     `claiming` and the reconciler settles it to `claimed` only once the chain
          *     bears the sweep out at depth.
-         * @description BTC/LTC and Grin keep the 45b0143 rule: the first txid recorded on the tip
-         *     row stands (first-recorder-wins), and a later different one is answered
-         *     with the recorded one.
+         * @description BTC/LTC retain the first txid as a hint. Grin accepts one kernel per
+         *     reporter and checks the voucher input and kernel against the same block.
          *
          *     XMR/WOW settle ONLY on a key-image proof (see [`SweepKeyImage`]) for one of
          *     the tip's funding outputs whose key image the daemon shows spent by the
@@ -1032,6 +1031,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/wallet/eigenswap/bitcoin_graph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["bitcoin_graph"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/wallet/eigenswap/chains": {
         parameters: {
             query?: never;
@@ -1075,6 +1090,42 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["submit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wallet/eigenswap/monitor_token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Exchange a full, revocable wallet session for a limited settlement bearer.
+         *     A new exchange needs a full wallet session. There is no refresh credential.
+         */
+        post: operations["monitor_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/wallet/eigenswap/ringct_distribution": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["ringct_distribution"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1914,6 +1965,9 @@ export interface components {
             /** Format: int64 */
             unconfirmed: number;
         };
+        BitcoinGraphRequest: {
+            txids: string[];
+        };
         BitcoinHeaderRequest: {
             /** Format: int32 */
             height: number;
@@ -2191,6 +2245,10 @@ export interface components {
             bitcoin_genesis_header: string;
             monero_genesis_hash: string;
             monero_nettype: string;
+            /** Format: int32 */
+            monitor_api?: number | null;
+            /** Format: int32 */
+            settlement_api?: number | null;
         };
         EthBroadcast: {
             hash: string;
@@ -2227,7 +2285,7 @@ export interface components {
             stage: components["schemas"]["EthStage"];
         };
         /** @enum {string} */
-        EthStage: "unknown" | "pending" | "included" | "reverted" | "finalized" | "failed" | "nonce_used";
+        EthStage: "unknown" | "pending" | "included" | "reverted" | "finalized" | "failed" | "receipt_missing";
         EthSubmitted: {
             hash: string;
         };
@@ -2298,8 +2356,11 @@ export interface components {
              */
             seed_fingerprint?: string | null;
             /**
-             * @description BIP-137 base64 signature of `smirk-auth-{signed_timestamp}` under the
-             *     SUBMITTED (new) BTC key. Proves control of the key in `keys`.
+             * @description `v2:<64 lowercase hex nonce>:<base64 BIP-137 signature>` under the
+             *     submitted BTC key. Sign `smirk-auth-login-v2|` followed by lowercase
+             *     hex SHA256 of compact UTF-8 JSON [public_api_url without trailing slash,
+             *     signed_timestamp, nonce, seed_fingerprint or null, ordered keys].
+             *     Each key is [asset, public_key, public_spend_key or null].
              */
             signature: string;
             /**
@@ -2826,6 +2887,15 @@ export interface components {
         };
         MoneroSweep: {
             tx_hex: string;
+        };
+        MonitorRequest: Record<string, never>;
+        MonitorToken: {
+            access_token: string;
+            /**
+             * Format: int64
+             * @description Unix seconds, at most seven days and never beyond the parent session.
+             */
+            expires_at: number;
         };
         MultiActivityResponse: {
             addresses: components["schemas"]["AddressActivity"][];
@@ -3372,6 +3442,10 @@ export interface components {
             start_height?: number | null;
             /** @description The private view key is forwarded to the selected scanner to read its origin. */
             view_key: string;
+        };
+        RingctDistributionRequest: {
+            /** Format: int32 */
+            to: number;
         };
         SentTip: {
             /** Format: int64 */
@@ -5237,9 +5311,53 @@ export interface operations {
             };
         };
     };
-    eigen_chains: {
+    bitcoin_graph: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BitcoinGraphRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    eigen_chains: {
+        parameters: {
+            query?: {
+                /** @description Check settlement support before funding */
+                setup?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -5319,6 +5437,82 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["MoneroSweep"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    monitor_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MonitorRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonitorToken"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    ringct_distribution: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RingctDistributionRequest"];
             };
         };
         responses: {

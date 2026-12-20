@@ -14,7 +14,7 @@
  *      right block instead of either rescanning from genesis (slow)
  *      or starting from "now" (misses balance).
  *   2. `extensionRegister(...)`: sign the canonical
- *      `smirk-auth-{timestamp}` challenge with the derived BTC
+ *      single-use instance and key descriptor with the derived BTC
  *      private key (Bitcoin message signature, BIP-137-shaped Base64),
  *      submit with all five public keys + fingerprint + the start
  *      heights from step 1. Backend looks up by fingerprint, verifies
@@ -36,7 +36,8 @@ import { requireRestoreState, registeredRestoreState } from './restore-state';
 import { buildKeysList, importAuthMode, onboardingWalletBirthday, assertRestoreContext, grinRestoreSelection, type OnboardingIntent, type RestoreContext } from './restore-plan';
 import { isNostrIdentityConflict, NOSTR_IDENTITY_CONFLICT } from './nostr-identity-conflict';
 import { legacyBtcRotationProof, legacyMergeAllowed } from './legacy-rotation';
-import { signBitcoinMessage, bytesToHex } from './crypto';
+import { bytesToHex } from './crypto';
+import { walletLoginProof } from './login-proof';
 import type { UnlockedWallet } from './keystore';
 import type { SmirkApi } from './api';
 import { loadCapabilities, capAllowsPrices, pinBackend } from './api';
@@ -200,7 +201,7 @@ export async function bootstrapAuth(
   const register = (altchaSolution: AltchaPayload | null) => {
     pinned.assertCurrent();
     const timestamp = Math.floor(Date.now() / 1000);
-    const signature = signBitcoinMessage(`smirk-auth-${timestamp}`, wallet.keys.btc.privateKey);
+    const signature = walletLoginProof(pinned.url, timestamp, wallet.fingerprint, keys, wallet.keys.btc.privateKey);
     // A wallet the backend already knows may still be registered under its
     // pre-v0.3 BTC key (`migrate-legacy` rows). Prove control of that key so the
     // backend carries the identity over instead of minting a new one. Needs the

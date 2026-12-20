@@ -95,8 +95,18 @@ impl RequestBook {
         nonce: &str,
         payload: serde_json::Value,
     ) -> Result<(u64, oneshot::Receiver<serde_json::Value>), &'static str> {
-        let document = self.documents.get(tab).ok_or("document unavailable")?;
-        if nonce.len() != 64 || document.url != url || document.nonce != nonce {
+        let document = self.documents.get_mut(tab).ok_or("document unavailable")?;
+        // WebView supplies the URL. A live document may update its route via
+        // history or a fragment without receiving a new document nonce.
+        let actual = Url::parse(url).map_err(|_| "document URL")?;
+        let installed = Url::parse(&document.url).map_err(|_| "document URL")?;
+        if nonce.len() != 64
+            || document.nonce != nonce
+            || actual.scheme() != "https"
+            || actual.origin() != installed.origin()
+            || !actual.username().is_empty()
+            || actual.password().is_some()
+        {
             return Err("document binding");
         }
         if self.next >= 9_007_199_254_740_991
@@ -105,10 +115,9 @@ impl RequestBook {
         {
             return Err("request bound");
         }
-        let origin = Url::parse(url)
-            .map_err(|_| "document URL")?
-            .origin()
-            .ascii_serialization();
+        let origin = actual.origin().ascii_serialization();
+        // Older pending requests still require their own exact URL.
+        document.url = url.to_owned();
         self.next = self.next.checked_add(1).ok_or("request sequence")?;
         let id = self.next;
         let (reply, rx) = oneshot::channel();
@@ -252,6 +261,37 @@ mod tests {
         assert!(b.claim(id).is_err());
         let _ = b.invalidate("tab-1");
         assert!(b.respond(id, url, serde_json::json!({})).is_err());
+    }
+    #[test]
+    fn same_document_route_change_allows_only_fresh_requests_with_the_live_nonce() {
+        let mut book = RequestBook::default();
+        let initial = "https://example.test/";
+        let route = "https://example.test/checkout?step=2#review";
+        let nonce = "a".repeat(64);
+        book.install("t", initial, nonce.clone()).unwrap();
+        let (old, _rx) = book
+            .enqueue("t", initial, &nonce, serde_json::json!({}))
+            .unwrap();
+        book.claim_current(old, initial).unwrap();
+        for other in [
+            "https://other.test/",
+            "https://example.test:444/",
+            "https://a@example.test/",
+        ] {
+            assert!(book
+                .enqueue("t", other, &nonce, serde_json::json!({}))
+                .is_err());
+        }
+        let (next, _rx) = book
+            .enqueue("t", route, &nonce, serde_json::json!({}))
+            .unwrap();
+        assert!(book.commit_current(old, route).is_err());
+        assert_eq!(
+            book.claim_current(next, route).unwrap().origin,
+            "https://example.test"
+        );
+        book.commit_current(next, route).unwrap();
+        book.respond(next, route, serde_json::json!({})).unwrap();
     }
     #[test]
     fn reload_and_url_changes_retire_old_generation() {

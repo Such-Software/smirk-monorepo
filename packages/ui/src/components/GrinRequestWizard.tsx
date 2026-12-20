@@ -466,7 +466,7 @@ function Done({
     <div style={{ textAlign: 'center', padding: '24px 16px' }}>
       <div style={{ fontSize: 40 }}>✓</div>
       <div style={{ fontSize: 16, fontWeight: 600, marginTop: 8 }}>
-        {amountText ?? ''} {ticker} received
+        {amountText ?? ''} {ticker} submitted for confirmation
       </div>
       {kernelExcess && (
         <div style={{ marginTop: 14 }}>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import type { EigenCheckpointReader, SavedEigenTrade } from './eigenswap-checkpoint';
 import type { EigenFinalReview } from './eigenswap-setup';
 import { atomicToText } from './format';
@@ -59,7 +59,7 @@ export function EigenReview({terms, network, maker, decide}: {
       <div class="eigen-row">Penalty fee <strong>{sats(terms.punishFee)}</strong></div>
     </div>
     <div>Authenticated maker · {network}<code>{maker}</code></div>
-    <p class="eigen-note">Keep Desktop unlocked on this swap. Cancellation opens {cancel} Bitcoin blocks after the lock confirms.
+    <p class="eigen-note">Keep Desktop online. Wallet lock allows monitoring. Signing out can stop it. Cancellation opens {cancel} Bitcoin blocks after the lock confirms.
       The maker can take all locked BTC if you miss the {punish}-block refund window after cancellation confirms.</p>
     <p>Keep the original wallet profile. Your seed alone cannot recover this swap.</p>
     <div class="eigen-actions" role="group" aria-label="Bitcoin lock decision">
@@ -100,7 +100,41 @@ const stages: Record<string, string> = {
   'stopped-before-funding': 'Stopped before funding',
 };
 
-export function EigenProgress({trade, preview = false}: {trade: SavedEigenTrade; preview?: boolean}) {
+const noticeText: Record<string,string> = {
+  'refund-emergency':'Refund deadline near. Stay online until the refund confirms.',
+  'cancel-withheld':'Cancellation paused. Keep Desktop running to protect the refund window.',
+  'lock-invalid':'The Monero lock failed verification. Watch the refund deadline.',
+  'source-faulty':'The Monero server returned inconsistent data.',
+  'delivery-cutoff':'The maker missed the delivery deadline. Check the refund status.',
+  'redeem-invalid':'The Bitcoin claim could not be verified.',
+  'cooperation-rejected':'The maker declined voluntary recovery.',
+  'cooperation-invalid':'The maker’s recovery reply failed verification.',
+  'record-inconsistent':'The swap record is inconsistent. Keep the original profile and backup.',
+  'observation-faulty':'The chain evidence is inconsistent. Check the wallet server.',
+  'punish-reorg':'The penalty is no longer confirmed. Check the refund status.',
+  'lock-unexpected':'A lock appeared without a submission record. Avoid a second order.',
+  'peer-unexpected':'A reply from a different maker was ignored.',
+  'sweep-replaced':'The payout transaction changed. Check the latest confirmation.',
+  'output-spent-elsewhere':'The payout output was spent elsewhere. Check Monero activity.',
+  'lock-expired':'The Bitcoin lock expired. Do not submit it.',
+};
+
+export function EigenProgress({trade, preview = false, reader}: {
+  trade: SavedEigenTrade; preview?: boolean; reader?: EigenCheckpointReader | undefined;
+}) {
+  const [feedback,setFeedback]=useState('');
+  const approving=useRef(false);
+  async function approveFee(){
+    if (!reader || preview || trade.terminal || !trade.ordinary_execution ||
+        !trade.pendingSweepFeePiconero || !trade.sweepApprovalId || approving.current) return;
+    approving.current=true;
+    setFeedback('Checking the exact payout and fee…');
+    try {
+      const next=await reader.resumeOrdinary(trade.swap_id,trade.sweepApprovalId);
+      setFeedback(next.pendingSweepFeePiconero ? 'The fee needs review again. Check the latest amount.' : 'Checking payout status…');
+    } catch {setFeedback('Could not verify the payout. Check the latest swap status.');}
+    finally {approving.current=false;}
+  }
   const label = Object.hasOwn(stages, trade.stage) ? stages[trade.stage] : 'Unknown swap stage';
   return <section class="eigen-stack" data-testid="eigen-progress" data-stage={trade.stage}>
     <div role="status" class="eigen-status" data-settled={trade.stage === 'complete' && trade.terminal && !preview}>
@@ -108,10 +142,44 @@ export function EigenProgress({trade, preview = false}: {trade: SavedEigenTrade;
       <h2 {...(trade.terminal && !preview ? {'data-testid':'eigen-receipt'} : {})}>{label}</h2>
     </div>
     <Locks btc={trade.btc_lock_sat} xmr={trade.xmr_lock_piconero}/>
-    {!preview && !trade.terminal && trade.ordinary_execution &&
-      <p class="eigen-note">Keep this swap open and Desktop unlocked. Smirk checks both chains and handles eligible refunds here.</p>}
+    {!preview && !trade.terminal && trade.ordinary_execution && <>
+      {trade.notices?.map(n=><p key={n} role="alert">{Object.hasOwn(noticeText,n) ? noticeText[n] : 'Check the latest swap status.'}</p>)}
+      {trade.refundBlocksLeft!==undefined && <strong>{trade.refundBlocksLeft} Bitcoin blocks left to refund</strong>}
+      {trade.stayAwake && <strong>Keep Desktop running and online now.</strong>}
+      {(trade.latestSafeReturnHeight!==undefined || trade.latestSafeReturnTime!==undefined) &&
+        <p>Return before {trade.latestSafeReturnHeight!==undefined && <>Bitcoin block {trade.latestSafeReturnHeight} </>}
+          {trade.latestSafeReturnTime!==undefined && <>around {new Date(trade.latestSafeReturnTime*1000).toLocaleString()}</>}</p>}
+      {trade.monitorExpiresAt ? <p class="eigen-note">Unlock before {new Date(trade.monitorExpiresAt*1000).toLocaleString()} to renew monitoring. Stay signed in.</p>
+        : !trade.pendingSweepFeePiconero && <p class="eigen-note">Keep Desktop online. Check monitoring after unlocking or restarting.</p>}
+      {trade.restored_execution && <p>Reopen this restored swap after each restart.</p>}
+      {trade.pendingSweepFeePiconero && trade.sweepApprovalId && reader && <>
+        <p>The XMR payout fee is unusually high. Waiting for approval.</p>
+        <button type="button" class="eigen-primary" onClick={()=>void approveFee()}>
+          Approve {atomicToText(trade.pendingSweepFeePiconero,'xmr')} XMR fee
+        </button>
+        {feedback && <p role="status">{feedback}</p>}
+      </>}
+    </>}
     {trade.terminal && !preview && trade.stage === 'complete' && <p>Check your Monero activity for the amount after the sweep fee.</p>}
   </section>;
+}
+
+// One-pass outcomes require explicit user action. Never drive a file preview.
+export function shouldMonitor(trade: SavedEigenTrade) {
+  return trade.ordinary_execution === true && !trade.terminal &&
+    !['punished','deposit-withheld','ready-to-lock'].includes(trade.stage);
+}
+
+export async function resumeSavedOrders(reader: EigenCheckpointReader, signal: AbortSignal) {
+  let failures = 0;
+  for (const id of await reader.list()) {
+    if (signal.aborted) break;
+    try {
+      const trade = await reader.read(id);
+      if (!signal.aborted && !trade.restored_execution && shouldMonitor(trade)) await reader.resumeOrdinary(id);
+    } catch { failures++; }
+  }
+  return failures;
 }
 
 // One outstanding native tick at a time. A file preview must never submit a transaction.
@@ -126,7 +194,7 @@ export function useEigenSettlement(reader: EigenCheckpointReader | undefined, id
         const current = await reader.resumeOrdinary(id);
         if (!active) return;
         setSnapshot({id, trade: current});
-        if (current.ordinary_execution && !current.terminal) timer = setTimeout(poll, 2000);
+        if (shouldMonitor(current)) timer = setTimeout(poll, 10_000);
       } catch (cause) {
         if (!active) return;
         // Retrying the same file cannot reconstruct the missing verified Monero lock.
@@ -135,8 +203,10 @@ export function useEigenSettlement(reader: EigenCheckpointReader | undefined, id
             error: 'This swap needs a newer backup. Resume it in the original wallet. If that wallet is unavailable, restore the latest swap file in a fresh profile.'});
           return;
         }
-        setSnapshot(last => ({...(last?.id === id ? last : {}), id,
-          error: 'Cannot verify progress. Check Tor and your wallet connection. Smirk will retry here.'}));
+        setSnapshot({id,
+          error: (cause instanceof Error ? cause.message : cause) === 'eigen-wallet-auth-required'
+            ? 'Unlock and reconnect to resume monitoring.'
+            : 'Cannot verify progress. Check Tor and your wallet connection. Smirk will retry here.'});
         timer = setTimeout(poll, 8000);
       }
     };

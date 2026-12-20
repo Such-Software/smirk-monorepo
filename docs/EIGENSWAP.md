@@ -125,7 +125,7 @@ Prepare for recovery before trading. On macOS, open **Saved swaps → Saved
 EigenSwaps → Backup folder** and choose a private folder for this Desktop
 session. Check for copy warnings. Linux and Windows have no external folder
 writer. Preserve the original wallet profile. A seed alone cannot restore an
-in-flight swap. Keep the latest encrypted execution file separately.
+in-flight swap. On macOS, keep the latest encrypted execution file separately.
 
 With an unlocked wallet and a supported connection, enter the BTC amount
 in BTC and the lock fee in whole satoshis, then choose **Review swap**.
@@ -136,9 +136,21 @@ unchanged. Verify the network, maker, amounts, each path fee, deposit and
 refund deadlines. **Confirm lock** requests the wallet password when the
 send or signing preference requires it. The XMR sweep fee reduces the payout.
 
-Keep Desktop unlocked and the swap open. Closing Desktop stops monitoring.
-After restart, use **Saved swaps → Saved EigenSwaps**. Opening an active
-execution resumes approved transactions. Never run two copies of an order.
+A maker quote expires in three minutes. If review expires before signing,
+request a new quote. This deadline applies to setup only. A funded order
+follows Bitcoin block heights. Check the return height, since blocks can
+arrive faster than the estimated time.
+
+Keep Desktop open and online. The wallet can lock while the native monitor
+continues the approved order. The server issues a settlement credential for
+up to seven days, bounded by the current session. Signing out or replacing
+that session can end monitoring earlier. Unlock and reconnect before the
+displayed expiry to renew it. High payout fees require explicit approval.
+
+Closing Desktop stops monitoring. After restart, unlock and check
+**Saved swaps → Saved EigenSwaps**. Locally created orders resume when
+connected. Open an imported swap explicitly after each restart. Never run
+two copies of an order.
 
 An abandoned unsigned review releases its inputs on the next exclusive
 access by the same wallet on the original backend. A signed lock with no
@@ -361,8 +373,9 @@ require a separate interoperability check against that release.
    fixes and the owner's two decisions (sweep fee warning, 10 MiB quote
    default) are in `QUESTIONS.md` W13.
 6. Rerun every path against the reference maker, a second independent review
-   of the key and money paths, then one capped mainnet swap, then reviewed
-   activation. Default closed until then.
+   of the key and money paths, then one capped mainnet swap. Desktop 0.3.6
+   exposes the experimental mainnet flow. Live settlement and unattended
+   refunds remain unverified.
 
 ## Documentation checklist
 

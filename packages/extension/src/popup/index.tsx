@@ -139,6 +139,7 @@ import { HeaderIdentitySwitcher } from './identity-switcher';
 import { nip05Resolver, instanceHomeDomain } from './nip05';
 import { setSwapFocusPolicy } from './swap-focus-policy';
 import { eigenCheckpointReader } from './eigenswap-checkpoint';
+import { resumeSavedOrders } from './eigenswap-journey';
 import { EigenRegtestPanel } from './eigenswap-regtest-panel';
 import { storage, store, router, walletKeystore, sessionStorage, uiDrafts, IS_DESKTOP } from './singletons';
 import { getDesktopTransportStartup, getPrivateTransportController } from './private-transport-controller';
@@ -245,6 +246,8 @@ import type { WalletSession } from './types';
 import { resolveIcon } from './icons';
 import { isTipStale } from './tip-inbox';
 import { startBackgroundPoll } from './background-poll';
+import { tipSweepReports } from './tip-sweep-reports';
+import { clearWalletGrants } from '../background/dapp/permissions';
 import { dappPublicCacheFor } from './dapp-public-cache';
 import {
   tryRestoreSessionCache,
@@ -325,13 +328,15 @@ async function sweepStaleGrinWizards(): Promise<void> {
  * Anything in 'claimed' / 'cancelled' / 'clawed_back' is already
  * settled and doesn't belong in the Inbox.
  */
-async function fetchTipInbox(wallet: UnlockedWallet, owner: InboxSession): Promise<{
+async function fetchTipInbox(wallet: UnlockedWallet, owner: InboxSession, userId: string): Promise<{
   tips: InboxTipItem[];
   error: string | null;
 }> {
-  const [legacy, person] = await Promise.all([
+  const [legacy, person, reports] = await Promise.all([
+
     fetchLegacyTipInbox().catch(() => ({ tips: [], error: TIP_CHECK_FAILED })),
     fetchPersonTipInbox(wallet, owner).catch(() => ({ tips: [], error: TIP_CHECK_FAILED })),
+    tipSweepReports(wallet, userId).reconcile(),
   ]);
   const received = person.tips;
   const seen = new Set(received.map((t) => t.tipId));
@@ -339,7 +344,10 @@ async function fetchTipInbox(wallet: UnlockedWallet, owner: InboxSession): Promi
     (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
   );
   // A legacy-list failure must not hide gift-wrapped tips, and vice versa.
-  return { tips, error: legacy.error || person.error ? TIP_CHECK_FAILED : null };
+  return {
+    tips: tips.filter(tip => !reports.seen.has(tip.tipId)),
+    error: legacy.error || person.error || reports.failed ? TIP_CHECK_FAILED : null,
+  };
 }
 
 /** Tip statuses a recipient can still act on. */
@@ -361,7 +369,8 @@ async function fetchPersonTipInbox(wallet: UnlockedWallet, owner: InboxSession) 
   const { received } = await readNpubTips(createNostrChannelIO(resolved.identity));
   owner.current();
   const byTip = new Map<string, typeof received>();
-  for (const t of received.slice(0, MAX_PERSON_TIPS)) {
+  for (const t of received) {
+    if (!byTip.has(t.tipId) && byTip.size >= MAX_PERSON_TIPS) continue;
     byTip.set(t.tipId, [...(byTip.get(t.tipId) ?? []), t]);
   }
   return checkedTips(
@@ -381,7 +390,7 @@ async function fetchPersonTipInbox(wallet: UnlockedWallet, owner: InboxSession) 
         senderDisplay: shortNpubFromHex(genuine.counterpartyHex),
         fundingConfirmations: t.funding_confirmations ?? 0,
         confirmationsRequired: t.confirmations_required ?? 1,
-        createdAt: new Date(genuine.createdAt * 1000).toISOString(),
+        createdAt: t.created_at,
         claimKey: genuine.claimKey,
         ...(genuine.memo ? { memo: genuine.memo } : {}),
         ...(genuine.expiresAt ? { expiresAt: new Date(genuine.expiresAt * 1000).toISOString() } : {}),
@@ -523,7 +532,14 @@ async function fetchGrinInbox(
       owner.current();
       if (resolved.identity) {
         const channels = buildSlatepackChannels({ grin: api, userId, identity: resolved.identity });
-        const { items: inbound, failures } = await readAllInboundDetailed(channels);
+        const identity = resolved.identity.pubkeyHex;
+        let controller: Promise<GrinSessionController> | undefined;
+        const { items: inbound, failures } = await readAllInboundDetailed(channels, async slateId => {
+          owner.current();
+          controller ??= GrinSessionController.open({ keystore: walletKeystore, wallet });
+          return (await controller).expectedNostrPeer(slateId, identity);
+        }).finally(async () => { await controller?.then(c => c.close(), () => undefined); });
+        owner.current();
         // An unreadable transport is an error, not an empty inbox: the Inbox shows this
         // only when there is nothing to list, so partial results are never hidden.
         const error = failures.length
@@ -2063,7 +2079,7 @@ function App() {
           : fetchGrinInbox(inboxUser, inboxWallet, inboxOwner).catch(() =>
               ({ items: [], loading: false, error: 'Could not check Grin. Refresh to retry.' })),
         capHasTips(capabilities)
-          ? fetchTipInbox(inboxWallet, inboxOwner)
+          ? fetchTipInbox(inboxWallet, inboxOwner, inboxUser)
           : { tips: [], error: null },
       ]);
     });
@@ -2174,6 +2190,23 @@ function App() {
     }
   }, [walletState, session, backendSelectionResolved, restoreReview]);
 
+  // Native settlement outlives the route. On startup reattach only authenticated
+  // executable orders in the current wallet. File previews never enter this list.
+  useEffect(() => {
+    if (!IS_DESKTOP || walletState?.kind !== 'unlocked' || !backendSelectionResolved || restoreReview) return;
+    const reader = eigenCheckpointReader(walletKeystore, walletState.wallet);
+    if (!reader) return;
+    const scope = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const scan = async () => {
+      const failures = await resumeSavedOrders(reader, scope.signal).catch(() => 1);
+      if (scope.signal.aborted) return;
+      timer = setTimeout(scan, failures ? 30_000 : 120_000);
+    };
+    void scan();
+    return () => { scope.abort(); clearTimeout(timer); };
+  }, [walletState?.kind === 'unlocked' ? walletState.wallet : null, backendSelectionResolved, restoreReview]);
+
   // Mirror the unlocked wallet's public material into a shared
   // `chrome.storage.local` cache so the background SW can answer
   // dapp `getPublicKeys` / `getAddresses` calls without holding
@@ -2183,12 +2216,12 @@ function App() {
   // closed" without IPC (Finding 13).
   useEffect(() => {
     if (walletState?.kind === 'unlocked') {
-      void store.load().then((s) => {
-        const minutes = s.ui.autoLockMinutes ?? 0;
-        void writeDappPublicCache(
-          dappPublicCacheFor(walletState.wallet, minutes),
-        );
-      });
+      let active = true;
+      void Promise.all([store.load(), ensureWasmInit()]).then(async ([s]) => {
+        if (!active || walletKeystore.getUnlocked() !== walletState.wallet) return;
+        await writeDappPublicCache(dappPublicCacheFor(walletState.wallet, s.ui.autoLockMinutes ?? 0));
+      }).catch(async () => { if (active) await clearDappPublicCache(); });
+      return () => { active = false; };
     } else if (walletState) {
       void clearDappPublicCache();
     }
@@ -3154,6 +3187,7 @@ function App() {
                 await clearSessionCache();
                 await clearBootstrapCache();
                 await clearDappPublicCache();
+                await clearWalletGrants();
                 await stopDmWatch();
                 // Grin keeps two client-side stores that nothing else clears:
                 // the display journal and the pending overlay. Left behind,
@@ -3627,7 +3661,7 @@ function HomeRouter({
           }
           return result;
         }}
-        onGrinBuildSlate={async ({ amountAtomic, toAddress }) => {
+        onGrinBuildSlate={async ({ amountAtomic, toAddress, memo }) => {
           if (restoreContext) assertRestoreAssetReady(restoreContext, api, 'grin');
           // Resolve mnemonic + wallet's slatepack address.
           if (!wallet.mnemonic && !wallet.sessionSecrets?.grin) {
@@ -3691,6 +3725,9 @@ function HomeRouter({
             // THROWS when its secret will not decrypt, rather than silently falling
             // back to account 0. That has to surface as {ok:false} like any other
             // send failure instead of rejecting this handler's promise.
+            if (memo && (!recipientPubkeyHex || !await confirmAction('Include this checkout memo?\n\n' + memo, actionDialog.signal)))
+              return { ok: false, error: 'Checkout memo was not confirmed.' };
+            assertDialogCurrent();
             await authorizeOperation('send', wallet, 'Start this Grin transfer');
             assertGrinSession();
             const identity = await getActiveNostrIdentity(requireNostrKeySource(wallet));
@@ -3698,7 +3735,7 @@ function HomeRouter({
             const result = await (await getGrinController()).startSend({
               ...(recipientPubkeyHex ? { recipientPubkeyHex } : {}),
               ...(recipientSlatepackAddress ? { recipientSlatepackAddress } : {}),
-              channels, amount: Number(amountAtomic), ...(restoreContext ? { restoreContext } : {}),
+              channels, amount: Number(amountAtomic), ...(memo ? { memo } : {}), ...(restoreContext ? { restoreContext } : {}),
             });
             return {
               ok: true,
@@ -4046,8 +4083,7 @@ function HomeRouter({
           }
           // A GoblinPay pay-link (goblin:/nostr:) isn't a slatepack. Parse it
           // and pre-fill the Send flow (Grin to the recipient npub, amount from
-          // the link) so pasting a Magick Market checkout URI lands the user at
-          // send review. This is the "be a valid Magick Market buyer" path.
+          // the link). The handoff refuses unsupported checkout requirements.
           const pasted = armored.trim();
           if (isGoblinPayUri(pasted)) {
             let pay;

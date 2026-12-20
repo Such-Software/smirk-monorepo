@@ -104,17 +104,21 @@ export abstract class ReverseCoordinatorBase<H extends ReverseCloseable>{
    }finally{wire.fill(0);}},false);
  }
  protected receiveFrame(_wire:Uint8Array):void{reverseRefuse('phase');}
+ protected beginListen(limited:boolean):void{if(limited)return reverseRefuse('bounds');}
  listen():void{
-  this.check();if(this.#inboxLimited)return reverseRefuse('bounds');if(this.busy||this.receiving||this.emitting||this.#listener||this.#acquiring)return reverseRefuse('busy');
+  this.check();if(this.busy||this.receiving||this.emitting||this.#listener||this.#acquiring)return reverseRefuse('busy');
   const until=this.phase==='awaiting-connect'?makerOfferListenUntil(this.offerExpiresAt,this.check()):undefined;
+  this.beginListen(this.#inboxLimited);this.#inboxLimited=false;
   this.#acquiring=true;let done!:()=>void;const acquisition=new Promise<void>(yes=>{done=yes;});this.track(acquisition);let listener:NativeMakerRelayListener|undefined;
   this.subscribedRelays=0;
   try{listener=this.io.listen(wire=>{
-    if(this.suspended||this.#closing||this.#inboxLimited||!(wire instanceof Uint8Array)||!wire.length||wire.length>72*1024)return;
-    if(this.busy||this.receiving||this.emitting||this.#acquiring){if(this.#queued.length<16&&this.#queuedBytes+wire.length<=1024*1024){const copy=new Uint8Array(wire);this.#queued.push(copy);this.#queuedBytes+=copy.length;}else this.markLimited();return;}
+    if((listener&&listener!==this.#listener)||this.suspended||this.#closing||this.#inboxLimited||!(wire instanceof Uint8Array)||!wire.length||wire.length>72*1024)return;
+    if(this.busy||this.receiving||this.emitting||this.#acquiring){
+     if(this.#queued.some(row=>row.length===wire.length&&row.every((byte,index)=>byte===wire[index])))return;
+     if(this.#queued.length<16&&this.#queuedBytes+wire.length<=1024*1024){const copy=new Uint8Array(wire);this.#queued.push(copy);this.#queuedBytes+=copy.length;}else this.markLimited();return;}
     this.#deliver(wire);this.#drain();},count=>{if(listener&&this.#listener===listener){this.subscribedRelays=count;this.emit();}},until);
    this.listenUntil=until;
-   const owned=listener;this.check();this.#listener=owned;this.#listenOutcome='listening';const terminal=owned.done.then(outcome=>{this.#listenOutcome=['elapsed','closed','unknown','limit'].includes(outcome)?outcome:'unknown';if(this.#listenOutcome==='limit')this.markLimited();},()=>{this.#listenOutcome='unknown';}).then(()=>owned.close()).then(()=>{if(this.#listener===owned)this.#listener=undefined;this.emit();}).catch(()=>{this.#listenOutcome='unknown';this.#cleanupFailed=true;}).finally(done);
+   const owned=listener;this.check();this.#listener=owned;this.#listenOutcome='listening';const terminal=owned.done.then(outcome=>{if(this.#listener!==owned)return;this.#listenOutcome=['elapsed','closed','unknown','limit'].includes(outcome)?outcome:'unknown';if(this.#listenOutcome==='limit')this.markLimited();},()=>{if(this.#listener===owned)this.#listenOutcome='unknown';}).then(()=>owned.close()).then(()=>{if(this.#listener===owned)this.#listener=undefined;this.emit();}).catch(()=>{this.#listenOutcome='unknown';this.#cleanupFailed=true;}).finally(done);
    this.#retirements.add(terminal);void terminal.then(()=>this.#retirements.delete(terminal));this.emit();
   }catch(error){if(listener)void listener.close().then(done,()=>{this.#cleanupFailed=true;done();});else done();throw error;}finally{this.#acquiring=false;this.#drain();}
  }

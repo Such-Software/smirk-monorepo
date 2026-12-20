@@ -69,6 +69,8 @@ export function WowPaymentRecoveryPanel({wallet, asset='wow', panelRef, onReleas
       {row.feeAtomic!==null?<p>Fee: {formatAmountWithTicker(BigInt(row.feeAtomic),asset)}</p>:<p>Maximum fee: {formatAmountWithTicker(BigInt(row.maxFeeAtomic),asset)}</p>}
       {row.transaction32&&<p>Transaction: {row.transaction32}</p>}
       {row.kind===(asset==='wow'?'ControlledWow':'ControlledXmr')?<p>This payment requires its original authorization.</p>:
+       row.attempt==='confirmed'?<p>Last check found this payment on chain.</p>:
+       row.attempt==='conflict'?<p>Last check found another transaction spending these inputs.</p>:
        row.phase==='Signed'&&row.attempt==='submitted'?<p>The server accepted this payment. Check its current block inclusion below.</p>:
        row.phase==='Signed'&&row.attempt!=='none'?<p>Submission status is unknown. Check the transaction before sending again.</p>:
        row.phase==='PreparingStarted'?<p>Preparation was interrupted before signing.</p>:
@@ -78,7 +80,7 @@ export function WowPaymentRecoveryPanel({wallet, asset='wow', panelRef, onReleas
       {row.kind===(asset==='wow'?'OrdinaryWow':'OrdinaryXmr')&&['Reserved','Prepared','SigningStarted'].includes(row.phase)&&<button type="button" data-testid={`${asset}-recovery-sign`} disabled={busy||confirming} onClick={()=>void action(row,'prepare-sign','Prepare and sign this saved payment?')}>Prepare and sign</button>}
       {row.kind===(asset==='wow'?'OrdinaryWow':'OrdinaryXmr')&&row.phase==='Signed'&&row.attempt==='none'&&<button type="button" data-testid={`${asset}-recovery-broadcast`} disabled={busy||confirming} onClick={()=>void action(row,'broadcast','Submit this signed payment?')}>Submit signed payment</button>}
       {row.kind===(asset==='wow'?'OrdinaryWow':'OrdinaryXmr')&&row.phase==='Signed'&&['intent','unknown'].includes(row.attempt)&&<button type="button" data-testid={`${asset}-recovery-retry`} disabled={busy||confirming} onClick={()=>void action(row,'retry','Resubmit the exact saved signed payment?')}>Resubmit exact payment</button>}
-      {row.phase==='Signed'&&['intent','unknown','submitted'].includes(row.attempt)&&<button type="button" data-testid={`${asset}-recovery-check`} disabled={busy||confirming} onClick={()=>void action(row,'check','Check this payment with the selected server?')}>Check payment</button>}
+      {row.phase==='Signed'&&['intent','unknown','submitted','confirmed','conflict'].includes(row.attempt)&&<button type="button" data-testid={`${asset}-recovery-check`} disabled={busy||confirming} onClick={()=>void action(row,'check','Check this payment with the selected server?')}>Check payment</button>}
     </section>)}
   </details>;
 }

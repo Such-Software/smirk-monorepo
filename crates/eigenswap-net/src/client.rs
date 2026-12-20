@@ -58,10 +58,8 @@ impl ReceivedQuote {
 /// Use it for the peer of a received transfer proof and for the peer of
 /// the connection an acknowledgment or an answer arrived on.
 #[must_use]
-pub fn peer_identity(peer: &PeerId) -> PeerIdentity {
-    // A peer ID is a multihash of 34 to 42 bytes: always within the bounds.
-    PeerIdentity::from_bytes(&peer.to_bytes())
-        .expect("a libp2p peer ID is between 2 and 64 bytes long")
+pub fn peer_identity(peer: &PeerId) -> Option<PeerIdentity> {
+    PeerIdentity::from_bytes(&peer.to_bytes()).ok()
 }
 
 /// A connection to one maker and the operations a taker runs on it.
@@ -125,7 +123,7 @@ impl MakerClient {
         saved: Option<&MakerEndpoint>,
     ) -> Result<Self, ConnectError> {
         let endpoint = MakerEndpoint::new(
-            peer_identity(&plan.expected_peer),
+            peer_identity(&plan.expected_peer).ok_or(ConnectError::InvalidPeerIdentity)?,
             &plan.address.to_string(),
             crate::provider::bound_route(plan.provider.as_ref())?,
         )?;

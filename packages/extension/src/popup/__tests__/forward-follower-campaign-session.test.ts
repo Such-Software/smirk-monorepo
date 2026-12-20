@@ -1,6 +1,7 @@
+import {nativeSwapFees} from '../native-swap-fees';
 import {assertNativeEvidenceSupport} from '../native-evidence-backend';
 import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds} from '@smirk/core';
-const compileWithPair=(...args:string[])=>{const fn=new Function('LEGACY_NATIVE_CHAIN_PAIR','nativePairFromAssets','nativeChainPair','nativePairCompletionBudgetSeconds',...args);return (...values:unknown[])=>fn(LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds,...values);};
+const compileWithPair=(...args:string[])=>{const fn=new Function('LEGACY_NATIVE_CHAIN_PAIR','nativePairFromAssets','nativeChainPair','nativePairCompletionBudgetSeconds','nativeSwapFees',...args);return (...values:unknown[])=>fn(LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds,nativeSwapFees,...values);};
 /** Actual forward Session scheduling and handoff with modeled owner and transport. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -19,23 +20,31 @@ async function model(factory:(wire:Uint8Array,signal:AbortSignal,context:unknown
   #check(){if(this.revoked)throw Error('revoked');} #recordFailure(){} #emit(){return ++this.#revision;} #takerContext(){}
   #takerAvailability(){return 'available';} #hasReverse(){return false;} async #stopDiscovery(){} #takerForeground(){this.#check();}
   revoke(){this.revoked=true;this.#controller.abort();}
+  netReceived(){return this.#takerTerms?.terms.receiveUtxoAtoms;}
   ${extract('#assertNativeEvidenceBackend')} ${extract('#matchesPair')} ${extract('#run')} ${extract('takeOffer')}
  }`;
  const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.None}}).outputText;
- const offer={digest32:'12'.repeat(32),eventId32:'34'.repeat(32),validUntil:String(Math.floor(Date.now()/1000)+600),proposal:{...coins,amount_from:'100',amount_to:'200'}};
+ const offer={digest32:'12'.repeat(32),eventId32:'34'.repeat(32),validUntil:String(Math.floor(Date.now()/1000)+600),proposal:{...coins,amount_from:'101000',amount_to:'50000000000',fee_from:'1000',fee_to:'260000000'}};
  let transports=0;const Model=compileWithPair('assertNativeEvidenceSupport','api','fixtureOffer','NativeSwapSessionRefusal','refuse','inspectNativeFollowerOffer','createInitialActiveOwnedFollower','nativeFollowerTransport','NativeFollowerCoordinator','currentHistoricalFollowerSupport','ordinaryPublicNativeSource',code+';return Model;')(
   assertNativeEvidenceSupport,{getCapabilities:async()=>({data:{features:{native_ltc_evidence:true,native_wow_evidence:evidenceAvailable}}})},offer,class extends Error{},()=>{throw Error('refused');},async()=>offer,factory,()=>{transports++;return {async close(){}};},class{captureOfferEvent(){}subscribe(){return()=>{};}async close(){}},()=>null,async()=>{throw Error('not requested');});
  return {session:new Model(),offer,get transports(){return transports;}};
 }
 test('actual forward Session passes its selected relays and fee to the genuine owner before transport',async()=>{
  let seen:any,configured='';const f=await model(async(_wire,signal,context)=>{assert.equal(signal.aborted,false);seen=context;return {async configureRecovery(fee:string){configured=fee;},observe(){return {validUntil:'1234'};},async close(){}};});
- await f.session.takeOffer(f.offer.digest32,'42',{});assert.equal(configured,'42');assert.deepEqual(seen,{relayUrls:['wss://selected.invalid/'],maxWowFeeAtoms:'42'});assert.equal(f.transports,1);
+ await f.session.takeOffer(f.offer.digest32,'42',{});assert.equal(configured,'42');assert.deepEqual(seen,{relayUrls:['wss://selected.invalid/'],maxWowFeeAtoms:'42'});assert.equal(f.transports,1);assert.equal(f.session.netReceived(),'100838');
 });
-test('actual forward Session retires a late owner and never creates transport after revocation',async()=>{
- let release!:(owner:unknown)=>void,closed=0;const f=await model(()=>new Promise(yes=>{release=yes;}));
- const pending=f.session.takeOffer(f.offer.digest32,'42',{});while(!release)await new Promise(yes=>setImmediate(yes));f.session.revoke();
- release({async configureRecovery(){throw Error('unexpected');},async close(){closed++;}});await assert.rejects(pending);assert.equal(closed,1);assert.equal(f.transports,0);
+test('actual forward Session retires a late owner and never creates transport after revocation',{timeout:10000},async()=>{
+ const entered=Promise.withResolvers<void>(),owner=Promise.withResolvers<unknown>();
+ let closed=0;
+ const f=await model(()=>{entered.resolve();return owner.promise;});
+ const pending=f.session.takeOffer(f.offer.digest32,'42',{});
+ // Surface early admission failures immediately instead of polling for a factory that never runs.
+ await Promise.race([entered.promise,pending.then(()=>assert.fail('Session skipped the owner factory'))]);
+ f.session.revoke();
+ owner.resolve({async configureRecovery(){throw Error('unexpected');},async close(){closed++;}});
+ await assert.rejects(pending,/revoked/);assert.equal(closed,1);assert.equal(f.transports,0);
 });
+
 
 test('an inspected offer for another pair refuses before any follower owner or transport',async()=>{
  let opens=0;const f=await model(async()=>{opens++;throw Error('Unexpected owner');},{coin_from:'2',coin_to:'6'});

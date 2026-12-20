@@ -413,6 +413,9 @@ export function InboxRouter({
   const { navigate, route, tab } = useRoute();
   const [actionError, setActionError] = useState<string | null>(null);
   const actionDialog = useActionDialogScope(wallet, route.current, api.getBaseUrl());
+  if (owner && !owner.active()) {
+    return <div role="status" data-testid="inbox-signing-in" style={{ padding: 16, fontSize: 15 }}>Waiting for sign-in…</div>;
+  }
   const assertGrinReady = () => {
     owner?.current();
     if (!restoreContext) return;

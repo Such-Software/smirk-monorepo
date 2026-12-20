@@ -18,10 +18,10 @@ import { ChromeLocalStorage, InMemoryStorage, type PlatformStorage, type Storage
 import { chainProviders, utxoProviderGeneration } from '../chain/registry';
 import { smirkBackendBinding } from '../chain/smirk-backend';
 import { api } from '../api';
-import { validateRecoveryDescriptor } from '../swaps/basicswap/protocol-recovery';
+import { type NativeRecoveryLocator, validateRecoveryDescriptor } from '../swaps/basicswap/protocol-recovery';
 import type { SettlementDescriptor } from '../swaps/basicswap/settlement-record';
 import type { BoundedReadOptions } from '../api/client';
-import { createdFundingPredecessor,type LeaderCreatedContinuityData,consumeCreatedLeaderBinding, consumeNativeFundingBinding, consumeExactFundingRetry, assertNativeSettledSourceProof, assertNativeRetainedHistoryProof, type NativePriorCaseProof, type NativeExactFundingRetryBinding, type NativePreparedFundingBinding, type CreatedLeaderBinding } from '../swaps/basicswap/protocol-bridge-host';
+import { pendingBackupDescriptor,createdFundingPredecessor,type LeaderCreatedContinuityData,consumeCreatedLeaderBinding, consumeNativeFundingBinding, consumeExactFundingRetry, assertNativeSettledSourceProof, assertNativeRetainedHistoryProof, type NativePriorCaseProof, type NativeExactFundingRetryBinding, type NativePreparedFundingBinding, type CreatedLeaderBinding } from '../swaps/basicswap/protocol-bridge-host';
 import { prepareLtcBookInstallation, snapshotLtcBookForBackup, restoreLtcBookFromNativeBackup, type UtxoAddressBookState } from '../utxo-addressbook';
 /** Only an isolated fundless test build may transform this initializer. */
 export const LTC_SPEND_LEDGER_INSTALLATION_ENABLED = true;
@@ -865,7 +865,7 @@ export interface LtcSpendLease {
   reserveProtocolFundingRetry(binding:NativeExactFundingRetryBinding):ProtocolFundingRetryOperation;
   adoptProtocolUnsigned(reference: ProtocolUnsignedRef): Promise<ProtocolUnsignedReceipt>;
   /** Release the unsigned reservations of a swap that ended without broadcasting its lock. Returns how many rows were released. */
-  releaseTerminalProtocolHolds(swap: Readonly<{ session?: string; graph?: string }>): Promise<number>;
+  releaseTerminalProtocolHolds(reference: ProtocolUnsignedRef): Promise<number>;
   close(): Promise<void>;
 }
 const leases = new WeakMap<LtcSpendLease, {
@@ -1221,9 +1221,16 @@ class Session {
         // Unknown/intent/protocol rows never become history through acknowledgement or absence.
         if (!s.operations.some(row => row.state === 'ReleasedBeforeIntent' && !row.protocol) && this.observeOrdinary) {
           for (const row of s.operations) {
-            if (row.protocol || row.state !== 'Submitted') continue;
+            if (row.protocol || row.funding || !['Submitted','Unknown','ExactBroadcastIntent'].includes(row.state)) continue;
             const evidence = await this.observeOrdinary(row, terminal => this.trackOrdinaryIo(terminal), this.fundingAbort.signal); this.current();
-            if (evidence) { row.observation = evidence; freshlyConfirmed.add(row.id); break; }
+            if (evidence) {
+              // A positive inclusion for this exact wire supersedes an
+              // interrupted response. Retain all historical input exclusions.
+              row.state = 'Submitted';
+              row.observation = evidence;
+              freshlyConfirmed.add(row.id);
+              break;
+            }
           }
         }
         const next = archiveLtcLedgerRows(s, freshlyConfirmed);
@@ -1315,15 +1322,14 @@ class Session {
    * Only rows that never reached exact-intent are released. A row that signed keeps its hold, because its inputs are
    * spent, or in flight, on chain and releasing them could allow a conflicting spend.
    */
-  async releaseTerminalProtocolHolds(swap: Readonly<{ session?: string; graph?: string }>): Promise<number> {
-    const ids = [swap.session, swap.graph].filter((value): value is string => typeof value === 'string');
-    if (!ids.length || ids.some(value => !HEX32.test(value))) return fail('protocol_association');
+  async releaseTerminalProtocolHolds(reference: ProtocolUnsignedRef): Promise<number> {
+    const { operationId, planDigest } = reference;
     let released = 0;
     await this.mutate(s => {
       for (const row of s.operations) {
         const a = row.protocol?.association;
         if (!a || row.state !== 'ReservedUnsigned' || row.attempted || row.wire !== null || row.txid !== null || row.wireDigest !== null || row.funding) continue;
-        if ((swap.session !== undefined && a.session === swap.session) || (swap.graph !== undefined && a.graph === swap.graph)) { row.state = 'ReleasedBeforeIntent'; released++; }
+        if (row.id === operationId && row.planDigest === planDigest) { row.state = 'ReleasedBeforeIntent'; released++; }
       }
     });
     return released;
@@ -1608,8 +1614,17 @@ function assertLtcMultiSnapshotUnfunded(state:WalletLtcLedgerSnapshot,descriptor
   const copied=Array.from({length:proofs.length},(_,i)=>descriptors[i]!.value as NativePriorCaseProof);
   const selected=descriptor?state.operations.find(row=>row.id===descriptor.reservationOperation32):undefined;
   if(descriptor){authenticateNativeBackupAssociation(state,descriptor);if(!selected)return fail('backup_protocol_reservation');assertNativeBackupUnsignedOperation(selected);}
-  const additional=state.operations.filter(row=>row.protocol&&row.id!==selected?.id&&row.state!=='ReleasedBeforeIntent');
-  if(additional.length!==copied.length||new Set(copied).size!==copied.length)return fail('backup_additional_protocol_hold');
+  const pendingIds=new Set<string>();
+  for(const proof of copied){
+    if(!proof||Object.getOwnPropertyDescriptor(proof,'type')?.value!=='native-pending-case-proof')continue;
+    const pending=pendingBackupDescriptor(proof,wallet);
+    const id='kind' in pending?validateRecoveryDescriptor(pending.descriptor).reservation.operationId:pending.reservationOperation32;
+    if(id===selected?.id||pendingIds.has(id))return fail('backup_additional_protocol_hold');
+    assertPendingBackupAssociation(state,pending);
+    pendingIds.add(id);
+  }
+  const additional=state.operations.filter(row=>row.protocol&&row.id!==selected?.id&&row.state!=='ReleasedBeforeIntent'&&!pendingIds.has(row.id));
+  if(additional.length+pendingIds.size!==copied.length||new Set(copied).size!==copied.length)return fail('backup_additional_protocol_hold');
   const used=new Set<NativePriorCaseProof>();
   for(const row of additional){
     if (!row.protocol) return fail('backup_additional_protocol_hold');
@@ -1840,11 +1855,11 @@ export class WalletLtcSpendGate {
   async enter(wallet: UnlockedWallet,cancelSignal?:AbortSignal): Promise<LtcSpendLease> {
     return this.enterOwned(wallet, cancelSignal);
   }
-  private async enterOwned(wallet: UnlockedWallet, cancelSignal?: AbortSignal, eigenSwapId?: string): Promise<LtcSpendLease> {
+  private async enterOwned(wallet: UnlockedWallet, cancelSignal?: AbortSignal, eigenSwapId?: string, forSend = false): Promise<LtcSpendLease> {
     if (eigenSwapId !== undefined && (this.asset !== 'btc' || !/^[0-9a-f]{32}$/.test(eigenSwapId))) return fail('invalid_eigen_lock');
-    // A single, ID-bound EigenSwap can spend up to 150s in review, 100s
-    // awaiting recovery and 10s in relay. Ordinary leases keep their 90s cap.
-    const lifetime = eigenSwapId ? 275_000 : 90_000;
+    // Only covers setup. Settlement and recovery never depend on this lease.
+    // Allow for the full negotiation, maker decision and confirmation windows.
+    const lifetime = eigenSwapId ? 15 * 60_000 : 90_000;
     let reserved = false;
     const requireOrdinary = () => { if (eigenSwapId) return fail('eigen_scope'); };
     if (WalletKeystore.isPortableFollowerOnly(wallet)) return fail('follower_recovery_only');
@@ -1887,7 +1902,7 @@ export class WalletLtcSpendGate {
       const historyMethod = provider.getHistory, heightMethod = provider.getHeight;
       const observeOrdinary = async (row: StoredOperation, track: (terminal: Promise<void>) => void, ownedSignal = signal): Promise<LtcOrdinaryObservation | null> => {
         const check = () => { current(); if (provider.getHistory !== historyMethod || provider.getHeight !== heightMethod) return fail('routing_changed'); };
-        check(); if (row.protocol || row.state !== 'Submitted' || !row.attempted || !row.wire || !row.txid
+        check(); if (row.protocol || row.funding || !['Submitted','Unknown','ExactBroadcastIntent'].includes(row.state) || !row.attempted || !row.wire || !row.txid
           || row.authority.url !== url || row.authority.dialect !== dialect) return null;
         const signed = validateSignedLtcPlan(row.plan, row.wire);
         if (signed.txid !== row.txid || signed.wireDigest !== row.wireDigest) return fail('invalid_record');
@@ -1955,11 +1970,11 @@ export class WalletLtcSpendGate {
         const state = copyLedgerState(predecessor);
         // Only a fresh exclusive owner can reach this point. A previous
         // renderer can no longer sign or submit through the retired lease.
-        // Retire abandoned ordinary BTC reviews in the same authenticated
+        // Retire abandoned BTC and LTC reviews in the same authenticated
         // compare-and-swap as the new fence. Never infer absence of a relay.
-        if (this.asset === 'btc') {
+        if (forSend) {
           for (const row of state.operations) {
-            if (!row.plan.eigenLock || row.protocol || row.funding || row.observation ||
+            if (row.protocol || row.funding || row.observation ||
                 row.authority.url !== url || row.authority.dialect !== dialect ||
                 row.state !== 'ReservedUnsigned' || row.attempted !== false ||
                 row.wire !== null || row.txid !== null || row.wireDigest !== null) continue;
@@ -2018,9 +2033,13 @@ export class WalletLtcSpendGate {
             providerGeneration: epoch!, clientGeneration: clientEpoch!, url: url!, dialect: dialect!,
             validUntil: Math.min(start + 90000, wallet.sessionExpiresAtMs ?? Number.MAX_SAFE_INTEGER) });
         },
-        releaseTerminalProtocolHolds: async (swap: Readonly<{ session?: string; graph?: string }>) => {
+        releaseTerminalProtocolHolds: async (reference: ProtocolUnsignedRef) => {
           requireOrdinary(); current(); if (!session) return fail('ledger_not_enrolled');
-          return session.releaseTerminalProtocolHolds(swap);
+          const identity = unsignedReferences.get(reference);
+          if (!identity || identity.gate !== this || identity.fingerprint !== fingerprint ||
+            identity.id !== reference.operationId || identity.planDigest !== reference.planDigest)
+            return fail('protocol_reference_required');
+          return session.releaseTerminalProtocolHolds(reference);
         },
         close: () => {
           if (closing)
@@ -2062,7 +2081,7 @@ export class WalletLtcSpendGate {
   }
   /** Wallet sends require durable input holds. Swap and read-only callers keep their existing admission. */
   async enterForSend(wallet: UnlockedWallet, cancelSignal?: AbortSignal, eigenSwapId?: string): Promise<LtcSpendLease> {
-    const lease = await this.enterOwned(wallet, cancelSignal, eigenSwapId);
+    const lease = await this.enterOwned(wallet, cancelSignal, eigenSwapId, true);
     if (lease.mode === 'ledger') return lease;
     try {
       lease.assertCurrent();
@@ -2078,7 +2097,7 @@ export class WalletLtcSpendGate {
       // Another wallet window may have installed while this one retired its legacy lease.
       if (!(error instanceof LtcLedgerRefusal) || error.cause !== 'enrollment_already_required') throw error;
     }
-    const protectedLease = await this.enterOwned(wallet, cancelSignal, eigenSwapId);
+    const protectedLease = await this.enterOwned(wallet, cancelSignal, eigenSwapId, true);
     if (protectedLease.mode === 'ledger') return protectedLease;
     await protectedLease.close();
     return fail('ledger_not_enrolled');
@@ -2181,25 +2200,45 @@ function protocolAuthorityIncludes(operation:{authority:RoutingAuthority;protoco
 }
 
 /** Fixed data check only; no hold mutation or permission is returned. */
-function authenticateNativeBackupAssociation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor) {
+function authenticateNativeBackupAssociation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor, pendingHistory = false) {
   const retained = validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
-  const original = JSON.parse(retained.ownerDescriptorJson) as { storeNamespace32: string; approvalCommitment32: string;direction:string };
-  if(nativePairFromDirection(original.direction).pair.utxoAsset!==utxoRecordAsset(state))return fail('backup_protocol_asset');
-  const selected = state.operations.find(operation => operation.id === descriptor.reservationOperation32);
-  if (!selected?.protocol || selected.state === 'ReleasedBeforeIntent' || selected.planDigest !== descriptor.planDigest32
-    || !protocolAuthorityIncludes(selected, descriptor.authorityHistory32)) return fail('backup_protocol_reservation');
-  const association = selected.protocol.association;
-  if (association.ownerScope !== original.storeNamespace32 || association.makerApproval !== original.approvalCommitment32
-    || association.session !== retained.session32 || association.graph !== retained.graphDigest32
-    || association.template !== retained.templateCommitment32 || association.namespace !== retained.protocolNamespace32
-    || association.checkpoint !== retained.createdCheckpointDigest32 || association.checkpointRevision !== retained.createdCheckpointRevision)
-    return fail('backup_protocol_association');
+  if (retained.reservation.operationId !== descriptor.reservationOperation32 || retained.reservation.planDigest !== descriptor.planDigest32
+    || retained.reservation.authorityHistory !== descriptor.authorityHistory32) return fail('backup_protocol_reservation');
+  const selected = authenticateRecoveryReservation(state, retained, pendingHistory);
   const tx = new Transaction({ version: selected.plan.version, lockTime: selected.plan.lockTime, allowUnknownOutputs: true });
   for (const input of selected.plan.inputs) tx.addInput({ txid: input.txid, index: input.vout, sequence: input.sequence });
   for (const output of selected.plan.outputs) tx.addOutput({ script: hexToBytes(output.script), amount: BigInt(output.valueAtoms) });
   const wireHash = sha256(tx.unsignedTx);
   if (bytesToHex(sha256(wireHash).reverse()) !== descriptor.unsignedLockTxid) return fail('backup_protocol_txid');
   return { wireHash, operation: selected };
+}
+
+function authenticateRecoveryReservation(state: WalletLtcLedgerSnapshot, retained: ReturnType<typeof validateRecoveryDescriptor>, pendingHistory: boolean) {
+  const original = JSON.parse(retained.ownerDescriptorJson) as { storeNamespace32: string; approvalCommitment32: string;direction:string };
+  if(nativePairFromDirection(original.direction).pair.utxoAsset!==utxoRecordAsset(state))return fail('backup_protocol_asset');
+  const selected = state.operations.find(operation => operation.id === retained.reservation.operationId);
+  if (!selected?.protocol || (!pendingHistory && selected.state === 'ReleasedBeforeIntent') || selected.planDigest !== retained.reservation.planDigest
+    || !protocolAuthorityIncludes(selected, retained.reservation.authorityHistory)) return fail('backup_protocol_reservation');
+  const association = selected.protocol.association;
+  if (association.ownerScope !== original.storeNamespace32 || association.makerApproval !== original.approvalCommitment32
+    || association.session !== retained.session32 || association.graph !== retained.graphDigest32
+    || association.template !== retained.templateCommitment32 || association.namespace !== retained.protocolNamespace32
+    || association.checkpoint !== retained.createdCheckpointDigest32 || association.checkpointRevision !== retained.createdCheckpointRevision)
+    return fail('backup_protocol_association');
+  return selected;
+}
+/** Preservation only. Never reactivate a released row or infer settlement. */
+export function assertPendingBackupAssociation(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor | NativeRecoveryLocator) {
+  const recovery = 'kind' in descriptor ? validateRecoveryDescriptor(descriptor.descriptor) : undefined;
+  const operation = 'kind' in descriptor ? authenticateRecoveryReservation(state, recovery!, true)
+    : authenticateNativeBackupAssociation(state, descriptor, true).operation;
+  const backend = 'kind' in descriptor ? JSON.parse(recovery!.ownerDescriptorJson).backendIdentity32 : descriptor.backendIdentity32;
+  if ((operation.state !== 'ReservedUnsigned' && operation.state !== 'ReleasedBeforeIntent')
+    || operation.attempted || operation.wire !== null || operation.txid !== null
+    || operation.wireDigest !== null || operation.funding !== undefined
+    || settlementBackendIdentity(operation.authority.url, operation.authority.dialect) !== backend)
+    return fail('backup_funding_already_started');
+  return operation.state;
 }
 function assertOriginalLtcInput(state: WalletLtcLedgerSnapshot, descriptor: SettlementDescriptor,
   operation: StoredOperation, unsignedWireHash: Uint8Array, original: Readonly<OriginalLtcInputIdentity>): void {

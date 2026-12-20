@@ -326,7 +326,7 @@ test('maker reads retain actual wallet/source/stage lifetime and drain late HTTP
   ${priorBody}
   const scope=session.foregroundEpoch.capture(),binding='11'.repeat(32),check=()=>{scope.assertCurrent();session.assertStage('maker-read-test',binding);};
   return {run:()=>capturePriorSettledProofs(['first','second'],()=>['wss://relay.example.invalid'],check,scope.signal),stats:()=>({opened,closed,retired})};}`;
- const failureFixture=`export function fixtureFileFailure(close,file){let backupFailed=false,retirementFailed=false,verifiedBackup;const createdFile=undefined,backupFile=file,closeLeaderReadyBackupFile=close;const ${failureBody};return{run:failBackupFile,state:()=>({backupFailed,retirementFailed})};}`;
+ const failureFixture=`export function fixtureFileFailure(close,file){let backupFailed=false,retirementFailed=false,verifiedBackup,closed=false,backupMode='single',createdFile,backupFile=file;const original={checkOwner(){}},closeLeaderReadyBackupFile=close;const ${failureBody};return{run:failBackupFile,state:()=>({backupFailed,retirementFailed,backupFile,backupMode})};}`;
  const exportFixture=`export function fixtureArchiveBoundary(invalidate){let busy=false,closed=false,canFund=true,invalid=false,consumed=false,discarded=false;const host={},archive=new Uint8Array([1]),ref={};const own=work=>work();const backupStage=async(action,work)=>{await work({}, {}, '{}', [], ()=>{}, new AbortController().signal);if(invalidate)queueMicrotask(()=>{invalid=true;});return()=>{if(invalid)throw new ProtocolOwnerRefusal('clock');};};const captureLeaderReadyBackupExport=async()=>ref,consumeLeaderReadyBackupArchive=actual=>{if(actual!==ref)throw Error('Wrong private export');consumed=true;return archive;},discardLeaderReadyBackupExport=actual=>{if(actual!==ref)throw Error('Wrong private export');discarded=true;if(!consumed)archive.fill(0);};const run=${exportBody};return{run,state:()=>({busy,consumed,discarded,archiveByte:archive[0]})};}`;
 
 
@@ -484,6 +484,15 @@ let phase='imports',cleanupSession,cleanupWallet,finishFetch;try{
    assert.equal(lifecycle.state().backupFailed,true);assert.equal(entered,true);await Promise.resolve();assert.equal(done,false);
    release();await outcome;assert.equal(lifecycle.state().retirementFailed,cleanupFails||primary instanceof AggregateError);
   }
+ }
+ phase='file-gesture-retry';
+ for(const cleanupFails of [false,true]){
+  const file={},lifecycle=owner.fixtureFileFailure(async actual=>{assert.equal(actual,file);if(cleanupFails)throw Error('cleanup');},file);
+  await assert.rejects(lifecycle.run(Error('Wrong file'),undefined,true));
+  const after=lifecycle.state();assert.equal(after.backupFailed,cleanupFails);
+  assert.equal(after.retirementFailed,cleanupFails);
+  assert.equal(after.backupFile,cleanupFails?file:undefined);
+  assert.equal(after.backupMode,cleanupFails?'single':undefined);
  }
  phase='backup-action-association';
  {

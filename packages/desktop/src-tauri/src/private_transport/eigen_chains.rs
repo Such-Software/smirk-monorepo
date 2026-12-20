@@ -18,9 +18,17 @@ struct Evidence {
     bitcoin_genesis_header: String,
     monero_genesis_hash: String,
     monero_nettype: String,
+    settlement_api: Option<u8>,
+    monitor_api: Option<u8>,
 }
 
-fn verify(evidence: Evidence, expected: SwapNetwork) -> Result<()> {
+fn verify(evidence: Evidence, expected: SwapNetwork, setup: bool) -> Result<()> {
+    if setup && evidence.settlement_api != Some(2) {
+        return Err(fail("eigen-settlement-api-unavailable"));
+    }
+    if setup && evidence.monitor_api != Some(1) {
+        return Err(fail("eigen-monitor-api-unavailable"));
+    }
     let mismatch = || fail("eigen-chain-profile-mismatch");
     if evidence.bitcoin_genesis_header.len() != 160 {
         return Err(mismatch());
@@ -48,6 +56,23 @@ pub(super) async fn authenticate(
     token: &str,
     network: SwapNetwork,
 ) -> Result<LinkedBackend> {
+    let source = selected(state, base, token).await?;
+    authenticate_on(state, &source, token, network, false).await?;
+    Ok(source)
+}
+
+pub(super) async fn authenticate_setup(
+    state: &Owner,
+    base: &str,
+    token: &str,
+    network: SwapNetwork,
+) -> Result<LinkedBackend> {
+    let source = selected(state, base, token).await?;
+    authenticate_on(state, &source, token, network, true).await?;
+    Ok(source)
+}
+
+pub(super) async fn selected(state: &Owner, base: &str, token: &str) -> Result<LinkedBackend> {
     let source = linked_backend(state).await?;
     let canonical = source
         .canonical
@@ -59,6 +84,21 @@ pub(super) async fn authenticate(
     if token.is_empty() || token.len() > 8192 || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(fail("eigen-wallet-auth-required"));
     }
+    Ok(source)
+}
+
+/// Keep the scoped credential bound to the exact approved destination,
+/// including its Tor alias, across every wake and backend change.
+pub(super) async fn authenticate_on(
+    state: &Owner,
+    source: &LinkedBackend,
+    token: &str,
+    network: SwapNetwork,
+    setup: bool,
+) -> Result<()> {
+    if &linked_backend(state).await? != source {
+        return Err(fail("backend-changed"));
+    }
     let client = tor_client(
         socks_address(state).await?,
         "backend",
@@ -66,7 +106,11 @@ pub(super) async fn authenticate(
     )?;
     let endpoint = source
         .destination
-        .join("wallet/eigenswap/chains")
+        .join(if setup {
+            "wallet/eigenswap/chains?setup=true"
+        } else {
+            "wallet/eigenswap/chains"
+        })
         .map_err(|_| fail("no-canonical-backend"))?;
     let mut response = client
         .get(endpoint)
@@ -74,6 +118,9 @@ pub(super) async fn authenticate(
         .send()
         .await
         .map_err(|_| fail("eigen-chain-source-unavailable"))?;
+    if matches!(response.status().as_u16(), 401 | 403) {
+        return Err(fail("eigen-wallet-auth-required"));
+    }
     if !response.status().is_success() {
         return Err(fail("eigen-chain-source-unavailable"));
     }
@@ -91,11 +138,12 @@ pub(super) async fn authenticate(
     verify(
         serde_json::from_slice(&body).map_err(|_| fail("eigen-chain-profile-mismatch"))?,
         network,
+        setup,
     )?;
-    if linked_backend(state).await? != source {
+    if &linked_backend(state).await? != source {
         return Err(fail("backend-changed"));
     }
-    Ok(source)
+    Ok(())
 }
 
 pub(super) fn wallet_network(identifier: &str) -> Result<SwapNetwork> {
@@ -135,18 +183,28 @@ mod tests {
             bitcoin_genesis_header: format!("{PREFIX}{end}"),
             monero_genesis_hash: XMR_GENESIS.into(),
             monero_nettype: net.into(),
+            settlement_api: None,
+            monitor_api: None,
         }
     }
     #[test]
     fn rejects_mixed_networks_and_accepts_only_the_paired_genesis() {
         let main = "29ab5f49ffff001d1dac2b7c";
+        let mut ready = evidence(main, "mainnet");
+        assert!(verify(evidence(main, "mainnet"), SwapNetwork::Mainnet, true).is_err());
+        ready.settlement_api = Some(2);
+        let mut unscoped = evidence(main, "mainnet");
+        unscoped.settlement_api = Some(2);
+        assert!(verify(unscoped, SwapNetwork::Mainnet, true).is_err());
+        ready.monitor_api = Some(1);
+        assert!(verify(ready, SwapNetwork::Mainnet, true).is_ok());
         let regtest = "dae5494dffff7f2002000000";
-        assert!(verify(evidence(main, "mainnet"), SwapNetwork::Mainnet).is_ok());
-        assert!(verify(evidence(regtest, "fakechain"), SwapNetwork::Regtest).is_ok());
-        assert!(verify(evidence(main, "fakechain"), SwapNetwork::Mainnet).is_err());
-        assert!(verify(evidence(regtest, "mainnet"), SwapNetwork::Mainnet).is_err());
+        assert!(verify(evidence(main, "mainnet"), SwapNetwork::Mainnet, false).is_ok());
+        assert!(verify(evidence(regtest, "fakechain"), SwapNetwork::Regtest, false).is_ok());
+        assert!(verify(evidence(main, "fakechain"), SwapNetwork::Mainnet, false).is_err());
+        assert!(verify(evidence(regtest, "mainnet"), SwapNetwork::Mainnet, false).is_err());
         let mut wrong = evidence(main, "mainnet");
         wrong.monero_genesis_hash = "0".repeat(64);
-        assert!(verify(wrong, SwapNetwork::Mainnet).is_err());
+        assert!(verify(wrong, SwapNetwork::Mainnet, false).is_err());
     }
 }

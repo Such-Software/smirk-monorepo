@@ -27,7 +27,7 @@ import type {
 } from '@such-software/smirk-dapp-api';
 
 import { approvalPopupBridge, chromePopupApprovalHandler } from '../approval';
-import { chromeStoragePermissionStore } from '../permissions';
+import { chromeStoragePermissionStore, clearWalletGrants, grantEpoch } from '../permissions';
 
 type Changes = Record<string, { newValue?: unknown; oldValue?: unknown }>;
 type ChangeListener = (changes: Changes, area: string) => void;
@@ -251,4 +251,32 @@ test('a payment prompt expires before late fee confirmation can start execution'
   assert.ok(result.approved && result.kind === 'requestPayment' && !result.result.success);
   assert.match(result.result.error ?? '', /approval expired/i);
   assert.deepEqual(await stub.storage.session.get(), {});
+});
+
+test('a stale activity write cannot recreate a removed grant or replace a new scope', async () => {
+  installChrome();
+  const wallet = chromeStoragePermissionStore();
+  const settings = chromeStoragePermissionStore();
+  const saved = grant('https://site.example', 2000);
+  await wallet.set(saved);
+  const touched = { ...saved, lastUsedAt: 3000 };
+  await settings.remove(saved.origin);
+  assert.equal(await wallet.replaceIfCurrent!(saved, touched), false);
+  assert.equal(await wallet.get(saved.origin), null);
+  await settings.set({ ...saved, nostr: true });
+  assert.equal(await wallet.replaceIfCurrent!(saved, touched), false);
+  assert.equal((await wallet.get(saved.origin))?.nostr, true);
+});
+
+test('forget clears grants and invalidates pending first approvals without erasing unrelated data', async () => {
+  const stub = installChrome();
+  const store = chromeStoragePermissionStore(await grantEpoch());
+  const old = grant('https://site.example', 1000);
+  await store.set(old);
+  await stub.storage.local.set({ unrelated: true, 'smirk:dapp:origin:corrupt': 1 });
+  await clearWalletGrants();
+  assert.deepEqual(await chromeStoragePermissionStore().list(), []);
+  assert.deepEqual(await stub.storage.local.get(['unrelated', 'smirk:dapp:origin:corrupt']), { unrelated: true });
+  await assert.rejects(store.replaceIfCurrent!(null, old), /permissions changed/);
+  assert.equal(await chromeStoragePermissionStore().get(old.origin), null);
 });

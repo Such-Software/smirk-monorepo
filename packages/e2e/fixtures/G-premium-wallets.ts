@@ -22,6 +22,7 @@
  *   FOOTAGE_DIR         footage root (default ~/Build/smirk-e2e/v<version>-run-<run>/footage)
  */
 
+import { fillImportPages, continueSavedScans } from './import-restore.mjs';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -254,11 +255,14 @@ export class LiveWallets {
       await page.goto(`chrome-extension://${extensionId}/popup.html`);
       await page.getByTestId('onboarding-import-btn').click();
       await page.getByTestId('onboarding-import-warning-continue').click();
-      for (let i = 0; i < words.length; i++) await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i]!);
+      await fillImportPages(page, words.length, async (i) => {
+        await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i]!);
+      });
     } finally {
       words.fill('');
     }
     await page.getByTestId('onboarding-import-continue').click();
+    await continueSavedScans(page);
     at('setting the wallet password');
     // The wizard fails closed until the backend's sign-up requirements
     // resolve; its retry rebuilds the step with empty fields. Retry only that

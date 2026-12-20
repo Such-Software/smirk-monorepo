@@ -143,3 +143,12 @@ test('live form feedback judges each side as soon as it parses and stays quiet o
  assert.deepEqual(nativeDraftAmountCheck({ sendLtc: '0.002', receiveWow: '0.02' }), { complete: true, issues: [], peerMinimumHint: 'Peers testing the proposed BasicSwap limits require more than 0.01 LTC (1,000,000 sats) and more than 1 WOW.' });
  assert.deepEqual(nativeDraftAmountCheck({ pair: 'btc-xmr', sendLtc: '0.002', receiveWow: '0.0005' }).issues.map(issue => issue.asset), ['xmr']);
 });
+
+test('new offers check the UTXO fee in both directions before approval', () => {
+ const expiry = now + 20_000_000;
+ for (const feeLtc of ['0.999', '1000']) {
+  const value = {...draft(), feeLtc};
+  assert.throws(() => nativeSwapProposal(value, now), /sat\/vB|refund/);
+  assert.throws(() => nativeReverseMakerProposal(value, now, expiry), /sat\/vB|refund/);
+ }
+});

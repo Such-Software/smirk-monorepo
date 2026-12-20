@@ -1,6 +1,6 @@
 # Privacy Policy
 
-> Status: stable · Updated 2026-10-09 · Applies to: Smirk client source
+> Status: stable · Updated 2026-12-20 · Applies to: Smirk client source
 
 The canonical Smirk privacy policy lives at **https://smirk.cash/privacy** and is
 the authoritative version (it is what the browser-store listings link to).
@@ -24,6 +24,16 @@ backend does receive, to power balances and optional features:
   **signed transaction bytes** to broadcast. Recipient address and amount are not
   separately submitted by the client, but are encoded in BTC/LTC transaction
   outputs and readable by the broadcaster and chain observers.
+- **Receive addresses.** Reserving a Bitcoin or Litecoin receive address sends
+  the receive branch extended public key to the wallet server. It can derive
+  receive addresses and link their payments. The change branch stays private.
+  Privacy-chain registration
+  sends the primary address and view key. The server stores registration tags
+  and receive reservations.
+- **Ethereum and tokens.** Account and receipt checks send the account address
+  and transaction identifiers to the wallet server. Estimates can include the
+  recipient, token and amount. The server relays signed transactions to its
+  Ethereum node. These transfers are visible on the public chain.
 - A one-way **seed fingerprint** (SHA-256) as a stable, non-reversible identifier.
 - An **optional** Nostr identity + a `name@domain` handle on whichever instance
   you use (public by design) and
@@ -41,9 +51,18 @@ backend does receive, to power balances and optional features:
 ## Swaps and other third parties
 
 Opening the Swap tab contacts no swap provider. Each provider is contacted only
-after you choose it, and directly from your device unless stated otherwise, so
-it sees your IP address.
+after you choose it. A direct connection exposes your IP address to the provider.
 
+- **BasicSwap.** Desktop connects to the configured peer or daemon. Order
+  terms, public keys and transaction data are shared with the counterparty.
+  Chain services see lookups and broadcasts. Local recovery records can link
+  the two sides of a swap.
+- **EigenSwap.** Desktop contacts the selected maker over Tor. During review,
+  before you confirm a lock, the maker can receive the amount, selected
+  Bitcoin inputs and proofs of ownership. The wallet server can associate
+  Bitcoin transaction lookups, Monero requests and broadcasts with your
+  account. Anyone who can read a recovery file and unlock its contents can
+  access sensitive swap information.
 - **Trocador** (`api.trocador.app`), when you choose it: the pair and amount for
   a quote, and your receive and refund addresses when you confirm. Your wallet
   server records the swap so its status can be followed.

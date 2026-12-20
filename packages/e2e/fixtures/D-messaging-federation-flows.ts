@@ -185,7 +185,12 @@ export async function expectMessage(w: DWallet, fromNpub: string, text: string, 
   await expect(item.locator('[data-npub]'), 'the message must retain its authenticated sender key').toHaveAttribute('data-npub', fromNpub);
   await expect(item.getByTestId('message-copy-npub')).toBeVisible();
   if (authority) {
-    if (authority.foreign && await appears(item.getByTestId('message-verify-handle'), 3_000)) {
+    const verify = item.getByTestId('message-verify-handle');
+    if (await appears(verify, 3_000)) {
+      if ((await verify.innerText()).includes('Find name')) {
+        await w.footage.tap(verify, 'find the sender name on the relay');
+        await expect(verify).toContainText('Verify name with');
+      }
       await w.footage.tap(item.getByTestId('message-verify-handle'), 'verify the sender handle');
     }
     const at = authority.handle.lastIndexOf('@');

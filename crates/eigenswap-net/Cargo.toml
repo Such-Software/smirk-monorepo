@@ -7,7 +7,7 @@ name = "eigenswap-net"
 version = "0.0.1"
 edition = "2021"
 license = "MIT"
-description = "Native networking for a taker of BTC to XMR atomic swaps with eigenwallet makers. Experimental, not wired into any application."
+description = "Native networking for a taker of BTC to XMR atomic swaps with eigenwallet makers. Used by the experimental Smirk Desktop swap flow."
 repository = "https://github.com/Such-Software/smirk-monorepo"
 publish = false
 

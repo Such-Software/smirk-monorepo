@@ -1,3 +1,4 @@
+import { PAYMENT_STATUS_UNKNOWN } from './protocol';
 /**
  * Embedded-browser injection helpers.
  *
@@ -106,7 +107,11 @@ export function getPageApiInjectionScript(
     '    function invokeWhenReady(){',
     '      if (!pending.has(msg.id)) return;',
     '      if (typeof window.__smirkNativeRequest === "function"){',
-    '        Promise.resolve(window.__smirkNativeRequest(msg)).then(handleResponse, function(){ var p=pending.get(msg.id); pending.delete(msg.id); if(p) p.reject(new Error("Tauri request refused")); });',
+    '        Promise.resolve(window.__smirkNativeRequest(msg)).then(handleResponse, function(){',
+    '          var p = pending.get(msg.id); pending.delete(msg.id); if (!p) return;',
+    `          if (msg.method === "requestPayment") p.resolve({success:false,outcomeUnknown:true,error:${safeJson(PAYMENT_STATUS_UNKNOWN)}});`,
+    '          else p.reject(new Error("Tauri request refused"));',
+    '        });',
     '      } else if (--remaining <= 0){ var p=pending.get(msg.id); pending.delete(msg.id); if(p) p.reject(new Error("Tauri bridge unavailable")); }',
     '      else setTimeout(invokeWhenReady, 25);',
     '    }',

@@ -30,7 +30,7 @@ jobs:
       ingress_base_commit: ${{ steps.admit.outputs.ingress_base_commit }}
       source_tree: ${{ steps.admit.outputs.source_tree }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
           fetch-depth: 2
@@ -53,12 +53,12 @@ jobs:
       RUSTUP_HOME: ${{ runner.temp }}/rustup
       CARGO_HOME: ${{ runner.temp }}/cargo
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.admission.outputs.build_commit }}
           fetch-depth: 2
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
       - name: Install locked JavaScript dependencies
@@ -74,7 +74,7 @@ jobs:
           '
       - name: Install isolated rustup
         run: bash scripts/ci/install-rustup-job-scoped.sh
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: '1.97.1'
           targets: wasm32-unknown-unknown
@@ -181,7 +181,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.admission.outputs.build_commit }}
           fetch-depth: 2
@@ -322,7 +322,7 @@ jobs:
           echo "cleared stale NSIS cache"
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
@@ -376,8 +376,9 @@ jobs:
         # version on this action: three jobs share one ~/.rustup on this runner, and
         # having them each install a specific toolchain concurrently raced badly
         # (clippy step hit "cargo: command not found" mid-job).
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: '1.97.1'
           # rust_targets holds REAL rustup targets (both mac arches for the
           # universal build); matrix.target is just the bundle output dir.
           #
@@ -403,13 +404,6 @@ jobs:
             rustup target add "$t"
           done
           rustup target list --installed
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            .
-            packages/desktop/src-tauri
 
       - name: Install wasm-bindgen-cli (version-matched to Cargo.lock)
         shell: bash
@@ -540,7 +534,7 @@ jobs:
             -Path "packages/desktop/src-tauri/binaries/smirk-connector-${{ matrix.target }}.exe"
 
       - name: Build + sign Tauri bundles
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@fce9c6108b31ea247710505d3aaaa893ee6768d4 # v0
         id: tauri
         # Windows NSIS bundling is flaky on this runner (makensis "0x2"); the exe
         # itself always builds, so don't fail the Windows job on it — the staging
@@ -766,7 +760,7 @@ jobs:
     name: extension build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ needs.admission.outputs.build_commit }}
           fetch-depth: 2
@@ -811,12 +805,10 @@ jobs:
         # version on this action: three jobs share one ~/.rustup on this runner, and
         # having them each install a specific toolchain concurrently raced badly
         # (clippy step hit "cargo: command not found" mid-job).
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: '1.97.1'
           targets: wasm32-unknown-unknown
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
 
       # Pinned to whatever the lockfile resolves, matching ci.yml. A hardcoded
       # version silently mismatches and the wasm gets built by whichever
@@ -827,7 +819,7 @@ jobs:
           cargo install --locked -f wasm-bindgen-cli --version "${WB_VERSION}"
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 

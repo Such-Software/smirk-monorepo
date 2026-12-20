@@ -334,3 +334,18 @@ test('signNostrEvent: granting a session persists it, filtering money-tier kinds
   const saved = await store.get(ORIGIN.origin);
   assert.deepEqual(saved?.nostrSession?.kinds.sort(), [1, 7]); // 30402 dropped
 });
+
+test('revocation while approving a disclosure cannot resurrect the grant', async () => {
+  const permissions = memStore(connectedNostr());
+  const { handler } = recordingApproval();
+  const dispatch = createWalletHandler({
+    provider: fakeProvider(), permissions,
+    approval: async request => {
+      await permissions.remove(ORIGIN.origin);
+      return handler(request);
+    },
+  });
+  const res = await dispatch(req('nostrEncrypt', { peer: 'cd'.repeat(32), plaintext: 'hi' }), ORIGIN);
+  assert.equal(res.error?.code, 'NOT_CONNECTED');
+  assert.equal(await permissions.get(ORIGIN.origin), null);
+});

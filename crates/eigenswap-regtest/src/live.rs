@@ -793,7 +793,7 @@ impl Live {
             .ok()??;
         // FSM-63, RVW-16: the origin is compared with the stored record by
         // the library, here and again in the machine.
-        let (peer, swap_id) = (peer_identity(pending.peer()), pending.request().swap_id);
+        let (peer, swap_id) = (peer_identity(pending.peer())?, pending.request().swap_id);
         let ours = self.record.accepts_message_from(&peer, &swap_id);
         self.log.info(format!(
             "transfer proof received: swap {:?}, Monero transaction {}, for this swap: {ours}",
@@ -1300,7 +1300,7 @@ impl Live {
                     self.pending_encsig = None;
                     self.encsig_sent_at = Some(Instant::now());
                     Some(Event::EncryptedSignatureAcknowledged {
-                        peer: peer_identity(client.peer()),
+                        peer: peer_identity(client.peer())?,
                     })
                 }
                 Err(error) => {
@@ -1332,7 +1332,7 @@ impl Live {
                     self.pending_redeem = None;
                     self.redeem_pass_over = true;
                     Some(Event::CooperativeRedeem {
-                        peer: peer_identity(client.peer()),
+                        peer: peer_identity(client.peer())?,
                         response,
                     })
                 }

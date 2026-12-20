@@ -12,7 +12,7 @@
  * entries drop once the backend's history lists the tx as mined, or
  * once it has stopped listing the tx at all for an hour (dropped or
  * replaced; `reconcileUtxoPendingOutgoing`). The per-asset age-out
- * (WOW 5 min, XMR 30 min, Grin 60 min, BTC/LTC 24 h) is a backstop
+ * (WOW 60 min, XMR 30 min, Grin 60 min, BTC/LTC 24 h) is a backstop
  * for entries no evidence ever reaches, not the primary signal.
  *
  * Displayed available is clamped to ≥ 0, so any brief overlap between
@@ -118,12 +118,8 @@ export type PendingOutgoingContext =
  * approximate the worst-case "scan has definitely caught up by now"
  * for each chain:
  *
- * - **WOW** ~2-min blocks, 4-conf cushion → 8 min on-chain + LWS rescan.
- *   5 min is short by ~30%, intentionally: the trade is "snap back to
- *   correct LWS state slightly early" vs "double-displayed balance
- *   sitting around indefinitely if scan never picks up". A user who
- *   sends and gets unlucky may see a brief flicker; cheaper than a
- *   stale ghost entry. Input-key-image reconciliation
+ * - **WOW** targets five-minute blocks. Allow ten blocks and scan lag.
+ *   Input-key-image reconciliation
  *   (`reconcilePendingOutgoing`) drops an entry as soon as the network
  *   reflects its inputs as spent, so this age-out only backstops
  *   entries that carry no `inputs`.
@@ -142,7 +138,7 @@ export type PendingOutgoingContext =
  *   from production.
  */
 const AGE_OUT_MS_BY_ASSET: Record<string, number> = {
-  wow: 5 * 60_000,
+  wow: 60 * 60_000,
   xmr: 30 * 60_000,
   btc: 24 * 60 * 60_000,
   ltc: 24 * 60 * 60_000,

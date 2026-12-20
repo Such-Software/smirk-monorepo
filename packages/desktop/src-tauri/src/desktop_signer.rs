@@ -8,10 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
-use std::os::unix::{
-    fs::{symlink, OpenOptionsExt},
-    net::UnixStream,
-};
+use std::os::unix::{fs::OpenOptionsExt, net::UnixStream};
 use std::{
     ffi::OsStr,
     fs,
@@ -240,72 +237,22 @@ fn exchange(browser: Browser, bytes: &[u8]) -> io::Result<Vec<u8>> {
     #[cfg(windows)]
     return windows_frame(&mut stream, TIMEOUT + Duration::from_secs(2));
 }
-#[cfg(any(target_os = "linux", all(test, unix)))]
-fn appimage_launcher(image: &Path) -> io::Result<String> {
-    let path = image.to_str().ok_or_else(invalid)?;
-    if !image.is_absolute() || path.chars().any(char::is_control) {
-        return Err(invalid());
-    }
-    Ok(format!(
-        "#!/bin/sh\nexec '{}' --desktop-signer-native \"$@\"\n",
-        path.replace('\'', "'\\''")
-    ))
-}
 #[cfg(unix)]
-fn install_launcher(launcher: &Path) -> io::Result<()> {
-    #[cfg(target_os = "linux")]
-    if let Some(image) = std::env::var_os("APPIMAGE") {
-        use std::os::unix::fs::MetadataExt;
-        let path = PathBuf::from(image);
-        if !path.is_absolute() || !path.is_file() {
-            return Err(invalid());
-        }
-        let content = appimage_launcher(&path.canonicalize()?)?;
-        if let Ok(meta) = fs::symlink_metadata(launcher) {
-            if meta.is_file()
-                && meta.uid() == unsafe { libc::geteuid() }
-                && meta.mode() & 0o077 == 0
-                && meta.len() == content.len() as u64
-                && fs::read(launcher)? == content.as_bytes()
-            {
-                return Ok(());
-            }
-            return Err(io::Error::other("Unexpected desktop signer launcher."));
-        }
-        let tmp = launcher.with_extension(format!("{}.tmp", std::process::id()));
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o700)
-            .open(&tmp)?;
-        let result = file
-            .write_all(content.as_bytes())
-            .and_then(|()| file.sync_all())
-            .and_then(|()| fs::hard_link(&tmp, launcher));
-        let _ = fs::remove_file(tmp);
-        return result;
-    }
-    let exe = std::env::current_exe()?.canonicalize()?;
-    match symlink(&exe, launcher) {
-        Ok(()) => (),
-        Err(e)
-            if e.kind() == io::ErrorKind::AlreadyExists
-                && fs::read_link(launcher).is_ok_and(|p| p == exe) =>
-        {
-            ()
-        }
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-fn write_registration(dir: &Path, browser: Browser, launcher: &Path) -> io::Result<PathBuf> {
+mod launcher;
+#[cfg(all(test, unix))]
+use launcher::appimage_launcher;
+
+fn registration_bytes(browser: Browser, launcher: &Path) -> io::Result<Vec<u8>> {
     let mut manifest = json!({"name":HOST,"description":"Smirk Desktop approved identity proofs","path":launcher,"type":"stdio"});
     match browser {
         Browser::Chromium => manifest["allowed_origins"] = json!([format!("{ORIGIN}/")]),
         Browser::Firefox => manifest["allowed_extensions"] = json!([FIREFOX_ID]),
     }
+    Ok(serde_json::to_vec_pretty(&manifest)?)
+}
+fn write_registration(dir: &Path, browser: Browser, launcher: &Path) -> io::Result<PathBuf> {
     let path = dir.join(format!("{HOST}.json"));
-    let bytes = serde_json::to_vec_pretty(&manifest)?;
+    let bytes = registration_bytes(browser, launcher)?;
     if let Ok(meta) = fs::symlink_metadata(&path) {
         if meta.is_file() && meta.len() == bytes.len() as u64 && fs::read(&path)? == bytes {
             return Ok(path);
@@ -338,7 +285,27 @@ fn register(root: &Path, browser: Browser) -> io::Result<()> {
     });
     fs::create_dir_all(&dir)?;
     let launcher = dir.join(HOST);
-    install_launcher(&launcher)?;
+    let manifest = dir.join(format!("{HOST}.json"));
+    let registered = match fs::symlink_metadata(&manifest) {
+        Ok(meta) => {
+            use std::os::unix::fs::MetadataExt;
+            let expected = registration_bytes(browser, &launcher)?;
+            if !meta.is_file()
+                || meta.uid() != unsafe { libc::geteuid() }
+                || meta.mode() & 0o022 != 0
+                || meta.len() != expected.len() as u64
+                || fs::read(&manifest)? != expected
+            {
+                return Err(io::Error::other(
+                    "Another native host manifest occupies this path.",
+                ));
+            }
+            true
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    launcher::install_launcher(&launcher, registered)?;
     write_registration(&dir, browser, &launcher)?;
     Ok(())
 }

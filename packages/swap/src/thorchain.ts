@@ -52,6 +52,8 @@
  * https://dev.thorchain.org/chain-clients/monero-design.html
  */
 
+import { bech32 } from '@scure/base';
+import { NETWORK, p2wpkh } from '@scure/btc-signer';
 import { readBeforeAbort, STATUS_READ_TIMEOUT_MS } from './status-read';
 import type { AssetId } from '@smirk/assets';
 import type {
@@ -233,6 +235,7 @@ interface ThorPool {
 }
 
 interface ThorInbound {
+  pub_key?: string;
   chain: string;
   address?: string;
   halted?: boolean;
@@ -425,6 +428,10 @@ export class ThorchainSwap implements Swap {
       const min = fromThorUnits(raw.recommended_min_amount_in, SPEC[fromA].decimals);
       throw swapError('insufficient_amount', `THORChain needs at least ${min} atomic units of ${fromA.toUpperCase()} for this swap.`);
     }
+    const expected = raw.expected_amount_out;
+    if (typeof expected !== 'string' || !/^[1-9]\d{0,19}$/.test(expected) || BigInt(expected) > MAX_UINT64) {
+      throw swapError('network_error', 'THORChain returned an invalid output estimate.');
+    }
     const memo = raw.memo;
     if (req.toAddress) {
       if (!memo) throw swapError('network_error', 'THORChain returned a quote without a swap memo.');
@@ -434,6 +441,7 @@ export class ThorchainSwap implements Swap {
         ...(fromA === 'xmr' ? { refundAddress: req.refundAddress! } : {}),
         maxBytes: SPEC[fromA].memoMaxBytes,
         affiliate: aff ?? null,
+        minimumOut: minimumOut(BigInt(expected), this.toleranceBps),
       });
     }
 
@@ -466,7 +474,7 @@ export class ThorchainSwap implements Swap {
       fromAsset: from,
       toAsset: to,
       fromAmount: req.fromAmount,
-      toAmountEstimate: fromThorUnits(raw.expected_amount_out ?? '0', toDec),
+      toAmountEstimate: fromThorUnits(expected, toDec),
       // THORChain charges in the destination asset; the output estimate above
       // is already net of it. The breakdown is in implementationData.fees.
       feeEstimate: '0',
@@ -493,12 +501,23 @@ export class ThorchainSwap implements Swap {
     if (params.toAddress && params.toAddress !== data.destination) {
       throw swapError('quote_expired', 'The destination changed after the quote. Get a new quote.');
     }
-    await this.preflight(data);
-    return {
-      id: `thorchain:${randomHex(16)}`,
-      depositAddress: data.inboundAddress,
-      memo: data.memo,
-    };
+    const { fromAsset, toAsset, fromAmount, toAmountEstimate } = params.quote;
+    if (fromAsset !== data.fromAsset || toAsset !== data.toAsset || !this.supports(fromAsset, toAsset)) {
+      throw swapError('quote_expired', 'The swap pair changed. Get a new quote.');
+    }
+    // Snapshot the approved terms before awaiting the network.
+    const approved = { ...data, memo: data.memo };
+    assertMemo(approved.memo, {
+      toAsset: data.toAsset,
+      destination: data.destination,
+      ...(data.refundAddress ? { refundAddress: data.refundAddress } : {}),
+      maxBytes: SPEC[data.fromAsset].memoMaxBytes,
+      affiliate: data.affiliate ?? null,
+      minimumOut: minimumOut(toThorUnits(toAmountEstimate, SPEC[data.toAsset].decimals), this.toleranceBps),
+    });
+    const id = await depositId(approved, fromAmount, randomHex(16));
+    await this.verifyVault(approved);
+    return { id, depositAddress: approved.inboundAddress, memo: approved.memo };
   }
 
   /**
@@ -506,11 +525,23 @@ export class ThorchainSwap implements Swap {
    * quote has not expired, both chains are still live and unpaused, and the
    * vault address has not rotated. Always asks THORChain fresh.
    */
-  async preflight(data: ThorchainQuoteData): Promise<void> {
-    if (this.now() >= data.expiresAtMs) {
+  async preflight(data: ThorchainQuoteData, deposit: { id: SwapId; amountAtomic: string }): Promise<void> {
+    const approved = { ...data };
+    const nonce = /^thorchain:v1:([0-9a-f]{32}):[0-9a-f]{64}$/.exec(deposit.id)?.[1];
+    if (!nonce || !approved.memo || deposit.id !== await depositId(approved, deposit.amountAtomic, nonce)) {
+      throw swapError('quote_expired', 'This deposit does not match a confirmed THORChain quote. Get a new quote.');
+    }
+    await this.verifyVault(approved);
+  }
+
+  private async verifyVault(data: ThorchainQuoteData): Promise<void> {
+    if (!Number.isSafeInteger(data.expiresAtMs) || this.now() >= data.expiresAtMs) {
       throw swapError('quote_expired', 'This THORChain quote has expired. Get a new quote.');
     }
     const avail = await this.availability(true);
+    if (this.now() >= data.expiresAtMs) {
+      throw swapError('quote_expired', 'This THORChain quote has expired. Get a new quote.');
+    }
     for (const a of [data.fromAsset, data.toAsset]) {
       if (!avail[a].available) {
         throw swapError('provider_unavailable', `THORChain ${a.toUpperCase()}: ${avail[a].reason ?? 'unavailable'}.`);
@@ -638,6 +669,22 @@ function policyAllows(policy: ThorchainPolicy, asset: ThorchainAsset): boolean {
   return policy.enabled && (policy.assets?.[asset] ?? DEFAULT_ASSET_POLICY[asset]) !== 'off';
 }
 
+// The gateway supplies BOTH the key and the address. Derivation catches
+// mismatched/malformed rows, but a matching pair still needs an independent
+// THORChain authority for authentication. XMR uses a different vault scheme.
+function matchesUtxoVault(asset: 'btc' | 'ltc', row: ThorInbound): boolean {
+  if (typeof row.pub_key !== 'string' || row.pub_key.length > 90) return false;
+  try {
+    const { prefix, bytes } = bech32.decodeToBytes(row.pub_key);
+    const aminoSecp256k1 = [0xeb, 0x5a, 0xe9, 0x87, 0x21];
+    if (prefix !== 'thorpub' || bytes.length !== 38 || !aminoSecp256k1.every((b, i) => bytes[i] === b)) return false;
+    const network = asset === 'btc' ? NETWORK : { ...NETWORK, bech32: 'ltc' };
+    return p2wpkh(bytes.slice(aminoSecp256k1.length), network).address === row.address;
+  } catch {
+    return false;
+  }
+}
+
 function assess(
   asset: ThorchainAsset,
   policy: ThorchainPolicy,
@@ -654,8 +701,13 @@ function assess(
   const pool = Array.isArray(pools) ? pools.find((p) => p.asset === spec.pool) : undefined;
   if (!pool) return { available: false, reason: 'not listed on THORChain' };
   if (pool.status !== 'Available') return { available: false, reason: `pool is ${pool.status.toLowerCase()}` };
-  const ib = Array.isArray(inbound) ? inbound.find((x) => x.chain === spec.chain) : undefined;
+  const rows = Array.isArray(inbound) ? inbound.filter((x) => x.chain === spec.chain) : [];
+  if (rows.length > 1) return { available: false, reason: 'ambiguous deposit addresses' };
+  const ib = rows[0];
   if (!ib || !ib.address) return { available: false, reason: 'no deposit address published' };
+  if (asset !== 'xmr' && !matchesUtxoVault(asset, ib)) {
+    return { available: false, reason: 'deposit address does not match its vault key' };
+  }
   if (ib.halted) return { available: false, reason: 'chain is halted' };
   if (ib.global_trading_paused) return { available: false, reason: 'trading is paused network-wide' };
   if (ib.chain_trading_paused) return { available: false, reason: 'trading is paused on this chain' };
@@ -666,12 +718,27 @@ function assess(
   };
 }
 
-/**
- * Refuse a memo that would send the swap somewhere other than asked. The
- * quote API builds the memo; this checks it before the wallet signs it, so a
- * wrong or tampered response cannot redirect funds.
- * Memo shape: `=:ASSET:DEST[/REFUND]:LIMIT[...]`.
- */
+const MAX_UINT64 = (1n << 64n) - 1n;
+
+function minimumOut(expected: bigint, toleranceBps: number): bigint {
+  // Round down only at THORChain's 1e-8 precision.
+  return expected * BigInt(10_000 - toleranceBps) / 10_000n;
+}
+
+function priceLimit(field: string): bigint {
+  // Accept an integral price (including THORChain's compact e notation)
+  // optionally followed by the complete streaming interval and quantity.
+  const match = /^([1-9]\d{0,19})(?:e(\d{1,2}))?(?:\/(\d{1,20})\/(\d{1,20}))?$/.exec(field);
+  if (!match || Number(match[2] ?? 0) > 19 || BigInt(match[3] ?? 0) > MAX_UINT64 || BigInt(match[4] ?? 0) > MAX_UINT64) {
+    throw swapError('network_error', 'The swap memo has no valid price limit.');
+  }
+  const limit = BigInt(match[1]!) * 10n ** BigInt(match[2] ?? 0);
+  if (limit > MAX_UINT64) throw swapError('network_error', 'The swap memo price limit is too large.');
+  return limit;
+}
+
+/** Validate the gateway's memo against the wallet's request and tolerance.
+ * The gateway remains the source of the underlying price estimate. */
 export function assertMemo(
   memo: string,
   want: {
@@ -679,6 +746,8 @@ export function assertMemo(
     destination: string;
     refundAddress?: string;
     maxBytes: number;
+    /** Required for binding quotes, denominated in THORChain units. */
+    minimumOut?: bigint;
     /**
      * The affiliate this wallet asked for, or `null` for none. When given, the
      * memo must name exactly it, so a tampered response cannot add a fee or
@@ -687,6 +756,9 @@ export function assertMemo(
     affiliate?: ThorchainAffiliate | null;
   },
 ): void {
+  if (typeof memo !== 'string' || /[^!-~]/.test(memo)) {
+    throw swapError('network_error', 'THORChain returned invalid swap memo characters.');
+  }
   const bytes = new TextEncoder().encode(memo).length;
   if (bytes > want.maxBytes) {
     throw swapError('asset_pair_unsupported', `Swap memo is ${bytes} bytes; the source chain carries ${want.maxBytes}.`);
@@ -704,20 +776,24 @@ export function assertMemo(
   if (!shortCodes[want.toAsset].includes(asset)) {
     throw swapError('network_error', 'The swap memo names a different destination asset.');
   }
-  const [dest, refund] = parts[2]!.split('/');
+  const addresses = parts[2]!.split('/');
+  const [dest, refund] = addresses;
   if (dest !== want.destination) {
     throw swapError('network_error', 'The swap memo names a different destination address.');
   }
-  if (want.refundAddress !== undefined && refund !== want.refundAddress) {
-    throw swapError('network_error', 'The swap memo is missing the refund address.');
+  if (addresses.length > 2 || refund !== want.refundAddress) {
+    throw swapError('network_error', 'The swap memo carries an unexpected or missing refund address.');
   }
-  if (!parts[3] || !/^\d+/.test(parts[3])) {
-    throw swapError('network_error', 'The swap memo carries no price limit.');
+  if (priceLimit(parts[3] ?? '') < (want.minimumOut ?? 1n)) {
+    throw swapError('network_error', 'The swap memo price limit is below the requested tolerance.');
+  }
+  if (parts.length !== 4 && parts.length !== 6) {
+    throw swapError('network_error', 'The swap memo contains unexpected fields.');
   }
   if (want.affiliate === undefined) return;
   const [affName, affBps] = [parts[4] ?? '', parts[5] ?? ''];
   if (want.affiliate === null) {
-    if (affName !== '' || affBps !== '') {
+    if (parts.length !== 4) {
       throw swapError('network_error', 'The swap memo adds an affiliate fee this wallet did not ask for.');
     }
     return;
@@ -762,6 +838,16 @@ export function fromThorUnits(units: string, decimals: number): string {
   const v = BigInt(units);
   if (decimals >= 8) return (v * 10n ** BigInt(decimals - 8)).toString();
   return (v / 10n ** BigInt(8 - decimals)).toString();
+}
+
+// Bind the persisted trade ID to the exact checked terms, including across
+// popup restarts. This detects a mismatched draft, not a malicious local store.
+async function depositId(data: ThorchainQuoteData, amount: string, nonce: string): Promise<SwapId> {
+  const terms = JSON.stringify([
+    'thorchain:v1', nonce, data.fromAsset, data.toAsset, amount, data.inboundAddress, data.memo, data.expiresAtMs,
+  ]);
+  const hash = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(terms));
+  return `thorchain:v1:${nonce}:${Array.from(new Uint8Array(hash), (x) => x.toString(16).padStart(2, '0')).join('')}`;
 }
 
 function randomHex(bytes: number): string {

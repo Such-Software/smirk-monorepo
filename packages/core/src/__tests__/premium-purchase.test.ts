@@ -19,7 +19,6 @@ import {
   railLabel,
   isPendingRedeemable,
   isCheckoutUrl,
-  PENDING_PREMIUM_MAX_AGE_MS,
   type PendingPremiumInvoice,
 } from '../premium-purchase';
 
@@ -74,10 +73,10 @@ test('a pending invoice is only redeemable on the backend that minted it', () =>
   assert.equal(isPendingRedeemable(pending(), 'https://api.b', 1_000_001), false);
 });
 
-test('a pending invoice ages out, and a clock that went backwards does not keep it', () => {
+test('a paid invoice remains redeemable after days and a future timestamp is rejected', () => {
   const p = pending();
-  assert.equal(isPendingRedeemable(p, 'https://api.a', p.createdAt + PENDING_PREMIUM_MAX_AGE_MS), true);
-  assert.equal(isPendingRedeemable(p, 'https://api.a', p.createdAt + PENDING_PREMIUM_MAX_AGE_MS + 1), false);
+  assert.equal(isPendingRedeemable(p, 'https://api.a', p.createdAt + 7 * 86_400_000), true);
+  assert.equal(isPendingRedeemable(p, 'https://api.a', Number.NaN), false);
   assert.equal(isPendingRedeemable(p, 'https://api.a', p.createdAt - 1), false);
 });
 

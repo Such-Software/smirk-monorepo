@@ -269,6 +269,15 @@ fn record_relay(store: &WalletStore, op: u8, bytes: &[u8], now: u64) -> Result<V
     Ok(receipt)
 }
 
+/// A temporary store read error is distinct from replacing the wallet profile.
+#[cfg(feature = "private-transport")]
+pub(crate) fn monitor_wallet_current(store: &WalletStore, wallet: &[u8; 32]) -> Result<bool> {
+    let mut state = store.locked()?;
+    state.current()?;
+    Ok(state.values.get(HEADER_KEY).and_then(|v| v["fingerprint"].as_str())
+        == Some(hex::encode(wallet).as_str()))
+}
+
 /// Durable one-use setup identifiers survive abandoned network handshakes.
 #[cfg(feature = "private-transport")]
 pub(crate) fn reserve_setup_id(
@@ -482,6 +491,9 @@ fn checkpoint_with_source(
         let active = state.values.get(&format!("{name}.execution"));
         if portable.is_some() || active.is_some() {
             public["ordinary_execution"] = Value::Bool(true);
+            if portable.is_some() || active.is_some_and(|entry| entry["restored"] == true) {
+                public["restored_execution"] = Value::Bool(true);
+            }
         }
         let sealed = if let Some(data) = &portable {
             Some(data.context.clone())
@@ -941,6 +953,7 @@ mod tests {
             let before = restored.locked().unwrap().generation;
             let checked = checkpoint_command(&restored, &request(VERIFY, &latest)).unwrap();
             assert_eq!(checked["ordinary_execution"], true);
+            assert_eq!(checked["restored_execution"], true);
             assert_eq!(checked["funding_recovery"]["payout"], payout);
             assert!(checkpoint_command(&restored, &request(READ, &[])).is_err());
             let mut bad = latest.clone();

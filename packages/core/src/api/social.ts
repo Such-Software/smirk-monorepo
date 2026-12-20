@@ -329,6 +329,7 @@ export interface SocialMethods {
     tipId: string,
     sweepTxid: string,
     keyImages?: TipSweepKeyImage[],
+    options?: BoundedReadOptions,
   ): Promise<ApiResponse<{ sweep_txid: string | null; status: string }>>;
 
   /** Get public tip info (unauthenticated). 404 for targeted tips. */
@@ -384,11 +385,15 @@ export function createSocialMethods(client: ApiClient): SocialMethods {
     },
 
     async getMySmirkUsername() {
-      // Read-only, retryable on 5xx / network. Backend returns the
-      // raw `Option<String>` as the JSON body: `"my-handle"` or `null`.
-      return client.retryableRequest<string | null>('/users/me/username', {
-        method: 'GET',
-      });
+      const response = await client.retryableRequest<unknown>('/users/me/username', { method: 'GET' });
+      const {data, ...meta} = response;
+      if (meta.error || data === undefined) return meta;
+      // Legacy servers return a scalar, current servers wrap the handle.
+      const name = data !== null && typeof data === 'object' && Object.hasOwn(data, 'username')
+        ? (data as {username: unknown}).username : data;
+      if (name === null || (typeof name === 'string' && /^[a-z0-9][a-z0-9_]{1,30}[a-z0-9]$/.test(name)))
+        return {...meta, data: name};
+      return {...meta, error: 'The server returned an invalid username.'};
     },
 
     async getMyLinkedSocials() {
@@ -479,7 +484,11 @@ export function createSocialMethods(client: ApiClient): SocialMethods {
       );
     },
 
-    async confirmTipSweep(tipId, sweepTxid, keyImages) {
+    async confirmTipSweep(tipId, sweepTxid, keyImages, options) {
+      if (options) return client.request<{ sweep_txid: string | null; status: string }>(`/tips/social/${tipId}/confirm-sweep`, {
+        method: 'POST', boundedRead: options,
+        body: JSON.stringify({ sweep_txid: sweepTxid, ...(keyImages?.length ? { key_images: keyImages } : {}) }),
+      });
       // Retry OK: re-reporting the same sweep is idempotent.
       return client.retryableRequest<{
         sweep_txid: string | null;

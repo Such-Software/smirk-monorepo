@@ -33,3 +33,9 @@ test('unscoped, invalid, cancelled and differently routed records stay local', a
   assert.match((await grinChainStatus(entry, { ...route, apiStyle: 'namespaced' }, lookup, remember))!, /original backend/);
   assert.equal(calls, 0);
 });
+
+test('a recent-block search cannot rule out an older confirmed kernel', async () => {
+  assert.match((await grinChainStatus(entry, route,
+    async () => ({ kernel_height: null, tip_height: 3000, search_start_height: 1600 }),
+    async () => {}))!, /Confirmation unknown/);
+});

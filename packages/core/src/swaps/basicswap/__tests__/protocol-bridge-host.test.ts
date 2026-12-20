@@ -446,6 +446,17 @@ test('file jobs are published before synchronous work/reentry and retain falsy p
     assert(caught); assert.equal(sawPending, true); assert.deepEqual(file.failures, [undefined]); assert.equal(file.phase, 'failed'); assert.equal(file.jobs.size, 0);
   } finally {await helper.cleanup();}
 });
+test('a failed file gesture retires the old flow without turning cancellation into cleanup failure',async()=>{
+  const helper=await privateBackupDataAndRetirement();
+  try {
+    for(const phase of ['ready-to-save','needs-reopen']){
+      const file={stamp:{state:{}},jobs:new Set(),failures:[],controller:new AbortController(),setup:Promise.resolve(),closed:false,phase};
+      await assert.rejects(helper.api.backupFileJob(file,async()=>{throw Error('selection');},true),/selection/);
+      assert.equal(file.phase,'failed');assert.equal(file.jobs.size,0);assert.deepEqual(file.failures,[]);
+      await helper.api.closeBackupFile(file);assert.equal(file.phase,'closed');
+    }
+  }finally{await helper.cleanup();}
+});
 test('file close joins setup and actual jobs, is reentrant, and preserves operation plus independent cleanup failure', async () => {
   const helper = await privateBackupDataAndRetirement(), setup = terminalGate(), pending = terminalGate(), resources = new Set();
   let reentered: Promise<void> | undefined;

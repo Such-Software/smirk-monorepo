@@ -1365,7 +1365,7 @@ impl Control {
             return Err(super::Failure::Reserved);
         }
         let policy = super::leader_settlement::FundingPolicy::parse(policy_json)?;
-        policy.assert_preview(now, v.state.own.context.maker.scriptless_amount())?;
+        policy.assert_preview(now, v.state.own.context.maker.scriptless_amount(), engine.session.direction.pair().privacy)?;
         let ready = self.recovery_acknowledgement.borrow();
         let ready = ready.as_ref().ok_or(super::Failure::Identity)?;
         let completion = self.completion.borrow();

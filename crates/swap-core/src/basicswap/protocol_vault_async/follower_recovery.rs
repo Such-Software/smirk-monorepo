@@ -665,7 +665,7 @@ impl RecoveryCapsule {
             ltc_evidence::csv_seconds(graph.refund.input[0].sequence)?,
             super::deadline_observation::SecondDelay::Time(ltc_evidence::csv_seconds(graph.swipe.input[0].sequence)?),Some(now)))
     }
-    pub(super) fn verify_lock_branch(&self, chain: &RecoveryChain) -> Result<u64> {
+    pub(super) fn verify_lock_branch(&self, chain: &RecoveryChain, now: u64) -> Result<u64> {
         let (a, state) = self.open_original()?;
         let (lock, _, graph) = follower_claim::canonical_graph(&state, &a)?;
         let raw = chain.source.lock.as_ref().ok_or(Failure::Reserved)?;
@@ -697,12 +697,10 @@ impl RecoveryCapsule {
             },
             6,
         )?;
-        birth
+        let maturity = birth
             .checked_add(ltc_evidence::csv_seconds(graph.refund.input[0].sequence)?)
-            .and_then(|expiry| expiry.checked_sub(chain.mtp))
-            .and_then(|remaining| remaining.checked_sub(ltc_evidence::RELEASE_MARGIN_SECONDS))
-            .filter(|remaining| *remaining > 0)
-            .ok_or(Failure::Clock)
+            .ok_or(Failure::Clock)?;
+        ltc_evidence::remaining_window(chain.mtp, now, maturity, ltc_evidence::RELEASE_MARGIN_SECONDS)
     }
     /// Rebuild the one refund authorized by the original sealed graph; no new signature.
     fn retained_refund(&self) -> Result<Vec<u8>> {

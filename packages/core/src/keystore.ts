@@ -1,5 +1,6 @@
 /// <reference path="./internal/native-first-leader-platform.d.ts" />
 /// <reference path="./internal/native-ordinary-leader-platform.d.ts" />
+import './abort-signal-any';
 import { extensionPageOk } from './internal/extension-page';
 import {createdColdTag,verifyCreatedColdTag,readCreatedColdChallenge,type CreatedColdChallenge} from './swaps/basicswap/settlement-created-continuity';
 import {decodeSpendLedgerBackup} from './payments/spend-ledger-backup';

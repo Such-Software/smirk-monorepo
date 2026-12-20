@@ -283,14 +283,16 @@ export class NostrGiftwrapChannel implements SlatepackChannel {
     return { id: msg.slateId };
   }
 
-  async inbox(): Promise<InboundSlatepack[]> {
+  async inbox(expectedPeer?: (slateId: string) => Promise<string | undefined>): Promise<InboundSlatepack[]> {
     const relays = await this.#io.inboxRelays();
     const wraps = await this.#io.query(relays, [
       { kinds: [GIFT_WRAP_KIND], '#p': [this.#io.identity.pubkeyHex] },
     ]);
 
-    // Reconstruct per-slateId state: keep the newest role we've seen. Rumor
-    // created_at is the true time (only seal/wrap timestamps are decoy-randomized).
+    // Authenticate the peer before sorting. A signed timestamp is still
+    // supplied by the peer, and a different signer cannot retire this slate.
+    const now = Math.floor(Date.now() / 1000);
+    const peers = new Map<string, string | undefined>();
     type Entry = { role: GrinSlatepackPayload['role']; sender: string; payload: GrinSlatepackPayload; at: number };
     const latest = new Map<string, Entry>();
     for (const wrap of wraps) {
@@ -302,13 +304,20 @@ export class NostrGiftwrapChannel implements SlatepackChannel {
       }
       if (opened.payload.type !== 'grin-slatepack') continue;
       const p = opened.payload;
+      if (!Number.isSafeInteger(opened.rumorCreatedAt) || opened.rumorCreatedAt < 0) continue;
+      if (!peers.has(p.slateId)) peers.set(p.slateId, await expectedPeer?.(p.slateId));
+      const peer = peers.get(p.slateId);
+      const selfNotice = p.role === 'finalize' && opened.senderPubkeyHex === this.#io.identity.pubkeyHex;
+      if (p.role === 'response' && !peer) continue;
+      if (peer && !selfNotice && opened.senderPubkeyHex !== peer) continue;
+      const at = Math.min(opened.rumorCreatedAt, now);
       const prev = latest.get(p.slateId);
-      if (!prev || opened.rumorCreatedAt >= prev.at) {
+      if (!prev || at > prev.at || (at === prev.at && prev.role !== 'finalize' && prev.role !== 'cancel')) {
         latest.set(p.slateId, {
           role: p.role,
           sender: opened.senderPubkeyHex,
           payload: p,
-          at: opened.rumorCreatedAt,
+          at,
         });
       }
     }

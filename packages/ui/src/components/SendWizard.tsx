@@ -77,6 +77,8 @@ export interface SendFields extends Record<string, unknown> {
 
   /** S1 slatepack armored string the user displays/copies to recipient. */
   grinArmoredOutgoing?: string;
+  grinPayMemo?: string;
+  grinPayRecipient?: string;
   /** Opaque sender context JSON: passed back to `onGrinFinalize`. */
   /** Slate UUID for backend bookkeeping. */
   grinSlateId?: string;
@@ -275,6 +277,7 @@ export interface SendWizardProps {
    * Other asset families use the one-shot `onSubmit` path.
    */
   onGrinBuildSlate?: (args: {
+    memo?: string;
     amountAtomic: bigint;
     toAddress: string;
   }) => Promise<GrinBuildSlateOutcome>;
@@ -348,9 +351,11 @@ export function SendWizard(props: SendWizardProps) {
   const fields = wizard.fields;
 
   const [grinLoaded, setGrinLoaded] = useState(false);
+  const [buildingGrin, setBuildingGrin] = useState(false);
+  const [savedAmount, setSavedAmount] = useState<bigint | null>(null);
   useEffect(() => {
     let live = true;
-    if (!fields.grinSessionRef) { setGrinLoaded(true); return; }
+    if (!fields.grinSessionRef) { setSavedAmount(null); setGrinLoaded(true); return; }
     setGrinLoaded(false);
     const ref = fields.grinSessionRef;
     if (props.savedGrin && ref.slateId !== props.savedGrin.slateId) { setOpenError('The saved slate changed. Reopen the payment from Activity.'); return; }
@@ -359,6 +364,9 @@ export function SendWizard(props: SendWizardProps) {
       const saved = await props.onGrinResume(ref);
       if (!live) return;
       if (saved.phase === 'cancelled') { setOpenError('This Grin exchange was already cancelled.'); return; }
+      if (saved.role !== 'initiator' || saved.flow !== 'send' || saved.sessionRef.slateId !== ref.slateId)
+        throw new Error('The saved exchange does not match this payment.');
+      setSavedAmount(BigInt(saved.amount));
       await wizard.patchFields({ grinArmoredOutgoing: saved.armored, grinFeeAtomic: saved.fee, grinPhase: saved.phase });
       if (live) setGrinLoaded(true);
     })().catch(() => { if (live) setOpenError('Saved Grin state is preserved but could not be opened.'); });
@@ -390,11 +398,16 @@ export function SendWizard(props: SendWizardProps) {
     return <div><FieldError>This saved payment is unavailable. Reopen it from Grin Activity.</FieldError><Button onClick={props.onExit}>Close</Button></div>;
   }
   if (openError) return <div><FieldError>{openError}</FieldError><Button onClick={props.onExit}>Close</Button></div>;
-  if (!ready || !wizard.active || (fields.grinSessionRef && !grinLoaded)) {
+  if (!ready || !wizard.active || (fields.grinSessionRef && (!grinLoaded || savedAmount === null))) {
     return <FullPageStatus>Loading…</FullPageStatus>;
   }
 
   const step = wizard.step;
+  if (fields.grinSessionRef && step < TOTAL_STEPS && (step !== 3 || fields.fromAssetId !== 'grin'
+    || !fields.amountText || props.parseAmount('grin', fields.amountText) !== savedAmount)) {
+    return <div><FieldError>Reopen the original payment from Grin Activity to check its amount.</FieldError>
+      <Button onClick={props.onExit}>Close</Button></div>;
+  }
 
   if (step >= TOTAL_STEPS) {
     const unverified = sendSubmissionUnverified({ step, fields, startedAt: wizard.startedAt ?? 0 });
@@ -413,6 +426,17 @@ export function SendWizard(props: SendWizardProps) {
         {...(unverified && fields.signedTxid ? { signedTxid: fields.signedTxid } : {})}
         {...(fields.relayWarning || (unverified && fields.lastTxid) ? { relayWarning: fields.relayWarning || fields.lastTxid! } : {})}
         {...(fields.fromAssetId ? { assetId: fields.fromAssetId } : {})}
+        {...(unverified && (assetId === 'btc' || assetId === 'ltc') && startedAt !== undefined ? {
+          onDismissReceipt: async () => {
+            const expected = canonicalJson(fields);
+            // Replace only the receipt being reviewed. Never change spend
+            // ledger holds, mark the payment failed or replay the draft.
+            await wizard.start(current => current.startedAt === startedAt && current.step === step
+              && sendSubmissionUnverified(current) && canonicalJson(current.fields) === expected
+              ? { step: 0, startedAt: Date.now(), fields: {} } : current);
+            props.onExit();
+          },
+        } : {})}
         onClose={unverified ? props.onExit : () => void exit(wizard, props.onExit)}
       />
     );
@@ -424,7 +448,7 @@ export function SendWizard(props: SendWizardProps) {
         step={step}
         totalSteps={TOTAL_STEPS}
         onCancel={() => void exit(wizard, props.onExit)}
-        {...(props.savedGrin ? { onBack: props.onExit } : step > 0 ? { onBack: () => {
+        {...(props.savedGrin || fields.grinSessionRef || fields.grinSlateId || buildingGrin ? { onBack: props.onExit } : step > 0 ? { onBack: () => {
           if (step === 1 && props.initialAssetId === fields.fromAssetId) void exit(wizard, props.onExit);
           else void wizard.back();
         } } : {})}
@@ -621,22 +645,32 @@ export function SendWizard(props: SendWizardProps) {
                   error: 'Grin send unavailable: no onGrinBuildSlate callback wired',
                 };
               }
-              const result = await props.onGrinBuildSlate({ amountAtomic, toAddress });
-              if (result.ok) {
-                await wizard.patchFields({
-                  grinArmoredOutgoing: result.armored,
-                  grinSessionRef: result.sessionRef, grinPhase: result.phase,
-                  grinSlateId: result.slate_id,
-                  ...(result.relay_id ? { grinRelayId: result.relay_id } : {}),
-                  ...(result.fee_atomic !== undefined
-                    ? { grinFeeAtomic: result.fee_atomic }
-                    : {}),
-                  grinExchangeError: '',
+              setBuildingGrin(true);
+              try {
+                const result = await props.onGrinBuildSlate({ amountAtomic, toAddress,
+                  ...(fields.grinPayRecipient === toAddress && fields.grinPayMemo ? { memo: fields.grinPayMemo } : {}),
                 });
-              } else {
-                await wizard.patchFields({ grinExchangeError: result.error });
-              }
-              return result;
+                if (result.ok) {
+                  const stored = await wizard.goToStep(3, {
+                    fromStep: 3, startedAt: wizard.startedAt!,
+                    matches: current => canonicalJson(current) === canonicalJson(fields),
+                    patch: {
+                      grinArmoredOutgoing: result.armored,
+                      grinSessionRef: result.sessionRef, grinPhase: result.phase,
+                      grinSlateId: result.slate_id,
+                      ...(result.relay_id ? { grinRelayId: result.relay_id } : {}),
+                      ...(result.fee_atomic !== undefined
+                        ? { grinFeeAtomic: result.fee_atomic }
+                        : {}),
+                      grinExchangeError: '',
+                    },
+                  });
+                  if (!stored) return { ok: false, error: 'This draft changed. Open the payment in Grin Activity.' };
+                } else {
+                  await wizard.patchFields({ grinExchangeError: result.error });
+                }
+                return result;
+              } finally { setBuildingGrin(false); }
             }}
             onFinalize={async ({ s2 }) => {
               if (!props.onGrinFinalize) {
@@ -2174,6 +2208,7 @@ export function DoneStep({
   assetId,
   onClose,
   onCheckActivity,
+  onDismissReceipt,
 }: {
   txid?: string;
   amount?: string;
@@ -2182,6 +2217,7 @@ export function DoneStep({
   assetId?: string;
   onClose: () => void;
   onCheckActivity?: () => void;
+  onDismissReceipt?: () => Promise<void>;
 }) {
   const isUtxo = assetId === 'btc' || assetId === 'ltc';
   const txid = typeof reportedTxid === 'string' &&
@@ -2362,6 +2398,13 @@ export function DoneStep({
       <PrimaryButton testid={onCheckActivity ? "send-check-activity" : "send-done-close"} onClick={onCheckActivity ?? onClose}>
         {onCheckActivity ? 'Check payment status' : autoDismiss && secondsLeft > 0 ? `Done (${secondsLeft})` : 'Done'}
       </PrimaryButton>
+      {!txid && isUtxo && onDismissReceipt && (
+        <details style={{ marginTop: 16 }}>
+          <summary>Dismiss receipt</summary>
+          <p>The payment may still arrive. Check Activity before sending again.</p>
+          <Button testid="send-dismiss-receipt" onClick={onDismissReceipt}>Dismiss receipt only</Button>
+        </details>
+      )}
       {autoDismiss && secondsLeft > 0 && (
         <button
           type="button"

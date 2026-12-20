@@ -53,3 +53,8 @@ export async function writeOperationPolicy(
 export function authorizeSwapSettlement(wallet: UnlockedWallet, description: string, signal: AbortSignal): Promise<void> {
   return confirmPassword(wallet, 'send', description, true, signal);
 }
+
+/** Export grants permanent spending authority even with optional prompts off. */
+export function authorizeKeyExport(wallet: UnlockedWallet, signal: AbortSignal): Promise<void> {
+  return confirmPassword(wallet, 'sign', 'Reveal private keys', true, signal);
+}

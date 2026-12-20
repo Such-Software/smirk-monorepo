@@ -75,24 +75,19 @@ pub fn grin_slatepack_bin_decode(bin_hex: &str) -> Result<String, JsValue> {
         hex::decode(bin_hex).map_err(|e| JsValue::from_str(&format!("invalid bin_hex: {e}")))?;
     let sp = grin_ext::SlatepackBin::from_bytes(&bytes).map_err(|e| JsValue::from_str(&e))?;
 
-    let mode_str = match sp.mode {
-        grin_ext::SlatepackMode::Plain => "plain",
-        grin_ext::SlatepackMode::Encrypted => "encrypted",
-    };
-    let sender_field = match &sp.sender {
-        Some(s) => format!(r#""{}""#, s),
-        None => "null".to_string(),
-    };
+    Ok(slatepack_json(&sp, &sp.payload, sp.sender.as_deref()))
+}
 
-    let json = format!(
-        r#"{{"version":"{}.{}","mode":"{}","sender":{},"payload_hex":"{}"}}"#,
-        sp.version.major,
-        sp.version.minor,
-        mode_str,
-        sender_field,
-        hex::encode(&sp.payload),
-    );
-    Ok(json)
+fn slatepack_json(sp: &grin_ext::SlatepackBin, payload: &[u8], sender: Option<&str>) -> String {
+    serde_json::json!({
+        "version": format!("{}.{}", sp.version.major, sp.version.minor),
+        "mode": match sp.mode {
+            grin_ext::SlatepackMode::Plain => "plain",
+            grin_ext::SlatepackMode::Encrypted => "encrypted",
+        },
+        "sender": sender,
+        "payload_hex": hex::encode(payload),
+    }).to_string()
 }
 
 /// One-call helper: take an inner payload (e.g. a binary slate), wrap it in
@@ -238,29 +233,12 @@ pub fn grin_slatepack_unpack_with_secret(
     let bin_bytes = grin_ext::slatepack_dearmor(armored).map_err(|e| JsValue::from_str(&e))?;
     let bin = grin_ext::SlatepackBin::from_bytes(&bin_bytes).map_err(|e| JsValue::from_str(&e))?;
 
-    let mode_str = match bin.mode {
-        grin_ext::SlatepackMode::Plain => "plain",
-        grin_ext::SlatepackMode::Encrypted => "encrypted",
-    };
-    let sender_field = match &bin.sender {
-        Some(s) => format!(r#""{}""#, s),
-        None => "null".to_string(),
-    };
-
-    let inner = match bin.mode {
-        grin_ext::SlatepackMode::Plain => bin.payload.clone(),
+    match bin.mode {
+        grin_ext::SlatepackMode::Plain => Ok(slatepack_json(&bin, &bin.payload, bin.sender.as_deref())),
         grin_ext::SlatepackMode::Encrypted => {
-            grin_ext::unpack_encrypted(&bin, &sk).map_err(|e| JsValue::from_str(&e))?
+            let (inner, sender) = grin_ext::slatepack_encryption::unpack_encrypted_with_sender(&bin, &sk)
+                .map_err(|e| JsValue::from_str(&e))?;
+            Ok(slatepack_json(&bin, &inner, sender.as_deref()))
         }
-    };
-
-    let json = format!(
-        r#"{{"version":"{}.{}","mode":"{}","sender":{},"payload_hex":"{}"}}"#,
-        bin.version.major,
-        bin.version.minor,
-        mode_str,
-        sender_field,
-        hex::encode(inner),
-    );
-    Ok(json)
+    }
 }

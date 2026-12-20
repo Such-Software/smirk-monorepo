@@ -48,7 +48,9 @@ installEigenSetup(async (order, handle) => {
         action: 'approve', txid, principal: '1000000', xmr: '2500000000000', deposit: '10000',
         fee: demo.changeFee ? '501' : '500', redeemFee: '350', refundFee: '360',
         earlyRefundFee: '350', punishFee: '340',
-      }, async () => resolve({ archive: '', context: '' })).catch(reject);
+      }, async () => {
+        void handle({ action:'sign', txid },async () => resolve({archive:'',context:''})).catch(reject);
+      }).catch(reject);
     }).catch(reject);
   });
 }, 'Regtest');

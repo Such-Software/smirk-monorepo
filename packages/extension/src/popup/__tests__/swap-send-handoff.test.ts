@@ -420,6 +420,7 @@ test('a pasted pay link opens Send on its recipient, amount and memo', async () 
     toAddress: PAY_LINK.recipientPubkeyHex,
     amountText: PAY_LINK.amountGrin,
     grinPayMemo: PAY_LINK.memo,
+    grinPayRecipient: PAY_LINK.recipientPubkeyHex,
   });
   assertNeverHalfStored(storage, PAY_LINK.recipientPubkeyHex, 'pay link');
 });
@@ -662,4 +663,14 @@ test('two windows cannot checkpoint different drafts for the same wallet and coi
   const outcomes = await Promise.all([checkpoint(first, 'send'), checkpoint(second, scopedId)]);
   assert.deepEqual(outcomes.sort(), [false, true]);
   first.destroy(); second.destroy();
+});
+
+test('checkout requirements cannot be silently dropped from a plain send', async () => {
+  const { storage,store } = await popupOnDepositStep(TROCADOR_WIZARD_ID,TROCADOR_DEPOSIT,undefined,'home/inbox/paste');
+  const before=storage.history.length;
+  for (const field of [{order:'MM-01'},{proofMode:true},{notify:'watcher'},{count:2},{memo:'x'.repeat(281)}]) {
+    const result=await openPayLinkInSend(store,{...PAY_LINK,...field},()=>true);
+    assert.equal(result.ok,false);
+  }
+  assert.equal(storage.history.length,before);
 });

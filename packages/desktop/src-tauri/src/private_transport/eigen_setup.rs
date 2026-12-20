@@ -1,5 +1,9 @@
 //! Ordinary wallet setup. The renderer holds its Bitcoin lease until native recovery is sealed.
-use super::{caller, fail, socks_address, Owner, Result};
+use super::{
+    caller,
+    eigen_monitor::{self, Grant},
+    fail, socks_address, LinkedBackend, Owner, Result,
+};
 use crate::wallet_store::{eigenswap::reserve_setup_id, WalletStore};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use eigenswap_core::{
@@ -35,6 +39,7 @@ use tauri::Manager;
 #[derive(Default)]
 pub(super) struct Orders {
     busy: tokio::sync::Mutex<()>,
+    monitoring: Arc<Mutex<std::collections::HashMap<MonitorId, MonitorStatus>>>,
     pending: Mutex<Option<(String, tokio::sync::oneshot::Sender<Value>)>>,
 }
 struct Clear<'a>(&'a Orders);
@@ -50,7 +55,7 @@ struct Wallet<'a> {
     channel: tauri::ipc::Channel<Value>,
     cap: u64,
     minimum_fee: Option<u64>,
-    signed: Option<(Transaction, u64)>,
+    approved: Option<(eigenswap_core::bitcoin::lock::CheckedLock, u64)>,
     proofs: Vec<OwnershipProof>,
     proofs_released: bool,
 }
@@ -196,19 +201,12 @@ impl SetupHooks for Wallet<'_> {
         let Ok(reply) = self.ask(request).await else {
             return Decision::Abort;
         };
-        let Some(wire) = reply.as_str().filter(|v| v.len() <= 128000) else {
-            return Decision::Abort;
-        };
-        let Some(tx) = hex::decode(wire)
-            .ok()
-            .and_then(|bytes| Transaction::deserialize(&bytes).ok())
-        else {
-            return Decision::Abort;
-        };
-        if plan.lock().check_signed(&tx, terms.lock_fee).is_err() {
+        if reply != Value::Bool(true) {
             return Decision::Abort;
         }
-        self.signed = Some((tx, terms.lock_fee));
+        // Commit agrees to the verified terms. The maker never needs a signed
+        // funding transaction. Wait for its acknowledgement before asking for one.
+        self.approved = Some((plan.lock().clone(), terms.lock_fee));
         Decision::Commit
     }
 }
@@ -276,7 +274,9 @@ fn setup_failure(failure: SetupFailure, minimum_fee: Option<u64>, proofs_release
             SetupRefusal::OfferBelowQuote { .. } | SetupRefusal::OfferBeyondLimit { .. } => {
                 "eigen-setup-price"
             }
-            SetupRefusal::SpotPriceDeclined(_) | SetupRefusal::MakerError(_) => "eigen-maker-declined",
+            SetupRefusal::SpotPriceDeclined(_) | SetupRefusal::MakerError(_) => {
+                "eigen-maker-declined"
+            }
             _ => "eigen-setup-validation",
         }),
     }
@@ -294,7 +294,8 @@ pub(super) async fn eigen_setup(
     caller(&webview)?;
     let network = super::eigen_chains::wallet_network(&webview.app_handle().config().identifier)?;
     let token = zeroize::Zeroizing::new(std::mem::take(&mut order.token));
-    let source = super::eigen_chains::authenticate(&state, &order.base, &token, network).await?;
+    let source =
+        super::eigen_chains::authenticate_setup(&state, &order.base, &token, network).await?;
     let _busy = orders
         .busy
         .try_lock()
@@ -328,6 +329,13 @@ pub(super) async fn eigen_setup(
             .try_into()
             .map_err(|_| bad())?,
     );
+    // Require a real scoped exchange before the maker sees any ownership proofs.
+    let grant = Grant::exchange(&state, &source, &token).await?;
+    drop(token);
+    // Check that the scoped credential itself can read paired chain evidence.
+    // A successful token response alone does not establish monitor access.
+    super::eigen_chains::authenticate_on(&state, &source, &grant.token, network, false).await?;
+    let app = webview.app_handle().clone();
     let identity = NetworkIdentity::generate();
     let socks = socks_address(&state).await?;
     let plan = DialPlan {
@@ -378,7 +386,7 @@ pub(super) async fn eigen_setup(
         channel: signer.channel_on(webview),
         cap: order.fee_cap,
         minimum_fee: None,
-        signed: None,
+        approved: None,
         proofs: Vec::new(),
         proofs_released: false,
     };
@@ -386,7 +394,23 @@ pub(super) async fn eigen_setup(
         .setup(&terms, &secrets, &mut hooks, &mut OsRng)
         .await
         .map_err(|failure| setup_failure(failure, hooks.minimum_fee, hooks.proofs_released))?;
-    let (signed, fee) = hooks.signed.ok_or_else(bad)?;
+    let (lock, fee) = hooks.approved.take().ok_or_else(bad)?;
+    let reply = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        hooks.ask(json!({
+            "action":"sign", "txid":lock.outpoint().txid.to_string()
+        })),
+    )
+    .await
+    .map_err(|_| fail("eigen-signing-interrupted"))?
+    .map_err(|_| fail("eigen-signing-interrupted"))?;
+    let signed = reply
+        .as_str()
+        .filter(|wire| wire.len() <= 128000)
+        .and_then(|wire| hex::decode(wire).ok())
+        .and_then(|wire| Transaction::deserialize(&wire).ok())
+        .ok_or_else(bad)?;
+    lock.check_signed(&signed, fee).map_err(|_| bad())?;
     let record = SwapRecord::new(
         &setup,
         &terms,
@@ -413,14 +437,194 @@ pub(super) async fn eigen_setup(
         false,
     )
     .map_err(|_| fail("eigen-recovery-unavailable"))?;
-    key.fill(0);
     if super::linked_backend(&state).await? != source {
         return Err(fail("backend-changed"));
     }
     client.close().await;
+    if network == eigenswap_core::params::SwapNetwork::Mainnet {
+        let monitor = Monitoring::claim(&orders.monitoring, (wallet, id), &source, grant)?
+            .ok_or_else(|| fail("eigen-monitor-busy"))?;
+        let deadline = record.publish_deadline_secs();
+        // No action is possible until the wallet persists BEGIN_RELAY. Start
+        // waiting now so idle lock immediately after submission is harmless.
+        tauri::async_runtime::spawn(async move {
+            monitor.run(app, source, network, key, Some(deadline)).await;
+        });
+    }
     Ok(
         json!({"archive":STANDARD.encode(recovery.archive),"context":STANDARD.encode(recovery.context)}),
     )
+}
+
+// This task can only advance the already authorized execution in the encrypted
+// journal. No seed, wallet password, general signing callback or new-order path.
+// A screen lock drops the wallet. The per-order capability lives in native memory
+// until settlement, backend/profile replacement, or application exit.
+type MonitorId = ([u8; 32], SwapId);
+type MonitorRegistry = Arc<Mutex<std::collections::HashMap<MonitorId, MonitorStatus>>>;
+struct MonitorStatus {
+    source: LinkedBackend,
+    grant: Grant,
+    error: Option<String>,
+    report: super::eigen_runtime::TickReport,
+}
+struct Monitoring {
+    registry: MonitorRegistry,
+    id: MonitorId,
+}
+impl Drop for Monitoring {
+    fn drop(&mut self) {
+        if let Ok(mut running) = self.registry.lock() {
+            running.remove(&self.id);
+        }
+    }
+}
+impl Monitoring {
+    fn claim(
+        registry: &MonitorRegistry,
+        id: MonitorId,
+        source: &LinkedBackend,
+        grant: Grant,
+    ) -> Result<Option<Self>> {
+        let mut running = registry
+            .lock()
+            .map_err(|_| fail("eigen-monitor-unavailable"))?;
+        if let Some(status) = running.get_mut(&id) {
+            if &status.source != source {
+                return Err(fail("backend-changed"));
+            }
+            status.grant.replace_with(grant);
+            if let Some(error) = &status.error {
+                return Err(error.clone());
+            }
+            return Ok(None);
+        }
+        running.insert(
+            id,
+            MonitorStatus {
+                source: source.clone(),
+                grant,
+                error: None,
+                report: Default::default(),
+            },
+        );
+        Ok(Some(Self {
+            registry: registry.clone(),
+            id,
+        }))
+    }
+    async fn run(
+        self,
+        app: tauri::AppHandle,
+        source: LinkedBackend,
+        network: eigenswap_core::params::SwapNetwork,
+        key: zeroize::Zeroizing<[u8; 32]>,
+        mut awaiting_relay: Option<u64>,
+    ) {
+        let owner = app.state::<Owner>();
+        let store = app.state::<Arc<WalletStore>>();
+        let mut failures = 0u32;
+        loop {
+            let token = {
+                let Ok(running) = self.registry.lock() else {
+                    return;
+                };
+                let Some(status) = running.get(&self.id) else {
+                    return;
+                };
+                if !status.grant.valid(eigen_monitor::now().unwrap_or(u64::MAX)) {
+                    return;
+                }
+                status.grant.token.clone()
+            };
+            let Ok((mut journal, mut position)) =
+                crate::wallet_store::eigen_execution::Execution::open(
+                    store.inner().clone(),
+                    self.id.0,
+                    self.id.1,
+                    key.clone(),
+                )
+            else {
+                // A pending setup has no executable archive yet. For a running
+                // order keep retrying transient store failures, but never cross
+                // a profile change or keep waiting past an unarmed deadline.
+                if awaiting_relay
+                    .is_some_and(|until| eigen_monitor::now().is_ok_and(|at| at > until))
+                    || matches!(
+                        crate::wallet_store::eigenswap::monitor_wallet_current(&store, &self.id.0),
+                        Ok(false)
+                    )
+                {
+                    return;
+                }
+                if awaiting_relay.is_none() {
+                    if let Ok(mut running) = self.registry.lock() {
+                        if let Some(status) = running.get_mut(&self.id) {
+                            status.error = Some(fail("eigen-recovery-unavailable"));
+                        }
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                continue;
+            };
+            if awaiting_relay.take().is_some() && journal.restored() {
+                return;
+            }
+            if journal.record.profile().network != network
+                || position.state.is_terminal()
+                || position.state.is_one_pass()
+            {
+                return;
+            }
+            let result = async {
+                super::eigen_chains::authenticate_on(&owner, &source, &token, network, false)
+                    .await?;
+                let nodes = super::eigen_backend::WalletNodes {
+                    owner: &owner,
+                    source: &source,
+                    token: &token,
+                };
+                super::eigen_runtime::tick(&nodes, &mut journal, &mut position, None).await
+            }
+            .await;
+            if result
+                .as_ref()
+                .is_ok_and(|r| r.pending_sweep_fee_piconero.is_some())
+                || position.state.is_terminal()
+                || position.state.is_one_pass()
+                || matches!(
+                    result.as_ref().err().map(String::as_str),
+                    Some("backend-changed" | "eigen-newer-backup-required")
+                )
+            {
+                return;
+            }
+            failures = if result.is_ok() {
+                0
+            } else {
+                failures.saturating_add(1)
+            };
+            if let Ok(mut running) = self.registry.lock() {
+                if let Some(status) = running.get_mut(&self.id) {
+                    match result {
+                        Ok(report) => {
+                            status.report = report;
+                            status.error = None;
+                        }
+                        Err(error) => status.error = Some(error),
+                    }
+                }
+            }
+            // Chain waits survive transient transport failures. Avoid repeatedly
+            // dialing the maker every time a view refreshes.
+            let delay = if failures == 0 {
+                15
+            } else {
+                15u64 << failures.min(3)
+            };
+            tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+        }
+    }
 }
 
 #[tauri::command]
@@ -434,12 +638,13 @@ pub(super) async fn eigen_resume(
     key: Vec<u8>,
     base: String,
     token: String,
+    sweep_approval: Option<String>,
 ) -> Result<Value> {
     caller(&webview)?;
     let network = super::eigen_chains::wallet_network(&webview.app_handle().config().identifier)?;
     let token = zeroize::Zeroizing::new(token);
     let raw_key = zeroize::Zeroizing::new(key);
-    let secret = zeroize::Zeroizing::new(
+    let secret: zeroize::Zeroizing<[u8; 32]> = zeroize::Zeroizing::new(
         raw_key
             .as_slice()
             .try_into()
@@ -455,34 +660,126 @@ pub(super) async fn eigen_resume(
             .and_then(|v| v.try_into().ok())
             .ok_or_else(|| fail("eigen-recovery-unavailable"))?,
     );
-    let _busy = orders
-        .busy
-        .try_lock()
-        .map_err(|_| fail("eigen-quote-busy"))?;
     let (mut journal, mut position) = crate::wallet_store::eigen_execution::Execution::open(
         store.inner().clone(),
         fp,
         swap,
-        secret,
+        secret.clone(),
     )
     .map_err(|_| fail("eigen-recovery-unavailable"))?;
     if journal.record.profile().network != network {
         return Err(fail("eigen-chain-profile-mismatch"));
     }
+    let monitor_id = (fp, swap);
+    let mut latest = super::eigen_runtime::TickReport::default();
     if !position.state.is_terminal() {
-        let source = super::eigen_chains::authenticate(&state, &base, &token, network).await?;
-        let nodes = super::eigen_backend::WalletNodes {
-            owner: &state,
-            source: &source,
-            token: &token,
+        let source = super::eigen_chains::selected(&state, &base, &token).await?;
+        let at = eigen_monitor::now()?;
+        let cached = {
+            let running = orders
+                .monitoring
+                .lock()
+                .map_err(|_| fail("eigen-monitor-unavailable"))?;
+            if let Some(status) = running.get(&monitor_id) {
+                if status.source != source {
+                    return Err(fail("backend-changed"));
+                }
+                Some((
+                    status.grant.clone(),
+                    status.error.as_deref() == Some("eigen-wallet-auth-required"),
+                ))
+            } else {
+                None
+            }
         };
-        super::eigen_runtime::tick(&nodes, &mut journal, &mut position).await?;
+        let grant = match cached {
+            Some((current, denied)) if !current.needs_exchange(&token, at, denied) => current,
+            old => match Grant::exchange(&state, &source, &token).await {
+                Ok(scoped) => scoped,
+                Err(error) if error == "backend-changed" => return Err(error),
+                Err(_) => match old {
+                    Some((current, _)) if current.valid(at) && current.expires_at.is_some() => {
+                        current
+                    }
+                    _ => Grant::session(token.clone()),
+                },
+            },
+        };
+        drop(token);
+        let guard = Monitoring::claim(&orders.monitoring, monitor_id, &source, grant.clone())?;
+        if let Some(monitor) = guard {
+            let result = async {
+                let token = &grant.token;
+                super::eigen_chains::authenticate_on(&state, &source, token, network, false)
+                    .await?;
+                let nodes = super::eigen_backend::WalletNodes {
+                    owner: &state,
+                    source: &source,
+                    token,
+                };
+                super::eigen_runtime::tick(
+                    &nodes,
+                    &mut journal,
+                    &mut position,
+                    sweep_approval.as_deref(),
+                )
+                .await
+            }
+            .await;
+            if let Ok(mut running) = orders.monitoring.lock() {
+                if let Some(status) = running.get_mut(&(fp, swap)) {
+                    match &result {
+                        Ok(report) => status.report = report.clone(),
+                        Err(error) => status.error = Some(error.clone()),
+                    }
+                }
+            }
+            if network == eigenswap_core::params::SwapNetwork::Mainnet
+                && !result
+                    .as_ref()
+                    .is_ok_and(|r| r.pending_sweep_fee_piconero.is_some())
+                && !position.state.is_terminal()
+                && !position.state.is_one_pass()
+                && !matches!(
+                    result.as_ref().err().map(String::as_str),
+                    Some("backend-changed" | "eigen-newer-backup-required")
+                )
+            {
+                let app = webview.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                    monitor.run(app, source, network, secret, None).await;
+                });
+            }
+            latest = result?;
+        } else if sweep_approval.is_some() {
+            return Err(fail("eigen-monitor-busy"));
+        } else if let Ok(running) = orders.monitoring.lock() {
+            if let Some(status) = running.get(&(fp, swap)) {
+                latest = status.report.clone();
+            }
+        }
     }
-    serde_json::to_value(eigenswap_core::trade_view::TradeView::from_record(
+    let mut view = serde_json::to_value(eigenswap_core::trade_view::TradeView::from_record(
         &journal.record,
         &position.state,
     ))
-    .map_err(|_| fail("eigen-recovery-unavailable"))
+    .map_err(|_| fail("eigen-recovery-unavailable"))?;
+    latest.attach(&mut view);
+    if !position.state.is_terminal()
+        && !position.state.is_one_pass()
+        && latest.pending_sweep_fee_piconero.is_none()
+    {
+        if let Ok(running) = orders.monitoring.lock() {
+            if let Some(expiry) = running
+                .get(&monitor_id)
+                .and_then(|status| status.grant.expires_at)
+            {
+                view["monitorExpiresAt"] = json!(expiry);
+            }
+        }
+    }
+    Ok(view)
 }
 
 #[cfg(test)]
@@ -490,15 +787,66 @@ mod tests {
     use super::{lock_minimum, setup_failure, HookRefusal, SetupFailure, SetupRefusal};
 
     #[test]
+    fn only_one_monitor_per_execution_until_retired() {
+        use super::{MonitorRegistry, Monitoring, SwapId};
+        let registry = MonitorRegistry::default();
+        let id = ([1; 32], SwapId::from_bytes([2; 16]));
+        let backend = |host: &str| super::LinkedBackend {
+            canonical: "https://wallet.invalid/".parse().unwrap(),
+            destination: format!("https://{host}.invalid/").parse().unwrap(),
+        };
+        let claim = |host: &str| {
+            Monitoring::claim(
+                &registry,
+                id,
+                &backend(host),
+                super::Grant::session(zeroize::Zeroizing::new(host.to_string())),
+            )
+        };
+        let first = claim("original").unwrap().unwrap();
+        assert!(claim("original").unwrap().is_none());
+        assert!(claim("different").is_err());
+        assert_eq!(
+            registry
+                .lock()
+                .unwrap()
+                .get(&id)
+                .unwrap()
+                .grant
+                .token
+                .as_str(),
+            "original"
+        );
+        registry.lock().unwrap().get_mut(&id).unwrap().error =
+            Some("eigen-chain-source-unavailable".into());
+        assert!(claim("original").is_err());
+        drop(first);
+        assert!(registry.lock().unwrap().is_empty());
+        assert!(claim("original").unwrap().is_some());
+    }
+    #[test]
     fn setup_errors_keep_disclosure_and_commit_boundaries_without_raw_messages() {
         let wallet = || SetupFailure::Wallet(HookRefusal("private".into()));
         let expired = || SetupFailure::Refused(SetupRefusal::QuoteExpired);
-        assert_eq!(setup_failure(wallet(), None, false), "eigen-funding-refused");
-        assert_eq!(setup_failure(wallet(), Some(612), false), "eigen-lock-minimum-612");
-        assert_eq!(setup_failure(expired(), None, false), "eigen-setup-expired");
-        assert_eq!(setup_failure(expired(), None, true), "eigen-refused-after-proofs");
         assert_eq!(
-            setup_failure(SetupFailure::CommitUnconfirmed("private".into()), None, true),
+            setup_failure(wallet(), None, false),
+            "eigen-funding-refused"
+        );
+        assert_eq!(
+            setup_failure(wallet(), Some(612), false),
+            "eigen-lock-minimum-612"
+        );
+        assert_eq!(setup_failure(expired(), None, false), "eigen-setup-expired");
+        assert_eq!(
+            setup_failure(expired(), None, true),
+            "eigen-refused-after-proofs"
+        );
+        assert_eq!(
+            setup_failure(
+                SetupFailure::CommitUnconfirmed("private".into()),
+                None,
+                true
+            ),
             "eigen-commit-unconfirmed"
         );
     }

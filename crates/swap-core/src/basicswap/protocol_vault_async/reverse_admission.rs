@@ -29,6 +29,7 @@ impl ReverseTerms {
             || (own && t.min_bid_amount != t.amount_from) {
             return Err(Error("reverse offer approval bounds refused"));
         }
+        crate::basicswap::ltc_graph::FeeRate::for_new_swap(fee_to, t.amount_to)?;
         let value = Self {
             numbers: [t.protocol_version, t.coin_from, t.coin_to, t.amount_from,
                 t.amount_to, t.min_bid_amount, t.time_valid, t.lock_type,

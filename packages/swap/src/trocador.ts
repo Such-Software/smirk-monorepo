@@ -376,7 +376,18 @@ export class TrocadorSwap implements Swap {
     };
   }
 
+  /** A saved quote or webhook cannot establish a live deposit window. */
+  async acceptsDeposit(id: SwapId, destination: string): Promise<boolean> {
+    const trade = await this.readTrade(id);
+    return !!destination && trade.address_provider === destination &&
+      (trade.status === 'new' || trade.status === 'waiting');
+  }
+
   async status(id: SwapId): Promise<SwapStatus> {
+    return mapStatus(await this.readTrade(id));
+  }
+
+  private async readTrade(id: SwapId): Promise<TrocadorTradeResponse> {
     const params = new URLSearchParams({ id });
     const signal = AbortSignal.timeout(STATUS_READ_TIMEOUT_MS);
     const arr = await readBeforeAbort(signal, () => this.get<TrocadorTradeResponse[]>('/trade', params, signal));
@@ -384,7 +395,7 @@ export class TrocadorSwap implements Swap {
     if (matches.length !== 1) {
       throw asSwapError('network_error', 'Trocador could not identify this trade in its status response.');
     }
-    return mapStatus(matches[0]!);
+    return matches[0]!;
   }
 
   // --- internals -----------------------------------------------------

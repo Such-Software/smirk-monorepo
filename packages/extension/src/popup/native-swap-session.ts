@@ -1,6 +1,7 @@
 /// <reference path="../../../core/src/internal/native-first-leader-platform.d.ts" />
 /** Wallet-scoped ownership above route mounting. Public views contain no execution handles. */
 import {MAX_NATIVE_SETTLEMENT_BACKUP_BYTES} from '../../../core/dist/swaps/basicswap/settlement-backup-format.js';
+import {nativeSwapFees} from './native-swap-fees';
 import {prepareSwapXmrDecoys} from './xmr-decoy-prefetch';
 import { assertNativeEvidenceSupport, type NativeEvidenceBackendRefusal } from './native-evidence-backend';
 import { LEGACY_NATIVE_CHAIN_PAIR, nativePairFromAssets, nativeChainPair, nativePairCompletionBudgetSeconds, type NativeChainPair, type NativeUtxoAsset, type NativePrivacyAsset, api, chainProviders, BACKEND_CONFIG_KEY, type UnlockedWallet } from '@smirk/core';
@@ -165,6 +166,7 @@ export class NativeSwapSession {
   #reverseLeaderOwner:NativeReverseLeaderContinuation|undefined;
   #reverseMakerOwner:NativeReverseMakerOwner|undefined;
   #reverseMakerMaxFee:string|undefined;
+  #reverseMakerFeeRate:string|undefined;
   #reverseRequesterOwner:NativeReverseRequesterOwner|undefined;
   #removeReverseMakerListener:(()=>void)|undefined;
   #removeReverseRequesterListener:(()=>void)|undefined;
@@ -947,7 +949,7 @@ export class NativeSwapSession {
       try{if(this.#revision!==revision)return refuse('changed');await this.#stopDiscovery();this.#takerForeground();
         const actual:NativeReverseMakerOwner=await createNativeReverseMaker(selectedProposal,relays,NATIVE_SWAP_DISCOVERY_RECIPIENT,this.#controller.signal);owner=actual;this.#check();
         if(!this.#reverseReady('maker')||!this.#reverseFree())return refuse('changed');io=nativeReverseOwnerTransport(this.#reverseScope(actual),relays,frames=>actual.authorizePublication(frames));
-        coordinator=new NativeReverseMakerCoordinator(actual,io);this.#check();this.#reverseMaker=coordinator;this.#reverseMakerOwner=actual;this.#relays=relays;
+        coordinator=new NativeReverseMakerCoordinator(actual,io);this.#check();this.#reverseMaker=coordinator;this.#reverseMakerOwner=actual;this.#reverseMakerFeeRate=selectedProposal.fee_to;this.#relays=relays;
         this.#removeReverseMakerListener=coordinator.subscribe(()=>this.#emit());
       }catch(primary){if(this.#reverseMaker===coordinator){this.#removeReverseMakerListener?.();this.#removeReverseMakerListener=undefined;this.#reverseMaker=undefined;this.#reverseMakerOwner=undefined;}
         const results=await Promise.allSettled([coordinator?coordinator.close():owner?owner.close():Promise.resolve(),io?io.close():Promise.resolve()]);
@@ -1034,7 +1036,9 @@ export class NativeSwapSession {
             taker=NativeFollowerCoordinator.fromReverseMakerHandoff(child,io,parent.view());this.#check();
             const after=owner.transportBinding();if(this.#reverseMaker!==parent||this.#reverseMakerMaxFee!==maxWowFeeAtoms||after.peerAuthor32!==binding.peerAuthor32||after.offerEventId32!==binding.offerEventId32||!this.#reverseCurrent('maker'))return refuse('changed');
             const amounts=parent.view().economicAmounts;
-            this.#takerTerms=Object.freeze({coordinator:taker,terms:Object.freeze({digest32:null,payPrivacyAtoms:amounts.wowAtoms,receiveUtxoAtoms:amounts.ltcAtoms,offerValidUntil:null,fundingDeadline:null})});
+            const fees=this.#reverseMakerFeeRate && nativeSwapFees(amounts.ltcAtoms,this.#reverseMakerFeeRate);
+            if (!fees) return refuse('changed');
+            this.#takerTerms=Object.freeze({coordinator:taker,terms:Object.freeze({digest32:null,payPrivacyAtoms:amounts.wowAtoms,receiveUtxoAtoms:fees.netAtoms,offerValidUntil:null,fundingDeadline:null})});
             this.#taker=taker;this.#removeTakerListener=taker.subscribe(()=>this.#emit());
           }catch(error){if(this.#taker===taker){this.#removeTakerListener?.();this.#removeTakerListener=undefined;this.#taker=undefined;}
             const closed=await Promise.allSettled([taker?taker.close():io?io.close():Promise.resolve(),parent.close()]);if(closed.some(row=>row.status==='rejected'))this.#cleanupFailed=true;throw error;}break;
@@ -1091,7 +1095,7 @@ export class NativeSwapSession {
       await Promise.all(handles.map(handle=>this.#retire(handle)));this.#check();this.#removeTakerListener?.();this.#removeReverseMakerListener?.();this.#removeReverseRequesterListener?.();this.#removeReverseLeaderListener?.();
       this.#removeTakerListener=this.#removeReverseMakerListener=this.#removeReverseRequesterListener=this.#removeReverseLeaderListener=undefined;
       this.#forgetFundingContinuation();
-      this.#taker=undefined;this.#reverseLeader=undefined;this.#reverseLeaderOwner=undefined;this.#reverseMaker=undefined;this.#reverseMakerOwner=undefined;this.#reverseMakerMaxFee=undefined;this.#reverseRequester=undefined;this.#reverseRequesterOwner=undefined;this.#reverseRequesterOffer=undefined;this.#settlement=undefined;
+      this.#taker=undefined;this.#reverseLeader=undefined;this.#reverseLeaderOwner=undefined;this.#reverseMaker=undefined;this.#reverseMakerOwner=undefined;this.#reverseMakerMaxFee=undefined;this.#reverseMakerFeeRate=undefined;this.#reverseRequester=undefined;this.#reverseRequesterOwner=undefined;this.#reverseRequesterOffer=undefined;this.#settlement=undefined;
       this.#settlementView=Object.freeze({state:'unavailable',reason:'not-prepared'});this.#backupFile=Object.freeze({phase:'unavailable',platform:null});
     });
   }
@@ -1143,6 +1147,8 @@ export class NativeSwapSession {
     return this.#run(async revision=>{let owner:OwnedInitialActiveFollowerHandle|undefined,io:NativeFollowerIo|undefined,coordinator:NativeFollowerCoordinator|undefined;
       try{if(this.#revision!==revision)return refuse('changed');await this.#assertNativeEvidenceBackend();await this.#stopDiscovery();this.#takerForeground();const current=await inspectNativeFollowerOffer(wire);this.#check();if(!this.#matchesPair(current.proposal,true))return refuse('changed');
         if(current.digest32!==digest32||current.validUntil!==selected.offer.validUntil||this.#takerAvailability()!=='available')return refuse('changed');
+        const fees=nativeSwapFees(current.proposal.amount_from,current.proposal.fee_from);
+        if (!fees) return refuse('record');
         owner=await createInitialActiveOwnedFollower(wire,this.#controller.signal,{relayUrls:relays,maxWowFeeAtoms});this.#check();
         await owner.configureRecovery(maxWowFeeAtoms);this.#check();
         io=nativeFollowerTransport({pair:this.pair,signal:this.#controller.signal,historyStart:Math.max(0,Math.floor(Date.now()/1000)-60),author32:null,offerEventId:current.eventId32,
@@ -1158,7 +1164,7 @@ export class NativeSwapSession {
         }catch{/* Capture is optional and grants no trade authority. */}
         this.#check();if(this.#takerAvailability()!=='available')return refuse('changed');this.#taker=coordinator;this.#forwardTakerCapture=capture;
         this.#proposal=Object.freeze({...current.proposal,deadline:owner.observe().validUntil});
-        this.#takerTerms=Object.freeze({coordinator,terms:Object.freeze({digest32:current.digest32,payPrivacyAtoms:current.proposal.amount_to,receiveUtxoAtoms:current.proposal.amount_from,offerValidUntil:Number(current.validUntil),fundingDeadline:null})});
+        this.#takerTerms=Object.freeze({coordinator,terms:Object.freeze({digest32:current.digest32,payPrivacyAtoms:current.proposal.amount_to,receiveUtxoAtoms:fees.netAtoms,offerValidUntil:Number(current.validUntil),fundingDeadline:null})});
         this.#removeTakerListener=coordinator.subscribe(()=>{this.#emit();});
       }catch(primary){if(this.#taker===coordinator){this.#removeTakerListener?.();this.#removeTakerListener=undefined;this.#taker=undefined;this.#forwardTakerCapture=undefined;}
         const results=await Promise.allSettled([coordinator?coordinator.close():owner?owner.close():Promise.resolve(),io?io.close():Promise.resolve()]);

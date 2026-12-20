@@ -52,6 +52,7 @@
  * was on B) is put back on the default backend before any test sees it.
  */
 
+import { fillImportPages, continueSavedScans } from './import-restore.mjs';
 import { chromium, expect, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { createHmac, randomBytes } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -506,8 +507,11 @@ async function importIntoProfile(
     await page.getByTestId('onboarding-import-btn').click({ timeout: 60_000 });
     await page.getByTestId('onboarding-import-warning-continue').click();
     stage = 'phrase';
-    for (let i = 0; i < words.length; i++) await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i]!);
+    await fillImportPages(page, words.length, async (i) => {
+      await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i]!);
+    });
     await page.getByTestId('onboarding-import-continue').click();
+    await continueSavedScans(page);
     stage = 'password';
     // The wizard fails closed until the backend's sign-up requirements resolve;
     // its retry rebuilds the step with empty fields, so re-enter before each press.

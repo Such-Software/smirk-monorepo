@@ -28,7 +28,7 @@ export async function actOnWowRecovery(wallet: UnlockedWallet, expected: WowReco
   const allowed=action==='release'&&['Reserved','PreparingStarted'].includes(expected.phase)
     || action==='prepare-sign'&&['Reserved','Prepared','SigningStarted'].includes(expected.phase)
     || action==='broadcast'&&expected.phase==='Signed'&&expected.attempt==='none'
-    || action==='check'&&expected.phase==='Signed'&&['intent','unknown','submitted'].includes(expected.attempt)
+    || action==='check'&&expected.phase==='Signed'&&['intent','unknown','submitted','confirmed','conflict'].includes(expected.attempt)
     || action==='retry'&&expected.phase==='Signed'&&['intent','unknown'].includes(expected.attempt);
   if(!allowed)throw Error('This payment is not ready for that action.');
   const description=action==='release'?`Release this unsigned ${asset.toUpperCase()} payment reservation.`

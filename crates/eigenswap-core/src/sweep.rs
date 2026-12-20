@@ -162,6 +162,19 @@ pub fn sign(
     spend_key: &Zeroizing<[u8; 32]>,
     rng: &mut (impl RngCore + CryptoRng),
 ) -> Result<BuiltSweep, SweepError> {
+    sign_with_review(plan, spend_key, rng, |_| true)?
+        .ok_or_else(|| refused("unexpected sweep review"))
+}
+
+/// Build the exact fee first. If the warning threshold is crossed, the
+/// wallet must approve that amount before even the signing key is read.
+/// A pending review produces no signed bytes.
+pub fn sign_with_review(
+    plan: &SweepPlan,
+    spend_key: &Zeroizing<[u8; 32]>,
+    rng: &mut (impl RngCore + CryptoRng),
+    approve: impl FnOnce(u64) -> bool,
+) -> Result<Option<BuiltSweep>, SweepError> {
     let mut seed = Zeroizing::new([0u8; 32]);
     rng.fill_bytes(&mut *seed);
     // XMR-83: Monero wants two outputs; the second is zero to an address
@@ -221,6 +234,9 @@ pub fn sign(
     // RVW-10 (amended): the rate was bounded by XMR-85 in `fee_rate`; an
     // unusually high total is reported, not refused.
     let fee_warning = fee_warning(fee, plan.input_amount);
+    if fee_warning.is_some() && !approve(fee) {
+        return Ok(None);
+    }
     // RVW-13: what the signed transaction must turn out to be.
     let intended = Eventuality::from(signable.clone());
 
@@ -264,14 +280,14 @@ pub fn sign(
             proofs.base.fee
         )));
     }
-    Ok(BuiltSweep {
+    Ok(Some(BuiltSweep {
         bytes: transaction.serialize(),
         txid: transaction.hash(),
         fee,
         amount,
         key_image: key_image.to_bytes(),
         fee_warning,
-    })
+    }))
 }
 
 /// RVW-10 (amended): a warning when the sweep fee is above

@@ -160,7 +160,7 @@ export function payLinkSendDraft(pay: GoblinPayRequest, now: number = Date.now()
       fromAssetId: 'grin',
       toAddress: pay.recipientPubkeyHex,
       ...(pay.amountGrin ? { amountText: pay.amountGrin } : {}),
-      ...(pay.memo ? { grinPayMemo: pay.memo } : {}),
+      ...(pay.memo ? { grinPayMemo: pay.memo, grinPayRecipient: pay.recipientPubkeyHex } : {}),
     },
   };
 }
@@ -172,6 +172,10 @@ export async function openPayLinkInSend(
   confirmReplace: (question: string) => boolean | Promise<boolean>,
   assertCurrent: () => void = () => {},
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (pay.proofMode || pay.proofAddress || pay.notify || pay.notifyPubkeyHex || pay.order || (pay.count ?? 1) > 1)
+    return { ok: false, error: 'This checkout requires order tracking, a proof, or multiple payments. Use a wallet that supports the full checkout.' };
+  if (pay.memo && (pay.memo.length > 280 || /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(pay.memo)))
+    return { ok: false, error: 'The checkout memo is too long or contains unsupported characters.' };
   const handoff = await openSendOnDraft(store, payLinkSendDraft(pay), 'this pay link', confirmReplace, assertCurrent);
   if (handoff.opened) return { ok: true };
   return { ok: false, error: handoff.refusal ?? 'Kept your Send draft. The pay link was not opened.' };

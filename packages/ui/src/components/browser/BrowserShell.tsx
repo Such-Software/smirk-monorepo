@@ -149,6 +149,9 @@ export function BrowserShell(props: BrowserShellProps): JSX.Element {
   const frameRef = useRef<HTMLDivElement | null>(null);
   useFrameRect(frameRef, props.controller, snapshot?.tabs.length ?? 0, props.frameVisible !== false);
 
+  // Opaque Linux frames cannot attest their current URL after navigation.
+  // The controller keeps the requested URL only for reload and navigation.
+  const opaque = 'browsingOnly' in props.controller && props.controller.browsingOnly === true;
   return (
     <div
       class={['smirk-browser-shell', props.class].filter(Boolean).join(' ')}
@@ -164,7 +167,8 @@ export function BrowserShell(props: BrowserShellProps): JSX.Element {
       {snapshot && (
         <>
           <BrowserTabStrip
-            tabs={snapshot.tabs}
+            tabs={opaque ? snapshot.tabs.map((tab, index) => ({ ...tab,
+              state: { ...tab.state, title: 'Tab ' + (index + 1), url: '' } })) : snapshot.tabs}
             activeTab={snapshot.activeTab}
             onSelectTab={(id) => {
               void props.controller.switchTab(id);
@@ -177,7 +181,7 @@ export function BrowserShell(props: BrowserShellProps): JSX.Element {
             }}
           />
           <BrowserUrlBar
-            state={snapshot.activeState}
+            state={opaque ? { ...snapshot.activeState, url: '', securityState: 'unknown' } : snapshot.activeState}
             onBack={() => void props.controller.goBack()}
             onForward={() => void props.controller.goForward()}
             onReload={() => void props.controller.reload()}

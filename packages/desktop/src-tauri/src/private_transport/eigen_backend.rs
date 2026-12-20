@@ -22,7 +22,12 @@ impl WalletNodes<'_> {
         let client = tor_client(
             socks_address(self.owner).await?,
             "backend",
-            Duration::from_secs(25),
+            // The complete compact RingCT snapshot is several MiB over Tor.
+            Duration::from_secs(if path == "wallet/eigenswap/ringct_distribution" {
+                120
+            } else {
+                25
+            }),
         )?;
         let url = self
             .source
@@ -37,10 +42,13 @@ impl WalletNodes<'_> {
             .send()
             .await
             .map_err(|_| fail("eigen-chain-source-unavailable"))?;
+        if matches!(reply.status().as_u16(), 401 | 403) {
+            return Err(fail("eigen-wallet-auth-required"));
+        }
         if !reply.status().is_success() {
             return Err(fail("eigen-chain-source-unavailable"));
         }
-        let mut bytes = Vec::new();
+        let mut bytes = zeroize::Zeroizing::new(Vec::new());
         while let Some(chunk) = reply
             .chunk()
             .await

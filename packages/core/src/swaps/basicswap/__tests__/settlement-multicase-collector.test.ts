@@ -8,7 +8,7 @@ import {sha256} from '@noble/hashes/sha256';
 import {bytesToHex,concatBytes,hexToBytes} from '@noble/hashes/utils';
 import {canonicalJson} from '../../../state/session-state';
 
-async function model(){
+async function model(pending=false){
  const text=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',text,ts.ScriptTarget.Latest,true);
  const js=ts.transpileModule(['collectLeaderMultiBackupPass','readRetainedBackupChild'].map(name=>{
   const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);assert(node);return node.getText(tree);
@@ -16,10 +16,11 @@ async function model(){
  const h=(n:number)=>n.toString(16).padStart(64,'0'),same=(a:Uint8Array,b:Uint8Array)=>bytesToHex(a)===bytesToHex(b);
  const selectedBytes=new Uint8Array(80).fill(1),oldBytes=new Uint8Array(80).fill(2),originalV6=sha256(selectedBytes),oldDigest=bytesToHex(sha256(oldBytes));
  const selectedRecovery=JSON.stringify({protocolNamespace32:h(10)}),oldRecovery=JSON.stringify({protocolNamespace32:h(11)});
- const prepared={checkpointDigest32:h(20),preparedDigest32:h(21)},ack=bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(prepared))));
- const descriptor=(id:string,recovery:string)=>({readyLocatorId:id,recoveryDescriptorJson:recovery,sourceV5Digest32:h(20),readyPreparedDigest32:h(21),readyAcknowledgementDigest32:ack});
+ const prepared={checkpointDigest32:pending?oldDigest:h(20),preparedDigest32:h(21)},ack=bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(prepared))));
+ const descriptor=(id:string,recovery:string)=>({readyLocatorId:id,recoveryDescriptorJson:recovery,sourceV5Digest32:prepared.checkpointDigest32,readyPreparedDigest32:h(21),readyAcknowledgementDigest32:ack});
  const selected=JSON.stringify(descriptor('selected-locator',selectedRecovery)),old=JSON.stringify(descriptor('old-locator',oldRecovery)),wallet={fingerprint:h(4)},host={},checkpoint=h(30);
  const records:any={'selected':{id:'selected',phase:'Ready',descriptor:selected,capsule:{digest32:checkpoint}},'old':{id:'old',phase:'Ready',descriptor:old,capsule:{digest32:h(31)}}};
+ if(pending)Object.assign(records.old,{phase:'Pending',revision:1,capsule:null});
  const rows=(ids:string[])=>ids.map(id=>({id,ciphertext:new Uint8Array(80).fill(3)}));
  const catalogRows={anchor:{namespace:h(5),ciphertext:new Uint8Array(80)},index:{ciphertext:new Uint8Array(80)},locators:rows(['selected-locator','old-locator'])};
  const settlementRows={anchor:{namespace:h(6),ciphertext:new Uint8Array(80)},index:{ciphertext:new Uint8Array(80)},cases:rows(['selected','old'])};
@@ -27,13 +28,13 @@ async function model(){
  const ledger={ciphertext:new Uint8Array(80)},snapshot={assertCurrent(){},async read(){return {namespace32:h(7),ledger,latch:{value:{}},addressBook:{value:{}}};}};
  const state:any={id:'selected',wallet,descriptorJson:selected,readback:checkpoint,committed:checkpoint,original:{leader:{trade:{recoveryCatalog:catalog}},readbackDigest:originalV6,committedDigest:originalV6},
   runtime:{signal:new AbortController().signal,hasPendingIo:()=>false,observe(){}},store:{async snapshotCiphertextsForMultiBackup(){return settlementRows;},async readCase(id:string){return records[id];}}};
- const proof={},saved:any={state:{id:'old',wallet,descriptorJson:old},facts:{checkpointDigest32:h(31),originalChildDigest32:oldDigest},current(){if(saved.revoked)throw Error('stale');}};
+ const proof={},saved:any={pending,state:{id:'old',wallet,descriptorJson:old},facts:{checkpointDigest32:h(31),originalChildDigest32:oldDigest},current(){if(saved.revoked)throw Error('stale');}};
  const proofMap=new WeakMap([[proof,saved]]);let reads=0,closes=0;
  class DB{key:string;constructor(namespace:Uint8Array){this.key=bytesToHex(namespace);}async snapshotReleasedForBackup(){reads++;return {namespace32:this.key,fence:{present:true,value:{version:1,token32:h(50),state:'released'}},record:{present:true,ciphertext:this.key===h(10)?selectedBytes:oldBytes}};}revoke(){}async drain(){}close(){closes++;}}
  const collect=new Function('settledSourceProofs','validateSettlementDescriptor','validateRecoveryDescriptor','recoveryStore','settlementOwner','backupFail','sameBytes','assertLtcMultiBackupInventoryUnfunded','canonicalJson','ProtocolDatabase','hexToBytes','bytesToHex','sha256','MAX_NATIVE_SETTLEMENT_BACKUP_BYTES','spendLedgerEnvelopeBytes','backupComponents','encodeSpendLedgerBackup','serializeBackupEnvelope','assertFundingInventoryOwner','readLtcFundingLeaseInventory','settlementPair','proofsForAsset',js+';return collectLeaderMultiBackupPass;')(
   proofMap,JSON.parse,JSON.parse,()=>catalog,(v:unknown)=>{assert.equal(v,host);return state;},(v:string)=>{throw Error(v);},same,()=>{},canonicalJson,DB,hexToBytes,bytesToHex,sha256,32*1024*1024,()=>80,(v:unknown)=>v,(v:unknown)=>v,(v:any)=>({...v,ciphertextHex:bytesToHex(v.ciphertext)}),
   (_state:unknown,lease:unknown)=>{if(lease!==proof)throw Error('lease');},async(lease:unknown)=>{if(lease!==proof)throw Error('lease');return snapshot.read();},()=>LEGACY_NATIVE_CHAIN_PAIR,(values:unknown[],w:unknown,asset:string)=>{assert.equal(w,wallet);assert.equal(asset,'ltc');assert.deepEqual(values,[proof]);return values;});
- return {async run(){return collect(host,state,checkpoint,originalV6,snapshot,[proof]);},async runLease(){return collect(host,state,checkpoint,originalV6,{funding:proof},[proof]);},saved,oldBytes,get reads(){return reads;},get closes(){return closes;}};
+ return {records,settlementRows,catalog,async run(){return collect(host,state,checkpoint,originalV6,snapshot,[proof]);},async runLease(){return collect(host,state,checkpoint,originalV6,{funding:proof},[proof]);},saved,oldBytes,get reads(){return reads;},get closes(){return closes;}};
 }
 test('multi-case collector captures both exact children and refuses drift or revoked proof',async()=>{
  const good=await model(),result=await good.run();assert.equal(result.children.length,2);assert.equal(good.reads,2);assert.equal(good.closes,2);
@@ -121,17 +122,25 @@ test('v2 file verification binds readback and fresh proofs, and retires them on 
  }
 });
 
-test('prior case discovery requires one current owner and complete ready same-backend rows',async()=>{
+test('prior case discovery distinguishes pending history from the required Ready owner',async()=>{
  const source=await readFile(new URL('../protocol-bridge-host.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('host.ts',source,ts.ScriptTarget.Latest,true);
  const node=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='readLeaderPriorBackupCases');assert(node);
  const code=ts.transpileModule(node.getText(tree).replace(/^export /,''),{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  const host={},row=(id:string)=>({id,phase:'Ready',backendIdentity32:'backend'}),rows=[row('current'),row('b'),row('a')];let live=true;
  const state:any={id:'current',readback:'checkpoint',revision:2,descriptor:{backendIdentity32:'backend'},store:{async readRecoverySummaries(){return {state:'ready',summaries:rows};}}};
- const run=new Function('readyBackupOwner','backupFail',code+';return readLeaderPriorBackupCases;')(
+ const locators=rows.map(row=>({id:row.id}));
+ state.original={leader:{trade:{recoveryCatalog:{}}}};
+ state.store.readCase=async(id:string)=>({id,descriptor:{readyLocatorId:id}});
+ const run=new Function('recoveryStore','validateSettlementDescriptor','readyBackupOwner','backupFail',code+';return readLeaderPriorBackupCases;')(
+  ()=>({async snapshotCiphertextsForMultiBackup(){return {locators};}}),(value:unknown)=>value,
   (value:unknown)=>{if(value!==host||!live)throw Error('owner');return state;},(why:string)=>{throw Error(why);});
  assert.deepEqual(await run(host),['a','b']);rows.push(row('a'));await assert.rejects(run(host));rows.pop();
+ locators.push({id:'extra'});assert.deepEqual(await run(host),['a','b','prepared:extra']);locators.pop();
  rows[1]!.backendIdentity32='other';await assert.rejects(run(host));rows[1]!.backendIdentity32='backend';
- rows[1]!.phase='Pending';await assert.rejects(run(host));live=false;await assert.rejects(run(host));
+ rows[1]!.phase='Pending';assert.deepEqual(await run(host),['a','pending:b']);
+ rows[0]!.phase='Pending';await assert.rejects(run(host));rows[0]!.phase='Ready';
+ rows[1]!.phase='Unknown';await assert.rejects(run(host));rows[1]!.phase='Ready';
+ live=false;await assert.rejects(run(host));
 });
 
 test('standalone history inspection requires both opaque holds and a stable released child and ledger readback',async()=>{
@@ -364,4 +373,30 @@ test('V5 admits the additional Ready archive entry only in the exact private C8 
   {...input,history:[refund,previous,{...additional,original:{...original,originalInputSha256:id(21)}}]},
   {...input,history:[refund,previous,{...refund,caseId:additional.caseId}]},
  ])assert.throws(()=>validate(row),/history_binding/);
+});
+
+test('multi-case snapshots preserve pending children and refuse phase or child drift',async()=>{
+ const f=await model(true);
+ const file=await f.run();
+ assert.equal(file.children.length,2);
+ assert.deepEqual(await f.runLease(),file);
+ f.records.old.revision=2;
+ await assert.rejects(f.run(),/pending_association/);
+ f.records.old.revision=1;
+ f.oldBytes[0]^=1;
+ await assert.rejects(f.runLease(),/original_child_digest/);
+});
+
+test('prepared-only catalog records require a matching authenticated locator and released V5 child',async()=>{
+ const f=await model(true);
+ f.settlementRows.cases.pop();
+ await assert.rejects(f.run(),/additional_settlement_case/);
+ f.saved.preparedOnly=await f.catalog.read('old-locator');
+ const file=await f.run();
+ assert.equal(file.children.length,2);
+ assert.deepEqual(await f.runLease(),file);
+ f.oldBytes[0]^=1;
+ await assert.rejects(f.runLease(),/original_child_digest/);
+ f.saved.preparedOnly.phase='Pending';
+ await assert.rejects(f.run(),/catalog_association/);
 });

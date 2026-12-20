@@ -1,3 +1,4 @@
+import { fillImportPages, continueSavedScans } from '../fixtures/import-restore.mjs';
 import { test, expect, skipDestructiveOnShared } from '../fixtures/extension.js';
 import { generateMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
@@ -113,10 +114,11 @@ test('fresh wallet → payment_required backend blocks onboarding (pay-to-regist
   await page.getByTestId('onboarding-import-btn').click();
   await page.getByTestId('onboarding-import-warning-continue').click();
 
-  for (let i = 0; i < words.length; i++) {
+  await fillImportPages(page, words.length, async (i) => {
     await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i]);
-  }
+  });
   await page.getByTestId('onboarding-import-continue').click();
+  await continueSavedScans(page);
 
   // Set a password → submit. The wizard reads the backend's registration policy
   // (planRegistration over /capabilities) and, because payment_required is on,

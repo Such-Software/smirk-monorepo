@@ -7,21 +7,21 @@ import './_chrome-stub';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { encodeNpub, generateBurnerIdentity, hexToBytes, type resolveNip05 } from '@smirk/core';
+import { encodeNpub, generateBurnerIdentity, hexToBytes, type Nip05Resolver } from '@smirk/core';
 import type { TipSubmitFields, TipSubmitOutcome } from '@smirk/ui';
 import { resolveTipRecipient } from '../tip-recipient';
 import { deliverPersonTipOutcome } from '../tip-person';
 
 const bob = generateBurnerIdentity();
 
-const fakeResolve = (map: Record<string, string>): typeof resolveNip05 =>
+const fakeResolve = (map: Record<string, string>): Nip05Resolver['resolve'] =>
   (async (identifier: string, opts?: { homeDomain?: string }) => {
     const full = identifier.includes('@') ? identifier : `${identifier}@${opts?.homeDomain}`;
     const pubkeyHex = map[full.toLowerCase()];
     return pubkeyHex
       ? { ok: true, resolution: { pubkeyHex, relays: [] } }
       : { ok: false, error: 'not-found' };
-  }) as unknown as typeof resolveNip05;
+  }) as unknown as Nip05Resolver['resolve'];
 
 test('recipient: an npub resolves without a lookup', async () => {
   let looked = false;
@@ -30,7 +30,7 @@ test('recipient: an npub resolves without a lookup', async () => {
     resolve: (async () => {
       looked = true;
       return { ok: false, error: 'not-found' };
-    }) as unknown as typeof resolveNip05,
+    }) as unknown as Nip05Resolver['resolve'],
     homeDomain: 'smirk.test',
   });
   assert.ok(r.ok);
@@ -47,6 +47,7 @@ test('recipient: a bare username resolves on the home domain', async () => {
   if (r.ok) {
     assert.equal(r.recipient.pubkeyHex, bob.pubkeyHex);
     assert.equal(r.recipient.display, '@alice');
+    assert.equal(r.recipient.npub, encodeNpub(hexToBytes(bob.pubkeyHex)));
   }
 });
 
@@ -126,4 +127,12 @@ test('delivery: a link tip passes through untouched', async () => {
     throw new Error('must not deliver a link tip');
   });
   assert.deepEqual(out, funded);
+});
+
+test('recipient: a domain key change cannot silently retarget a tip', async () => {
+  const resolve = (async () => ({ ok: true, keyChanged: true, pinnedPubkeyHex: bob.pubkeyHex,
+    resolution: { pubkeyHex: generateBurnerIdentity().pubkeyHex, relays: [] } })) as unknown as Nip05Resolver['resolve'];
+  const result = await resolveTipRecipient('alice@smirk.test', { resolve, homeDomain: 'smirk.test' });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.error, /different key/);
 });

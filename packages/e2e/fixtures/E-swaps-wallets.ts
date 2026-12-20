@@ -20,6 +20,7 @@
  * secret scope (recorder paused).
  */
 
+import { fillImportPages, continueSavedScans } from './import-restore.mjs';
 import { randomBytes } from 'node:crypto';
 import { lstatSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -225,8 +226,11 @@ export class LiveWallet {
   private async importPhrase(page: Page, words: string[]): Promise<void> {
     await page.getByTestId('onboarding-import-btn').click({ timeout: 60_000 });
     await page.getByTestId('onboarding-import-warning-continue').click({ timeout: 30_000 });
-    for (let i = 0; i < words.length; i++) await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i]!, { timeout: 30_000 });
+    await fillImportPages(page, words.length, async (i) => {
+      await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i]!, { timeout: 30_000 });
+    });
     await page.getByTestId('onboarding-import-continue').click({ timeout: 30_000 });
+    await continueSavedScans(page);
     const submit = page.getByTestId('onboarding-set-password-submit');
     const first = page.getByTestId('onboarding-password-input');
     const requirements = page.getByText(/sign-up requirements/).first();

@@ -4,7 +4,7 @@
 //! This crate is an independent implementation written from the behavioral
 //! specification in `docs/eigenswap/spec` only. It performs no networking, no
 //! file or database access and reads no clock: randomness is injected and
-//! times and heights are passed in. It is not wired into any application.
+//! times and heights are passed in. Smirk Desktop supplies these inputs.
 //!
 //! The crate is checked against bytes captured from one regtest run of the
 //! reference software (`tests/vectors`, clause prefix VEC), not against a

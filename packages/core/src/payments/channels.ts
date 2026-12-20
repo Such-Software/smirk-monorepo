@@ -68,11 +68,12 @@ export interface InboundReadFailure {
  */
 export async function readAllInboundDetailed(
   channels: SlatepackChannels,
+  expectedPeer?: (slateId: string) => Promise<string | undefined>,
 ): Promise<{ items: InboundSlatepack[]; failures: InboundReadFailure[] }> {
   const failures: InboundReadFailure[] = [];
   const settle = async (name: 'nostr' | 'backend', ch: SlatepackChannel): Promise<InboundSlatepack[]> => {
     try {
-      return await ch.inbox();
+      return name === 'nostr' ? await channels.nostr.inbox(expectedPeer) : await ch.inbox();
     } catch (e) {
       failures.push({ channel: name, message: e instanceof Error ? e.message : 'inbox read failed' });
       return [];

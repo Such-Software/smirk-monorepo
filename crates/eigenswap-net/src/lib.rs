@@ -11,15 +11,14 @@
 //! application protocols ([`protocol`], [`setup`], [`client`]).
 //!
 //! It is written from `docs/eigenswap/spec` only, on top of rust-libp2p at
-//! the versions NET-1 names. It is native only and is not wired into any
-//! application. Rendezvous discovery, wormholes, Hermes, WebSocket and
+//! the versions NET-1 names. Smirk Desktop uses this native transport. Rendezvous discovery, wormholes, Hermes, WebSocket and
 //! relay transports are not implemented.
 //!
 //! What the tests show: `tests/replay.rs` plays bytes captured from the
 //! reference maker and taker and is evidence about the wire format.
 //! `tests/loopback.rs` runs against a maker stub written from the same
-//! specification and shows self-consistency only. Nothing here has yet
-//! exchanged a byte with a real maker.
+//! specification and shows self-consistency only. Live settlement requires a separate
+//! end-to-end check with a real maker.
 #![forbid(unsafe_code)]
 
 pub mod address;

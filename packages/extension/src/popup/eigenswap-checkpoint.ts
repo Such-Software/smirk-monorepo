@@ -12,6 +12,15 @@ export interface SavedEigenTrade {
   stage: string;
   terminal: boolean;
   ordinary_execution?:boolean;
+  restored_execution?:boolean;
+  monitorExpiresAt?:number;
+  pendingSweepFeePiconero?:string;
+  sweepApprovalId?:string;
+  latestSafeReturnHeight?:number;
+  latestSafeReturnTime?:number;
+  refundBlocksLeft?:number;
+  stayAwake?:boolean;
+  notices?:string[];
   funding_recovery?: { payout:string; txid:string; network:string; script?:string; spends?:Parameters<typeof inspectEigenBitcoinGraph>[1] };
 }
 
@@ -26,7 +35,7 @@ export interface EigenFolderStatus { enabled: boolean; needsAttention: boolean }
 type FolderInvoke = (action: FolderAction, fingerprint: string) => Promise<unknown>;
 let desktopFolder: FolderInvoke | undefined;
 let desktopInvoke: Invoke | undefined;
-type Resume=(fingerprint:string,id:string,key:number[])=>Promise<unknown>;
+type Resume=(fingerprint:string,id:string,key:number[],sweepApproval?:string)=>Promise<unknown>;
 let resumePrivate:Resume|undefined;
 export function installEigenResume(resume:Resume){resumePrivate=resume;}
 
@@ -69,6 +78,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
       const trade = result as Partial<SavedEigenTrade> | null;
       if (!trade || trade.version !== 1 || trade.swap_id !== id ||
           (trade.ordinary_execution !== undefined && typeof trade.ordinary_execution !== 'boolean') ||
+          (trade.restored_execution !== undefined && typeof trade.restored_execution !== 'boolean') ||
           typeof trade.stage !== 'string' || typeof trade.terminal !== 'boolean' ||
           typeof trade.btc_lock_sat !== 'string' || !/^\d{1,20}$/.test(trade.btc_lock_sat) ||
           typeof trade.xmr_lock_piconero !== 'string' || !/^\d{1,20}$/.test(trade.xmr_lock_piconero)) {
@@ -178,7 +188,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
         if(signal.aborted || generation!==api.getBackendGeneration() || chainProviders.utxo('btc')!==btc || chainProviders.lws('xmr')!==xmr)
           throw Error('The wallet chain selection changed.');
       };
-      const options={signal,assertCurrent,timeoutMs:10000,maxResponseBytes:16384};
+      const options={signal,assertCurrent,timeoutMs:60_000,maxResponseBytes:16384};
       const genesis=network==='Mainnet'?'000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f':'0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206';
       const anchor=await api.getBitcoinHeader(0,options);
       assertCurrent();
@@ -192,13 +202,7 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
         !Number.isSafeInteger(tipHeight) || !Number.isSafeInteger(restoreHeight) || fee.data?.model!=='rate-estimate' ||
         !fee.data.normal || !Number.isFinite(fee.data.normal) || fee.data.normal<=0) throw Error('The selected wallet nodes have incomplete chain or fee data.');
       const pub=deriveBip84KeyAt(wallet.keys.btc!.accountXpub!,0,0).publicKey;
-      async function authorizeLock(principal: number, fee: number) {
-        const {authorizeOperation} = await import('./operation-auth');
-        assertCurrent();
-        await authorizeOperation('send', wallet,
-          'Lock ' + principal + ' sat with a ' + fee + ' sat Bitcoin fee for EigenSwap ' + id.slice(0, 8) + '…', signal);
-        assertCurrent();
-      }
+      const authorizeLock = eigenLockAuthorization(wallet,id,signal,assertCurrent);
       return {fingerprint:fp,id,authorizeLock,checkpointKey:recoveryKey(id),refund:network==='Mainnet'?wallet.addresses.btc:privateChainBitcoinAddress(bytesToHex(pub)),payout:wallet.addresses.xmr,
         returnPath:bip84MasterPath('btc',0,0),tipHeight,restoreHeight,ratePerKvb:Math.ceil(1000*fee.data.normal),assertCurrent};
     },
@@ -317,13 +321,31 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
       return { enabled: status.enabled, needsAttention: status.needsAttention };
     }),
     read: (id: string) => inspect(id, 1),
-    async resumeOrdinary(id:string){
+    async resumeOrdinary(id:string,sweepApproval?:string){
       const resume=resumePrivate;
       if(!resume)throw Error('This installation cannot resume an isolated swap.');
       const before=await inspect(id,1);
       if(before.terminal || !before.ordinary_execution) return before;
       const key=recoveryKey(id);const value=Array.from(key);key.fill(0);
-      try{await resume(fp,id,value);check();return await inspect(id,1);}
+      try{
+        const report=await resume(fp,id,value,sweepApproval) as Partial<SavedEigenTrade> | undefined;
+        check();
+        const saved=await inspect(id,1);
+        if(!report || report.swap_id!==id || report.stage!==saved.stage || saved.terminal) return saved;
+        if(report.pendingSweepFeePiconero!==undefined){
+          if(typeof report.pendingSweepFeePiconero!=='string'||!/^\d{1,20}$/.test(report.pendingSweepFeePiconero)
+            ||typeof report.sweepApprovalId!=='string'||!/^[0-9a-f]{64}$/.test(report.sweepApprovalId))throw Error('Invalid withdrawal fee review.');
+          saved.pendingSweepFeePiconero=report.pendingSweepFeePiconero;
+          saved.sweepApprovalId=report.sweepApprovalId;
+        }
+        for(const name of ['refundBlocksLeft','latestSafeReturnHeight','latestSafeReturnTime','monitorExpiresAt'] as const){
+          const n=report[name];
+          if(n!==undefined && Number.isSafeInteger(n) && n>=0 && n<8640000000000) saved[name]=n;
+        }
+        if(Array.isArray(report.notices))saved.notices=report.notices.filter(n=>typeof n==='string').slice(0,16);
+        saved.stayAwake=report.stayAwake===true;
+        return saved;
+      }
       finally{value.fill(0);}
     },
     async inspectBitcoinGraph(id:string,signal:AbortSignal) {
@@ -341,3 +363,17 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
   };
 }
 export type EigenCheckpointReader = NonNullable<ReturnType<typeof eigenCheckpointReader>>;
+
+/** Use the same operation policy and wallet lifetime for every Bitcoin lock. */
+export function eigenLockAuthorization(
+  wallet: UnlockedWallet, id: string, signal: AbortSignal, assertCurrent: () => void,
+  load: () => Promise<Pick<typeof import('./operation-auth'), 'authorizeOperation'>> = () => import('./operation-auth'),
+) {
+  return async function authorizeLock(principal: number, fee: number) {
+    const {authorizeOperation} = await load();
+    assertCurrent();
+    await authorizeOperation('send', wallet,
+      'Lock ' + principal + ' sat with a ' + fee + ' sat Bitcoin fee for EigenSwap ' + id.slice(0, 8) + '…', signal);
+    assertCurrent();
+  };
+}

@@ -5,7 +5,7 @@ import { ethTokens, type EthToken, ethereumAddress, parseEthereumAccount, review
 import type { PlatformStorage } from './state/platform';
 
 type Review = ReturnType<typeof reviewEthereumTransfer>;
-type Stage = 'unknown' | 'pending' | 'included' | 'reverted' | 'finalized' | 'failed' | 'nonce_used';
+type Stage = 'unknown' | 'pending' | 'included' | 'reverted' | 'finalized' | 'failed' | 'nonce_used' | 'receipt_missing';
 type Checkpoint = { token?: EthToken; raw: string; hash: string; nonce: number; to: string; amount: string; limit: string };
 export type EthPayment = Omit<Checkpoint,'raw'> & { stage?: Stage; fee?: string };
 export type EthReview = Review;
@@ -107,10 +107,10 @@ export function ethereumPayments({storage, seed, current, post}: Context) {
     const result = await post('receipt', {hash, from, nonce:item.nonce, ...(transfer ? {transfer} : {})}) as Record<string, unknown>;
     current();
     const stage = result?.stage as Stage;
-    if (result?.hash !== hash || !['unknown','pending','included','reverted','finalized','failed','nonce_used'].includes(stage)) {
+    if (result?.hash !== hash || !['unknown','pending','included','reverted','finalized','failed','nonce_used','receipt_missing'].includes(stage)) {
       throw Error('Invalid ETH receipt.');
     }
-    if (['unknown','pending','nonce_used'].includes(stage)) {
+    if (['unknown','pending','nonce_used','receipt_missing'].includes(stage)) {
       if (result.fee !== null || result.block !== null) throw Error('Unexpected receipt data.');
       return {...summary(item), stage};
     }
@@ -154,7 +154,7 @@ export function ethereumPayments({storage, seed, current, post}: Context) {
     },
     async acknowledge(displayed: EthPayment) {
       const {stage, fee} = await status(displayed.hash);
-      if (stage !== 'finalized' && stage !== 'failed' && stage !== 'nonce_used') throw Error('Not finalized.');
+      if (stage !== 'finalized' && stage !== 'failed') throw Error('Not finalized.');
       // Never dismiss a different outcome from the one the user reviewed.
       if (stage !== displayed.stage || fee !== displayed.fee) throw Error('ETH result changed.');
       current();

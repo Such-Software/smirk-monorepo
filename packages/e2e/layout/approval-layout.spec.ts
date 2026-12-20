@@ -115,7 +115,9 @@ for (const font of ['bundled', 'fallback'] as const) {
     expect(await surface.evaluate(() => document.body.getBoundingClientRect().width)).toBe(width);
     expect(await surface.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.body.scrollWidth <= innerWidth)).toBe(true);
     if (width === 380) {
-      await expect(surface.locator('.smirk-approval-origin')).toContainText('<b>inert text</b>');
+      // Only the browser-supplied origin identifies the requester.
+      await expect(surface.locator('.smirk-approval-origin')).toHaveText(`https://${'untrusted-origin-'.repeat(30)}.example`);
+      await expect(surface.locator('.smirk-approval-origin')).not.toContainText('SiteName');
       await expect(surface.locator('.smirk-approval-origin b')).toHaveCount(0);
     }
     await buttonsAreReachable(surface, { kind: 'connect', approvedAssets: ['wow'] });

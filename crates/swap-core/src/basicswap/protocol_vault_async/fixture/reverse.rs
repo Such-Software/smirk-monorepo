@@ -392,6 +392,8 @@ fn reverse_staged_cold_restore<C:LiveContext+'static>(
     assert!(owner::authenticate_archive(Zeroizing::new([5;32]),&locator,&archived.checkpoint).is_err());
     let mut missing=locator_json.clone();missing.as_object_mut().unwrap().remove("reverseOrigin");
     let missing:recovery::RecoveryLocator=serde_json::from_value(missing).unwrap();
+    assert_eq!(Some(locator.original_namespace()), follower_backend.borrow().namespace);
+    assert_ne!(missing.original_namespace(), locator.original_namespace());
     assert!(owner::authenticate_archive(Zeroizing::new([4;32]),&missing,&archived.checkpoint).is_err());
     // Even a correct decryption key cannot let a changed marker reinterpret the authenticated capsule.
     assert!(super::super::state_follower_recovery::State::decode(&archived.checkpoint,&authenticated_key,&missing).is_err());

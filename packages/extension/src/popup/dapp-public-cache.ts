@@ -1,6 +1,7 @@
 import { api, clampAutoLockMinutes, deriveNostrIdentity, type UnlockedWallet } from '@smirk/core';
 import type { SmirkPublicKeys, SmirkAddresses } from '@such-software/smirk-dapp-api';
 import type { DappPublicCache } from '../background/dapp/provider';
+import { grinKeySource, grinSlatepackAddress } from './session-signing';
 import { bytesToHex } from './format';
 
 /**
@@ -30,7 +31,8 @@ export function dappPublicCacheFor(
     ltc: wallet.addresses.ltc,
     xmr: wallet.addresses.xmr,
     wow: wallet.addresses.wow,
-    grin: wallet.addresses.grin,
+    // A narrow sign-in grace can lack the Grin subtree entirely.
+    grin: wallet.mnemonic || wallet.sessionSecrets?.grin ? grinSlatepackAddress(grinKeySource(wallet)) : null,
   };
   // Mirror the popup's own session-cache TTL into the dapp public
   // cache so the SW provider can detect "wallet auto-locked while

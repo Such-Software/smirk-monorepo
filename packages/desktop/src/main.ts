@@ -157,7 +157,7 @@ async function boot(): Promise<void> {
           if(!token) throw Error('Unlock this wallet and connect to its backend.');
           return {base:api.getBaseUrl(),token};
         };
-        installEigenResume((fingerprint,id,key)=>invoke('plugin:private-transport|eigen_resume',{fingerprint,id,key,...authentication()}));
+        installEigenResume((fingerprint,id,key,sweepApproval)=>invoke('plugin:private-transport|eigen_resume',{fingerprint,id,key,sweepApproval,...authentication()}));
         installEigenSetup(async(order,handle)=>{
         type Request=Parameters<typeof handle>[0];
         const signer=new Channel<{nonce:string;request:Request}>();

@@ -37,7 +37,7 @@
  * `@walletconnect`, `@solana/wallet-adapter`, `viem`, etc.
  */
 
-import { PROTOCOL_VERSION } from './protocol';
+import { PROTOCOL_VERSION, PAYMENT_STATUS_UNKNOWN } from './protocol';
 
 /**
  * Default postMessage channel discriminator. Must match the value
@@ -66,8 +66,8 @@ export interface InstallSmirkPageApiOptions {
 
   /**
    * Override the parent-frame detection. By default we install the
-   * postMessage transport when `window.parent !== window` (i.e. the
-   * page is iframed). Set to `'force'` to always install (useful in
+   * postMessage transport only in an iframe with a pinned walletOrigin.
+   * Set to `'force'` to explicitly trust an unpinned parent (useful in
    * tests that run inside an iframe but want the page-side runtime
    * even when the wallet isn't listening yet) or `'never'` to skip
    * the install entirely.
@@ -78,9 +78,7 @@ export interface InstallSmirkPageApiOptions {
    * Origin of the wallet frame this page talks to, e.g.
    * `'https://wallet.smirk.cash'` or `'tauri://localhost'`. When set,
    * requests are posted ONLY to that origin and responses from any
-   * other origin are ignored. Leave unset when the embedder's origin
-   * isn't known ahead of time: the transport still refuses any
-   * response that didn't come from the frame it sent the request to.
+   * other origin are ignored. Required in auto mode.
    */
   readonly walletOrigin?: string;
 
@@ -118,9 +116,14 @@ export function installSmirkPageApi(
 
   const mode = options.mode ?? 'auto';
   if (mode === 'never') return 'none';
-  // 'auto' requires a parent frame distinct from self; that is
-  // our signal that we're embedded inside the wallet's iframe.
-  if (mode === 'auto' && window.parent === window) return 'none';
+  // Any site can embed a page. Parent identity requires a trusted origin.
+  if (mode === 'auto' && (window.parent === window || !options.walletOrigin)) return 'none';
+  if (options.walletOrigin !== undefined && options.walletOrigin !== 'tauri://localhost') {
+    try {
+      const url = new URL(options.walletOrigin);
+      if (url.origin === 'null' || url.origin !== options.walletOrigin) return 'none';
+    } catch { return 'none'; }
+  }
 
   const channel = options.channel ?? DEFAULT_POSTMESSAGE_CHANNEL;
   const timeoutMs = options.timeoutMs ?? 30_000;
@@ -160,6 +163,10 @@ function installPostMessageRuntime(
       const id = nextId++;
       const timer = setTimeout(() => {
         pending.delete(id);
+        if (method === 'requestPayment') {
+          resolve({ success: false, outcomeUnknown: true, error: PAYMENT_STATUS_UNKNOWN });
+          return;
+        }
         reject(
           Object.assign(new Error(`Smirk wallet timed out responding to ${method}`), {
             code: 'TIMEOUT',

@@ -2,6 +2,7 @@
 import { BASICSWAP_MAX_RELAYS, swapPeerMinimumHint, nativeOfferAmountIssues, nativePairCompletionBudgetSeconds, nativePairFromAssets, type NativeChainPair, type NativePairId, type PlatformStorage, type SwapAmountIssue } from '@smirk/core';
 import type { OwnedJournalProposal } from './protocol-owner';
 import { parseAmount } from './format';
+import { nativeSwapFees } from './native-swap-fees';
 import { nativeMakerRelaySelection } from './native-maker-relay';
 import { NATIVE_SWAP_DEFAULTS, NATIVE_DEFAULT_RELAYS } from './native-swap-defaults';
 /** Legacy field names remain stable in handoffs; pair supplies their asset units. */
@@ -110,11 +111,16 @@ export function nativeReverseMakerProposal(draft:NativeSwapDraft,nowMs:number,wa
  if(wow===null||ltc===null
   ||wowFee===null||wowFee<=0n||wowFee>0xffffffffffffffffn||ltcFee===null||ltcFee<=0n||ltcFee>0xffffffffffffffffn
   ||lifetime<600n||lifetime>172800n||checked.lockSeconds!=='172800'||!checked.relays.length)throw Error('Enter valid amounts, explicit relay choices and positive fees in the shown units.');
+ checkOfferFees(ltc, ltcFee);
  const budget=nativePairCompletionBudgetSeconds(pair),now=Math.floor(nowMs/1000),deadline=Math.min(now+budget+3000,Math.floor(walletExpiryMs/1000));
  if(deadline-now<=budget)throw Error(`This pair requires more than ${Math.ceil(nativePairCompletionBudgetSeconds(nativeDraftPair(draft))/60)} minutes remaining in the wallet unlock. Choose a longer auto-lock duration, then lock and unlock again.`);
  if(BigInt(deadline-now)<lifetime+120n)throw Error('The wallet unlock has insufficient time for this offer. Unlock normally or review auto-lock settings before initializing.');
  return Object.freeze({protocol_version:'8',coin_from:pair.privacyCoinId,coin_to:pair.utxoCoinId,amount_from:wow.toString(),amount_to:ltc.toString(),min_bid_amount:wow.toString(),
   time_valid:lifetime.toString(),lock_type:'2',lock_value:'172800',swap_type:'5',fee_from:wowFee.toString(),fee_to:ltcFee.toString(),message_nets:'nostr',deadline:String(deadline)});
+}
+function checkOfferFees(amount: bigint, rate: bigint) {
+ if (rate < 1_000n) throw Error('Choose at least 1 sat/vB for the swap.');
+ if (!nativeSwapFees(amount.toString(), rate.toString())) throw Error('Lower the swap fee to leave enough for a refund.');
 }
 function proposalWithWindow(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:number|undefined,maximumSeconds:number,completionSeconds:number):OwnedJournalProposal {
  const checked = nativeSwapDraft(draft);
@@ -130,6 +136,7 @@ function proposalWithWindow(draft:NativeSwapDraft,nowMs:number,walletExpiryMs:nu
  if (amountFrom === null || amountTo === null
   || feeFrom === null || feeFrom <= 0n || feeFrom > 0xffffffffffffffffn || feeTo === null || feeTo <= 0n || feeTo > 0xffffffffffffffffn
   || lifetime < 600n || lifetime > 172800n || checked.lockSeconds !== '172800' || checked.relays.length === 0) throw Error('Enter valid amounts, explicit relay choices and positive fees in the shown units.');
+ checkOfferFees(amountFrom, feeFrom);
  const now = Math.floor(nowMs / 1000), deadline = Math.min(now + maximumSeconds, walletExpiryMs === undefined ? now + maximumSeconds : Math.floor(walletExpiryMs / 1000));
  if(deadline-now<=completionSeconds)throw Error(`This pair requires more than ${Math.ceil(nativePairCompletionBudgetSeconds(nativeDraftPair(draft))/60)} minutes remaining in the wallet unlock. Choose a longer auto-lock duration, then lock and unlock again.`);
  if (BigInt(deadline - now) < lifetime + 120n) throw Error('The wallet unlock has insufficient time for this offer. Unlock normally or review auto-lock settings before initializing.');

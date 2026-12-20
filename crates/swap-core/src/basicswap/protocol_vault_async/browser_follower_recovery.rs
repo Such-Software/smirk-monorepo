@@ -656,10 +656,6 @@ impl PlatformFollowerRecovery {
                 bounded_json(&text(&field(&value, "locator")?, 4096)?, 4096)?;
             let until = integer(field(&value, "deadline")?)?;
             let generation = integer(field(&value, "generation")?)?;
-            let mut digest = Sha256::new();
-            digest.update(b"Smirk/protocol-vault/async-namespace/v2\0");
-            digest.update(locator.session);
-            let protocol_namespace = Namespace(digest.finalize().into());
             let outbox = BrowserFencedStore::claim_follower_recovery_predecessor(
                 field(&value, "outboxHost")?,
                 Namespace(locator.scope),
@@ -670,7 +666,7 @@ impl PlatformFollowerRecovery {
             .map_err(|e| failure(Failure::Storage(e)))?;
             let protocol = BrowserFencedStore::claim_follower_recovery_predecessor(
                 field(&value, "protocolHost")?,
-                protocol_namespace,
+                locator.original_namespace(),
                 &locator,
                 until,
                 generation,
@@ -848,16 +844,7 @@ impl Drop for PlatformFollowerRecovery {
 }
 
 // Fixed economic operations retain the actual native owner across every host await.
-enum EconomicMutation {
-    ObserveDeposit,
-    Claim(Vec<u8>),
-    Swipe,
-    Refund,
-    Sweep,
-    SignSweep,
-    Dispatch(state::EffectKind),
-    Retry(state::EffectKind),
-}
+use economic::EconomicMutation;
 impl EconomicMutation {
     fn action(&self) -> &'static str {
         match self {
@@ -927,20 +914,6 @@ fn economic_operation(
         "retry-refund" => Ok(EconomicMutation::Retry(state::EffectKind::Refund)),
         _ => Err(failure(Failure::Reserved)),
     }
-}
-fn economic_identity(
-    owner: &mut NativeRecovery,
-    op: &EconomicMutation,
-) -> std::result::Result<Option<(String, String)>, JsValue> {
-    let (EconomicMutation::Dispatch(kind) | EconomicMutation::Retry(kind)) = op else { return Ok(None) };
-    let value = owner.effect_identity(*kind).map_err(failure)?;
-    let digest = value["wireDigest32"]
-        .as_str()
-        .ok_or_else(|| failure(Failure::Encoding))?;
-    let local = value["localId"]
-        .as_str()
-        .ok_or_else(|| failure(Failure::Encoding))?;
-    Ok(Some((digest.to_owned(), local.to_owned())))
 }
 fn economic_binding(
     metadata: &str,
@@ -1035,7 +1008,7 @@ impl RecoveryControl {
                 (
                     owner.metadata().map_err(failure)?,
                     public_json(&request)?,
-                    economic_identity(owner, &op)?,
+                    owner.economic_identity(&op).map_err(failure)?,
                 )
             };
             let binding = hex::encode(economic_binding(&metadata, &request, &op, &identity));
@@ -1078,8 +1051,8 @@ impl RecoveryControl {
                                 c.economic_current(&mut owner,&grant)?;
                                 let envelope=owner.take_effect(kind,digest).map_err(failure)?;
                                 let kind=economic_kind(envelope.kind);let digest=hex::encode(envelope.digest);
+                                let local_id=envelope.local_id.clone();
                                 let bytes=Zeroizing::new(envelope.into_wire());
-                                let local_id=if kind=="wow-sweep" {digest.clone()} else {let tx:bitcoin::Transaction=bitcoin::consensus::deserialize(&bytes).map_err(|_|failure(Failure::Encoding))?;tx.compute_txid().to_string()};
                                 if identity.as_ref()!=Some(&(digest.clone(),local_id.clone())) {return Err(failure(Failure::Identity));}
                                 let transfer=Transfer(Uint8Array::from(bytes.as_slice()));
                                 // Intent and the native freshness latch are consumed before the fixed transport.
@@ -1156,29 +1129,11 @@ impl PlatformFollowerRecovery {
             self.claim_credit.replace(Some(receipt));
         }
         let (metadata, request, identity) = self.control.read(|owner| {
-            let identity = match &op {
-                EconomicMutation::Dispatch(kind) => Some(owner.effect_identity(*kind)?),
-                _ => None,
-            };
-            Ok((owner.metadata()?, owner.wow_request()?, identity))
+            Ok((owner.metadata()?, owner.wow_request()?, owner.economic_identity(&op)?))
         })?;
         if matches!(op, EconomicMutation::Sweep) && request["realGlobalIndex"].is_null() {
             return Err(failure(Failure::Reserved));
         }
-        let identity = identity
-            .map(|value| {
-                Ok::<_, JsValue>((
-                    value["wireDigest32"]
-                        .as_str()
-                        .ok_or_else(|| failure(Failure::Encoding))?
-                        .to_owned(),
-                    value["localId"]
-                        .as_str()
-                        .ok_or_else(|| failure(Failure::Encoding))?
-                        .to_owned(),
-                ))
-            })
-            .transpose()?;
         let request = public_json(&request)?;
         let binding = economic_binding(&metadata, &request, &op, &identity);
         public_json(

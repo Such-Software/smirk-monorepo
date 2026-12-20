@@ -306,29 +306,8 @@ function OriginHeader({ origin }: { origin: ApprovalOrigin }) {
         </div>
       )}
       <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 0', minWidth: 0 }}>
-        {origin.siteName && (
-          <div
-            style={{
-              fontSize: 13,
-              fontWeight: 600,
-              color: 'var(--smirk-fg)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {origin.siteName}
-          </div>
-        )}
-        <div
-          style={{
-            fontSize: 12,
-            color: 'var(--smirk-fg-muted)',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap',
-          }}
-        >
+        <div dir="ltr" style={{ fontSize: 15, fontWeight: 600, color: 'var(--smirk-fg)',
+          overflowWrap: 'anywhere', whiteSpace: 'normal', unicodeBidi: 'isolate' }}>
           {origin.origin}
         </div>
       </div>

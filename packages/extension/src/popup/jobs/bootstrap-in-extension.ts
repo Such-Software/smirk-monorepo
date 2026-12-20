@@ -27,7 +27,7 @@ import type { OnboardingIntent, PinnedBackend, SmirkApi } from '@smirk/core';
 import {
   pinBackend,
   bytesToHex,
-  signBitcoinMessage,
+  walletLoginProof,
   deriveNostrIdentity,
   requireNostrKeySource,
   solvePowChallenge,
@@ -184,8 +184,10 @@ export async function bootstrapAuthInExtension(
   }
   // ── BTC path (offscreen job): legacy backends AND the npub→BTC fallback ──
   const timestamp = Math.floor(Date.now() / 1000);
-  const message = `smirk-auth-${timestamp}`;
-  const signature = signBitcoinMessage(message, wallet.keys.btc.privateKey);
+  // The worker cannot sign. Give its single possible PoW retry its own nonce.
+  const sign = () => walletLoginProof(pinned.url, timestamp, wallet.fingerprint, keys, wallet.keys.btc.privateKey);
+  const signature = sign();
+  const retrySignature = sign();
   // The job cannot sign, so the pre-v0.3 rotation proof is made here too, over
   // the same timestamp; the job sends it only for a known fingerprint. Only a
   // server that advertises the hardened merge gets one (`legacy_merge_v2`): an
@@ -206,6 +208,7 @@ export async function bootstrapAuthInExtension(
       keys,
       signedTimestamp: timestamp,
       signature,
+      retrySignature,
       ...(rotation ?? {}),
       ...(effectiveGate?.inviteCode ? { inviteCode: effectiveGate.inviteCode } : {}),
       ...(paymentInvoiceId ? { paymentInvoiceId } : {}),

@@ -12,7 +12,7 @@ import { validateRecoveryDescriptor, nativeRecoveryLocatorId, nativeRecoveryName
   type NativeRecoveryCatalogCodec } from './protocol-recovery';
 import { settlementNamespace, settlementCaseId, validateSettlementDescriptor, validateSettlementEnvelope,
   settlementEnvelopeDigest, MAX_SETTLEMENT_RECORD, type SettlementEnvelope, type SettlementCodec } from './settlement-record';
-import { utxoLedgerNamespace, utxoRecordAsset, validateLtcLedgerEnvelope, allLtcLedgerRows, assertNativeBackupUnsignedOperation, assertNativeBackupReservation, assertNativeBackupAssociationForInspection,
+import { utxoLedgerNamespace, utxoRecordAsset, validateLtcLedgerEnvelope, allLtcLedgerRows, assertPendingBackupAssociation, assertNativeBackupUnsignedOperation, assertNativeBackupReservation, assertNativeBackupAssociationForInspection,
   type OriginalLtcInputIdentity, type WalletLtcLedgerEnvelope } from '../../payments/utxo-spend-ledger';
 import type { WalletLtcLedgerCodec } from '../../keystore';
 import { matchesCreatedReadyHistory, selectedPrivateC8ReadyHistory } from '../../internal/native-private-c8-history';
@@ -394,7 +394,7 @@ export function validateNativeSettlementBackupBundleV2(input:unknown):NativeSett
   const selectedLocators=components.catalog.locators.filter(row=>row.id===selected.locatorId);
   const selectedCases=components.settlement.cases.filter(row=>row.id===selected.caseId);
   if(selectedLocators.length!==1||selectedCases.length!==1||!Array.isArray(value.children)
-    ||value.children.length!==components.settlement.cases.length||value.children.length!==components.catalog.locators.length
+    ||value.children.length<components.settlement.cases.length||value.children.length!==components.catalog.locators.length
     ||value.children.length<1||value.children.length>256)return backupFail('association');
   // Reuse the unmodified v1 selected-case contract. Full indexes are authenticated separately.
   const selectedV1=validateNativeSettlementBackupBundle({schema:1,kind:'ready-maker-backup',fingerprint,
@@ -456,7 +456,9 @@ export function authenticateNativeBackupBundle(bundle: NativeSettlementBackupBun
   // capsule/effects; it does not independently authenticate the unused released child.
 }
 /** Authenticate every stored index and case without granting restore or funding.
- * Child-to-capsule identity still requires the corresponding live native owner.
+ * Return the Ready rows requiring a live native capsule probe. Pending
+ * reservations have no capsule. Their child must match the authenticated
+ * prepared checkpoint directly, including during both restart inventory reads.
  */
 export function inspectNativeSettlementBackupBundleV2(bundle:NativeSettlementBackupBundleV2,ledgerCodec:WalletLtcLedgerCodec,
   catalogCodec:NativeRecoveryCatalogCodec,settlementCodec:SettlementCodec) {
@@ -492,11 +494,12 @@ function inspectNativeSettlementBackupCases(bundle:NativeSettlementBackupBundleV
       .filter(row => row.protocol && row.state !== 'ReleasedBeforeIntent')
       .map(row => row.id)));
   }
-  const usedLocators=new Set<string>(),usedChildren=new Set<string>(),rows=[];
+  const usedLocators=new Set<string>(),usedChildren=new Set<string>(),usedOperations=new Set<string>(),rows=[];
+  const selectedBackend=validateSettlementDescriptor(checked.selected.descriptorJson).backendIdentity32;
   const walletScope=hash(concatBytes(encoder.encode('Smirk/native-wallet-scope/v1\0'),hexToBytes(checked.fingerprint),new Uint8Array([1])));
   for(let n=0;n<c.settlement.cases.length;n++){
     const envelope=settlementEnvelope(c.settlement.cases[n]!),value=settlementCodec.open(envelope),entry=si.entries[n]!;
-    if(value.kind!=='case'||value.phase!=='Ready'||!value.capsule||value.genesis!==sa.genesis||value.id!==entry.id
+    if(value.kind!=='case'||value.genesis!==sa.genesis||value.id!==entry.id
       ||envelope.ciphertext.length!==entry.byteLength||settlementEnvelopeDigest(envelope)!==entry.envelopeDigest32)return backupFail('settlement_association');
     const descriptor=validateSettlementDescriptor(value.descriptor),recovery=validateRecoveryDescriptor(descriptor.recoveryDescriptorJson);
     const original=JSON.parse(recovery.ownerDescriptorJson) as {backendIdentity32:string;direction:NativePairDirection};
@@ -509,8 +512,16 @@ function inspectNativeSettlementBackupCases(bundle:NativeSettlementBackupBundleV
       ||descriptor.authorityHistory32!==recovery.reservation.authorityHistory||settlementCaseId(c.settlement.namespace32,value.descriptor)!==value.id
       ||nativeRecoveryLocatorId(descriptor.recoveryDescriptorJson)!==descriptor.readyLocatorId)return backupFail('association');
     const retained = history?.get(value.id);
-    assertNativeBackupAssociationForInspection(caseLedger, descriptor, value.id === checked.selected.caseId, retained, history !== undefined);
-    if (!unmatchedHolds.get(casePair.utxoAsset)?.delete(descriptor.reservationOperation32))
+    const operationKey=casePair.utxoAsset+':'+descriptor.reservationOperation32;
+    if(usedOperations.has(operationKey))return backupFail('duplicate_protocol_hold');
+    usedOperations.add(operationKey);
+    let released=false;
+    if(value.phase==='Pending'){
+      if(value.id===checked.selected.caseId||value.revision!==1||value.capsule!==null||descriptor.backendIdentity32!==selectedBackend
+        ||history||preserved)return backupFail('pending_association');
+      released=assertPendingBackupAssociation(caseLedger,descriptor)==='ReleasedBeforeIntent';
+    }else assertNativeBackupAssociationForInspection(caseLedger, descriptor, value.id === checked.selected.caseId, retained, history !== undefined);
+    if (!released&&!unmatchedHolds.get(casePair.utxoAsset)?.delete(descriptor.reservationOperation32))
       return backupFail('duplicate_protocol_hold');
     const locator=locators.get(descriptor.readyLocatorId),prepared=locator?.prepared;
     if(!locator||!prepared||usedLocators.has(locator.id)||locator.descriptor!==descriptor.recoveryDescriptorJson
@@ -518,10 +529,30 @@ function inspectNativeSettlementBackupCases(bundle:NativeSettlementBackupBundleV
       ||hash(encoder.encode(JSON.stringify(prepared)))!==descriptor.readyAcknowledgementDigest32)return backupFail('catalog_association');
     const children=checked.children.filter(row=>row.child.namespace32===recovery.protocolNamespace32);
     if(children.length!==1||usedChildren.has(recovery.protocolNamespace32))return backupFail('child_association');
-    if(value.id===checked.selected.caseId&&(value.descriptor!==checked.selected.descriptorJson||value.capsule.digest32!==checked.nativeMetadata.checkpointDigest32))return backupFail('settlement_association');
     usedLocators.add(locator.id);usedChildren.add(recovery.protocolNamespace32);
+    if(value.phase==='Pending'){
+      if(children[0]!.originalChildDigest32!==descriptor.sourceV5Digest32)return backupFail('pending_child_digest');
+      continue;
+    }
+    if(!value.capsule||(value.id===checked.selected.caseId&&(value.descriptor!==checked.selected.descriptorJson||value.capsule.digest32!==checked.nativeMetadata.checkpointDigest32)))return backupFail('settlement_association');
     rows.push(Object.freeze({caseId:value.id,locatorId:locator.id,namespace32:recovery.protocolNamespace32,
       checkpointDigest32:value.capsule.digest32,originalChildDigest32:children[0]!.originalChildDigest32,...(retained?{history:retained}:{})}));
+  }
+  for(const locator of locators.values()){
+    if(usedLocators.has(locator.id))continue;
+    const recovery=validateRecoveryDescriptor(locator.descriptor),owner=JSON.parse(recovery.ownerDescriptorJson);
+    const pair=nativePairFromDirection(owner.direction).pair,operation=recovery.reservation.operationId;
+    const operationKey=pair.utxoAsset+':'+operation;
+    if(history||preserved||!locator.prepared||locator.id!==nativeRecoveryLocatorId(locator.descriptor)
+      ||pair.id!==nativePairFromAlgorithm(checked.source.algorithmId,'leader-settlement').id
+      ||recovery.session.walletScope32!==walletScope||owner.backendIdentity32!==selectedBackend||usedOperations.has(operationKey))
+      return backupFail('pending_association');
+    const released=assertPendingBackupAssociation(ledgerState,locator)==='ReleasedBeforeIntent';
+    if(!released&&!unmatchedHolds.get(pair.utxoAsset)?.delete(operation))return backupFail('duplicate_protocol_hold');
+    const child=checked.children.find(row=>row.child.namespace32===recovery.protocolNamespace32);
+    if(!child||usedChildren.has(recovery.protocolNamespace32)||child.originalChildDigest32!==locator.prepared.checkpointDigest32)
+      return backupFail('pending_child_digest');
+    usedOperations.add(operationKey);usedChildren.add(recovery.protocolNamespace32);usedLocators.add(locator.id);
   }
   if(usedLocators.size!==locators.size||usedChildren.size!==checked.children.length)return backupFail('association');
   if(preserved){

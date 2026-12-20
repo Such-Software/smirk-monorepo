@@ -209,7 +209,16 @@ mod mac {
                     _ => {}
                 }
             }
-            let name = available.ok_or_else(|| fail("backup-folder-full"))?;
+            // Preserve numbered archives. Beyond them use immutable content
+            // names so an active swap never runs out of revisions.
+            let digest_name = CString::new(format!("{}-{}.eigenswap", self.prefix,
+                hex::encode(Sha256::digest(archive)))).map_err(|_| fail("backup-folder-name"))?;
+            match self.matches(&digest_name, archive)? {
+                Some(true) => return self.current(),
+                Some(false) => return Err(fail("backup-folder-entry-changed")),
+                None => {}
+            }
+            let name = available.unwrap_or(digest_name);
             let mut random = [0u8; 16];
             OsRng
                 .try_fill_bytes(&mut random)
@@ -328,10 +337,9 @@ mod mac {
             for i in 0..SLOTS {
                 folder.publish(&[i as u8]).unwrap();
             }
-            assert_eq!(
-                folder.publish(&[255]).unwrap_err().cause,
-                "backup-folder-full"
-            );
+            folder.publish(&[254]).unwrap();
+            folder.publish(&[254]).unwrap();
+            assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), SLOTS + 1);
             let path = |n| {
                 tmp.path()
                     .join(format!("{}-{n:02}.eigenswap", folder.prefix))
@@ -341,6 +349,7 @@ mod mac {
                 0o600
             );
             std::fs::remove_file(path(1)).unwrap();
+            folder.publish(&[254]).unwrap();
             folder.publish(&[1]).unwrap();
             assert!(!path(1).exists());
             folder.publish(&[255]).unwrap();

@@ -41,6 +41,9 @@ async function aliceMessage(page: Page, text = 'Original home message') {
 test('home name verifies its author; Reply quotes, cancels, binds recipient and preserves sent parent', async ({ page }) => {
   const id = await aliceMessage(page);
   const row = item(page, id);
+  await expect(row.getByTestId('message-from')).toContainText('npub1');
+  expect(await page.evaluate(() => window.__messagesHarness.fetches.some(r => r.url.includes('name=alice')))).toBe(false);
+  await row.getByTestId('message-verify-handle').click();
   await expect(row.getByTestId('message-from')).toHaveText('alice');
   await expect(row.getByLabel('Verified name')).toBeVisible();
   const actors = await page.evaluate(() => window.__messagesHarness.actors);
@@ -107,6 +110,7 @@ test('foreign names require opt-in; verified reply routes to that authority and 
 test('a spoofed home hint falls back to the authenticated npub', async ({ page }) => {
   const id = await page.evaluate(() => window.__messagesHarness.emit('spoof', 'False name claim', { senderNip05: 'alice@home.example' }));
   const row = item(page, id);
+  await row.getByTestId('message-verify-handle').click();
   await expect(row.getByRole('status')).toContainText('could not be verified');
   await expect(row.getByTestId('message-from')).toContainText('npub1');
   await expect(row.getByTestId('message-from')).not.toContainText('alice');
@@ -117,6 +121,7 @@ test('a spoofed home hint falls back to the authenticated npub', async ({ page }
 
 test('switching identity clears compose, quote, history and previously verified names', async ({ page }) => {
   const id = await aliceMessage(page);
+  await item(page, id).getByTestId('message-verify-handle').click();
   await expect(item(page, id).getByTestId('message-from')).toHaveText('alice');
   await item(page, id).getByTestId('message-reply-btn').click();
   await page.getByTestId('dm-text-input').fill('Private draft for primary identity');
@@ -127,6 +132,8 @@ test('switching identity clears compose, quote, history and previously verified 
   await expect(page.getByTestId('message-item')).toHaveCount(0);
   const fresh = await page.evaluate(() => window.__messagesHarness.emit('alice', 'No hint in this inbox'));
   await expect(item(page, fresh).getByTestId('message-from')).toContainText('npub1');
+  expect(await page.evaluate(() => window.__messagesHarness.queries.some(q => q.pubkeyHex === window.__messagesHarness.actors.alice.pubkeyHex))).toBe(false);
+  await item(page, fresh).getByTestId('message-verify-handle').click();
   await expect.poll(() => page.evaluate(() => window.__messagesHarness.queries.some(q => q.pubkeyHex === window.__messagesHarness.actors.alice.pubkeyHex))).toBe(true);
   await expect(item(page, fresh).getByLabel('Verified name')).toHaveCount(0);
   expect(await page.evaluate(() => window.__messagesHarness.sends)).toEqual([]);
@@ -134,7 +141,8 @@ test('switching identity clears compose, quote, history and previously verified 
 
 test('a name lookup finishing after identity selection cannot label the new inbox', async ({ page }) => {
   await page.evaluate(() => window.__messagesHarness.pause('alice@home.example'));
-  await aliceMessage(page, 'Pending lookup in old inbox');
+  const old = await aliceMessage(page, 'Pending lookup in old inbox');
+  await item(page, old).getByTestId('message-verify-handle').click();
   await expect.poll(() => page.evaluate(() => window.__messagesHarness.fetches.some(r => r.url.includes('name=alice')))).toBe(true);
   await alternate(page);
   const id = await page.evaluate(() => window.__messagesHarness.emit('alice', 'New inbox without a name hint'));
@@ -149,6 +157,7 @@ test('a name lookup finishing after identity selection cannot label the new inbo
 
 test('identity selection cancels a reply waiting for recipient lookup before transport', async ({ page }) => {
   const id = await aliceMessage(page);
+  await item(page, id).getByTestId('message-verify-handle').click();
   await expect(item(page, id).getByTestId('message-from')).toHaveText('alice');
   await page.evaluate(() => window.__messagesHarness.pause('alice@home.example'));
   const before = await page.evaluate(() => window.__messagesHarness.fetches.length);

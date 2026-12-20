@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {SwapReminderOwner,trustedSwapReminderSender,type SwapReminderPlatform} from '../swap-reminders';
+import {installSwapReminders,SwapReminderOwner,trustedSwapReminderSender,type SwapReminderPlatform} from '../swap-reminders';
 const session='44'.repeat(32),observation={schema:1 as const,source32:'11'.repeat(32),anchorHeight:'100',anchorHash32:'22'.repeat(32),chainMedianTime:'100000',observedAt:'100000',refundMaturesAtMtp:'115360',releaseBeforeMtp:'111760',peerRecoveryMaturesAtMtp:null,refundSpendMaturesAtHeight:null,trust:'selected-backend-node' as const,financialAuthority:false as const};
 function fixture(){let data:unknown,wall=100000000,mono=1000,allowed=true,offline=false,armed=false;const notices:string[]=[];
  const platform:SwapReminderPlatform={async read(){return data;},async write(rows){data=structuredClone(rows);},async arm(){armed=true;},async disarm(){armed=false;},async isArmed(){return armed;},async permission(){return allowed;},async notify(_id,state){notices.push(state);},clock(){return{wall,monotonic:mono};},offline(){return offline;}};
@@ -35,4 +35,25 @@ test('expiry disarms delivery and notification failure never reports health',asy
 
 test('failed alarm admission cannot leave a healthy-looking reminder',async()=>{
  const f=fixture();f.platform.arm=async()=>{throw Error('alarm scheduling failure');};await assert.rejects(f.owner.set(session,observation));assert.equal((await f.owner.get(session))?.state,'notifications-unavailable');assert.equal(f.armed,false);
+});
+
+test('a normal alarm wake keeps the opt-in armed until browser startup',async t=>{
+ const f=fixture();await f.owner.set(session,observation);
+ let tick!:(alarm:{name:string})=>void,start!:()=>void,armed=true,writes=0;
+ let data=f.data;
+ const prior=Object.getOwnPropertyDescriptor(globalThis,'chrome');
+ t.after(()=>{if(prior)Object.defineProperty(globalThis,'chrome',prior);else Reflect.deleteProperty(globalThis,'chrome');});
+ t.mock.method(Date,'now',()=>100001000);
+ Object.defineProperty(globalThis,'chrome',{configurable:true,value:{
+  storage:{local:{async get(key:string){return {[key]:data};},async set(row:Record<string,unknown>){writes++;data=Object.values(row)[0];}}},
+  notifications:{getPermissionLevel(done:(s:string)=>void){done('granted');},async create(){}},
+  alarms:{onAlarm:{addListener(fn:typeof tick){tick=fn;}},async create(){armed=true;},async clear(){armed=false;}},
+  runtime:{onStartup:{addListener(fn:typeof start){start=fn;}},onMessage:{addListener(){}}},
+ }});
+ installSwapReminders();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(writes,0);assert.equal(armed,true);
+ tick({name:'native-swap-public-reminders'});await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(writes,1);assert.equal(armed,true);
+ start();await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(armed,false);assert.equal((data as {state:string}[])[0]?.state,'suspended');
 });

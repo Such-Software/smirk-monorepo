@@ -1,3 +1,4 @@
+import { fillImportPages, continueSavedScans } from './import-restore.mjs';
 import { expect, type Page } from '@playwright/test';
 
 /**
@@ -43,10 +44,11 @@ export async function importAndUnlock(
   await page.goto(`chrome-extension://${opts.extensionId}/popup.html`);
   await page.getByTestId('onboarding-import-btn').click();
   await page.getByTestId('onboarding-import-warning-continue').click();
-  for (let i = 0; i < words.length; i++) {
+  await fillImportPages(page, words.length, async (i) => {
     await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i]);
-  }
+  });
   await page.getByTestId('onboarding-import-continue').click();
+  await continueSavedScans(page);
   await page.getByTestId('onboarding-password-input').fill(password);
   await page.getByTestId('onboarding-password-confirm-input').fill(password);
   await page.getByTestId('onboarding-set-password-submit').click();

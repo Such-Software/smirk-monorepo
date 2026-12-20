@@ -28,7 +28,7 @@ import {
 } from '@such-software/smirk-dapp-api';
 
 import { chromePopupApprovalHandler } from './approval';
-import { chromeStoragePermissionStore } from './permissions';
+import { chromeStoragePermissionStore, grantEpoch } from './permissions';
 import { chromePublicCacheProvider } from './provider';
 import { linkedSiteSignIn } from './linked-sign-in';
 import { readDesktopLink } from '../../desktop-link-state';
@@ -45,11 +45,8 @@ import { clearFlowGraceForTab } from '../../popup/flow-grace-scope';
  */
 export function installDappBridge(): void {
   const linkedApproval = chromePopupApprovalHandler(true);
-  const handler = createWalletHandler({
-    provider: chromePublicCacheProvider(),
-    permissions: chromeStoragePermissionStore(),
-    approval: chromePopupApprovalHandler(),
-  });
+  const approval = chromePopupApprovalHandler();
+  const provider = chromePublicCacheProvider();
 
   // A closed tab ends any sign-in flow grace it held.
   chrome.tabs?.onRemoved?.addListener((tabId) => {
@@ -78,7 +75,14 @@ export function installDappBridge(): void {
     // Fire-and-forget the handler call; resolve sendResponse with
     // its result. The `return true` below keeps the channel open
     // for the async response.
-    void readDesktopLink().then(link => link ? linkedSiteSignIn(message, sender, linkedApproval) : handler(message, origin))
+    void Promise.all([readDesktopLink(), grantEpoch()]).then(([link, epoch]) => {
+      if (link) return linkedSiteSignIn(message, sender, linkedApproval);
+      const handler = createWalletHandler({
+        provider, approval, permissions: chromeStoragePermissionStore(epoch),
+        async commitEffect() { if (epoch !== await grantEpoch()) throw Error('Wallet permissions changed.'); },
+      });
+      return handler(message, origin);
+    })
       .then((resp) => sendResponse(resp))
       .catch((e) => {
         // Defense in depth: handler() always wraps internally and
@@ -110,19 +114,18 @@ function isWireRequest(m: unknown): m is SmirkWireRequest {
   );
 }
 
-/** Derive `OriginContext` from `chrome.runtime.MessageSender`.
- *  Content-script-sourced messages carry `sender.tab.url` (full URL
- *  of the page running the content script) and optionally `sender.tab.favIconUrl`.
- *  The origin is the source-of-truth; siteName / favicon are
- *  best-effort cosmetics for the approval UI. */
-function deriveOrigin(
-  sender: chrome.runtime.MessageSender,
-): OriginContext | null {
-  const url = sender.tab?.url ?? sender.url;
-  if (!url) return null;
+/** Require the active top-level document. Firefox omits some optional
+ * sender fields. When supplied they must corroborate the document URL. */
+export function deriveOrigin(sender: chrome.runtime.MessageSender): OriginContext | null {
+  if (!sender.tab || sender.frameId !== 0 || !sender.url ||
+      (sender.documentLifecycle !== undefined && sender.documentLifecycle !== 'active')) return null;
   let origin: string;
   try {
-    origin = new URL(url).origin;
+    const url = new URL(sender.url);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    origin = url.origin;
+    if (sender.origin !== undefined && sender.origin !== origin) return null;
+    if (sender.tab.url !== undefined && new URL(sender.tab.url).origin !== origin) return null;
   } catch {
     return null;
   }

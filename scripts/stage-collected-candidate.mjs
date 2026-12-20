@@ -17,7 +17,10 @@ const STAGING_ACTIVATION=new Map([
 ]);
 const ROLES=['native','macos','linux','windows','extension'];
 const JOBS=['Admit exact candidate source','native_product','macos build','linux build','windows build','extension build'];
-const WORKFLOWS=new Set(['918887b06029df25249141e57429b754d94a3cfc378598647bbbb92af86fe45e',
+const WORKFLOWS=new Set([
+ 'b72b8b4cd387747478e20a364a68b77af4381422f58338e9695aa23705d7538c',
+ 'a8ff5ca2281640f3cd81c3dba2ce00133d1bd2f45778f05e91ea5c9dcadc1b47',
+ '918887b06029df25249141e57429b754d94a3cfc378598647bbbb92af86fe45e',
  '19297687956f77ff4b419bc315621d82adede29c49a7de0bc50bf9784c51f835',
  '2d77a5a6d86d88e1d583ae7c15afa3281b5397544d4a65972de83c08ad604798',
  '321e0006b0ff1122a229a00cfa5ae37abe7e1b00660181d7501184bb605848ad',

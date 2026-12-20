@@ -226,13 +226,15 @@ export async function checkMemoDeposit(args: {
   swap?: Pick<ThorchainSwap, 'preflight'>;
 }): Promise<MemoDepositCheck> {
   const { ctx, seed, fields } = args;
-  if (!ctx || ctx.kind !== 'swap-deposit' || ctx.memo === undefined) return { kind: 'not-a-memo-deposit' };
+  if (!ctx || ctx.kind !== 'swap-deposit') return { kind: 'not-a-memo-deposit' };
+  if (ctx.provider !== 'thorchain' && ctx.memo === undefined) return { kind: 'not-a-memo-deposit' };
   const vault = seed?.toAddress;
   if (!vault) return { kind: 'refuse', error: 'This swap deposit lost its details. Start the swap again.' };
   if (fields.toAddress !== vault) {
     // The user typed another destination: an ordinary send, no memo.
     return { kind: 'not-a-memo-deposit' };
   }
+  if (!ctx.memo) return { kind: 'refuse', error: 'This THORChain deposit has no memo. Get a new quote.' };
   if (seed?.fromAssetId !== fields.fromAssetId) {
     return { kind: 'refuse', error: 'This address is a THORChain vault for another coin. Start the swap again.' };
   }
@@ -254,9 +256,9 @@ export async function checkMemoDeposit(args: {
     toleranceBps: 0,
   };
   try {
-    await (args.swap ?? thorchainSwap()).preflight(data);
+    await (args.swap ?? thorchainSwap()).preflight(data, { id: ctx.tradeId, amountAtomic: fields.amountAtomic.toString() });
   } catch (e) {
     return { kind: 'refuse', error: e instanceof Error ? e.message : 'THORChain is not accepting this deposit now.' };
   }
-  return { kind: 'send-with-memo', memo: ctx.memo };
+  return { kind: 'send-with-memo', memo: data.memo! };
 }

@@ -1,5 +1,6 @@
+import {nativeSwapFees} from '../native-swap-fees';
 import {LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds} from '@smirk/core';
-const compileWithPair=(...args:string[])=>{const fn=new Function('LEGACY_NATIVE_CHAIN_PAIR','nativePairFromAssets','nativeChainPair','nativePairCompletionBudgetSeconds',...args);return (...values:unknown[])=>fn(LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds,...values);};
+const compileWithPair=(...args:string[])=>{const fn=new Function('LEGACY_NATIVE_CHAIN_PAIR','nativePairFromAssets','nativeChainPair','nativePairCompletionBudgetSeconds','nativeSwapFees',...args);return (...values:unknown[])=>fn(LEGACY_NATIVE_CHAIN_PAIR,nativePairFromAssets,nativeChainPair,nativePairCompletionBudgetSeconds,nativeSwapFees,...values);};
 /** Actual Session scheduling methods with modeled owners, never release qualification. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,7 +14,7 @@ async function model(factory:(proposal?:unknown)=>Promise<unknown>){
  const source=`class Model {
  pair=LEGACY_NATIVE_CHAIN_PAIR;
   #revision=0;#busy=false;#notice=null;#backupPreparationFailure;#jobs=new Set();#cleanupFailed=false;#controller=new AbortController();
-  #reverseMaker;#reverseMakerOwner;#removeReverseMakerListener;#relays=[];revoked=false;onEmit=()=>{};
+  #reverseMaker;#reverseMakerOwner;#reverseMakerFeeRate;#removeReverseMakerListener;#relays=[];revoked=false;onEmit=()=>{};
   #check(){if(this.revoked)throw Error('revoked');}
   #recordFailure(){} #emit(){this.#revision++;this.onEmit();return this.#revision;}
   #takerContext(){} #reverseReady(){return !this.revoked;} #reverseFree(){return !this.#reverseMaker;}
@@ -30,18 +31,18 @@ async function model(factory:(proposal?:unknown)=>Promise<unknown>){
 }
 test('the actual reverse Session initializer retires an owner returned after wallet revocation',async()=>{
  let release!:(owner:unknown)=>void,closed=0,calls=0;const session=await model(()=>{calls++;return new Promise(yes=>{release=yes;});});
- const pending=session.initializeReverseMaker({coin_from:'9',coin_to:'3'},['wss://selected.invalid/'],{});await new Promise<void>(yes=>setImmediate(yes));session.revoke();
+ const pending=session.initializeReverseMaker({coin_from:'9',coin_to:'3',fee_to:'1000'},['wss://selected.invalid/'],{});await new Promise<void>(yes=>setImmediate(yes));session.revoke();
  release({async close(){closed++;}});await assert.rejects(pending);assert.equal(calls,1);assert.equal(closed,1);
 });
 test('a reentrant session revocation prevents a queued reverse owner factory from starting',async()=>{
  let calls=0;const session=await model(async()=>{calls++;return{};});session.onEmit=()=>session.revoke();
- await assert.rejects(session.initializeReverseMaker({coin_from:'9',coin_to:'3'},['wss://selected.invalid/'],{}));assert.equal(calls,0);
+ await assert.rejects(session.initializeReverseMaker({coin_from:'9',coin_to:'3',fee_to:'1000'},['wss://selected.invalid/'],{}));assert.equal(calls,0);
 });
 test('the actual reverse offer selection wipes its wire and retires a late requester after revocation',async()=>{
  const text=await readFile(new URL('../native-swap-session.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('session.ts',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
  const original=tree.statements.find(row=>ts.isClassDeclaration(row)&&row.name?.text==='NativeSwapSession');assert(original&&ts.isClassDeclaration(original));
  const extract=(name:string)=>{const member=original.members.find(row=>ts.isMethodDeclaration(row)&&row.name.getText(tree)===name);assert(member);return member.getText(tree);};
- const digest='12'.repeat(32),offer={proposal:{coin_from:'9',coin_to:'3'},digest32:digest,validUntil:'5000',eventId32:'34'.repeat(32)};
+ const digest='12'.repeat(32),offer={proposal:{coin_from:'9',coin_to:'3',fee_to:'1000'},digest32:digest,validUntil:'5000',eventId32:'34'.repeat(32)};
  const source=`class Model {
  pair=LEGACY_NATIVE_CHAIN_PAIR;
   #revision=0;#busy=false;#notice=null;#backupPreparationFailure;#jobs=new Set();#cleanupFailed=false;#controller=new AbortController();
@@ -92,7 +93,7 @@ test('reverse request selection validates its candidate before configuring the e
  const source=`class Model {
  pair=LEGACY_NATIVE_CHAIN_PAIR;
   #revision=0;#busy=false;#notice=null;#backupPreparationFailure;#jobs=new Set();#cleanupFailed=false;#controller=new AbortController();
-  #reverseMaker;#reverseMakerOwner;#reverseMakerMaxFee;#taker;#removeTakerListener;#takerTerms;#relays=[];
+  #reverseMaker;#reverseMakerOwner;#reverseMakerMaxFee;#reverseMakerFeeRate='1000';#taker;#removeTakerListener;#takerTerms;#relays=[];
   constructor(parent,owner){this.#reverseMaker=parent;this.#reverseMakerOwner=owner;}
   #check(){} #recordFailure(){} #emit(){return ++this.#revision;} #takerContext(){} #reverseCurrent(){return true;}
   async #retire(value){await value.close();}
@@ -114,9 +115,9 @@ test('reverse request selection validates its candidate before configuring the e
 
 test('queued reverse maker retains its checked proposal snapshot and refuses a different pair before acquisition',async()=>{
  let seen:unknown,opens=0;const session=await model(async proposal=>{seen=proposal;opens++;return {async close(){}};});
- const proposal={coin_from:'9',coin_to:'3'};const pending=session.initializeReverseMaker(proposal,['wss://selected.invalid/'],{});
+ const proposal={coin_from:'9',coin_to:'3',fee_to:'1000'};const pending=session.initializeReverseMaker(proposal,['wss://selected.invalid/'],{});
  proposal.coin_from='6';proposal.coin_to='2';await pending;
- assert.deepEqual(seen,{coin_from:'9',coin_to:'3'});assert.ok(Object.isFrozen(seen));assert.equal(opens,1);
+ assert.deepEqual(seen,{coin_from:'9',coin_to:'3',fee_to:'1000'});assert.ok(Object.isFrozen(seen));assert.equal(opens,1);
  const wrong=await model(async()=>{opens++;throw Error('Unexpected owner');});
  await assert.rejects(wrong.initializeReverseMaker({coin_from:'6',coin_to:'2'},['wss://selected.invalid/'],{}));assert.equal(opens,1);
 });

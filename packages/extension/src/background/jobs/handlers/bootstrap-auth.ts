@@ -14,7 +14,7 @@
  * authenticated without redoing any work.
  *
  * The popup pre-computes the BIP-137 signature over
- * `smirk-auth-${timestamp}` because that's the one step that needs
+ * the single-use login descriptor because that's the one step that needs
  * the unlocked-wallet private key, and we never want private keys
  * crossing into the SW / offscreen context. The backend gives a
  * 5-minute drift window on `signedTimestamp` (see
@@ -183,10 +183,8 @@ export const bootstrapAuthHandler: JobHandler<'bootstrap-auth'> = {
     }
 
     // ---- 3. extensionRegister (+ optional registration-gate credentials) ----
-    // This context holds no private key, so a resend reuses the popup's
-    // signature, exactly as the new-wallet path does after its own solve. The
-    // backend accepts a signed timestamp for 300 s and binds no nonce to it.
-    const register = (solution: typeof altchaSolution) =>
+    // The popup pre-signs both attempts. Never resubmit a spent nonce.
+    const register = (solution: typeof altchaSolution, signature: string) =>
       client.extensionRegister({
         keys: input.keys as Parameters<
           typeof client.extensionRegister
@@ -194,7 +192,7 @@ export const bootstrapAuthHandler: JobHandler<'bootstrap-auth'> = {
         seedFingerprint: input.fingerprint,
         ...(onboardingIntent ? { onboardingIntent } : {}),
         signedTimestamp: input.signedTimestamp,
-        signature: input.signature,
+        signature,
         // A known wallet may still be registered under its pre-v0.3 BTC key;
         // the popup's proof lets the backend carry that identity over.
         ...(isKnownWallet && input.rotationPublicKey && input.rotationSignature
@@ -212,14 +210,16 @@ export const bootstrapAuthHandler: JobHandler<'bootstrap-auth'> = {
           ? { paymentInvoiceId: input.paymentInvoiceId }
           : {}),
       });
-    let result = await register(altchaSolution);
+    let result = await register(altchaSolution, input.signature);
     if (
       (result.error || !result.data) &&
       altchaSolution === null &&
       isPowRequiredRejection(result)
     ) {
       altchaSolution = await solvePowChallenge(client, { signal: ctx.signal });
-      if (altchaSolution !== null) result = await register(altchaSolution);
+      if (altchaSolution !== null && input.retrySignature) {
+        result = await register(altchaSolution, input.retrySignature);
+      }
     }
 
     // Pay-to-register: a not-yet-Settled invoice is EXPECTED while the user is

@@ -142,6 +142,9 @@ export function parsePaymentPayload(content: string): PaymentPayload {
     if (typeof p.slateId !== 'string' || !p.slateId) {
       throw new Error('grin-slatepack: missing slateId');
     }
+    if (p.amount !== undefined && (typeof p.amount !== 'number' || !Number.isSafeInteger(p.amount) || p.amount < 0)) {
+      throw new Error('grin-slatepack: invalid amount');
+    }
     const needsSlatepack = p.role === 'offer' || p.role === 'response';
     if (needsSlatepack && (typeof p.slatepack !== 'string' || !p.slatepack)) {
       throw new Error(`grin-slatepack: ${p.role} requires a slatepack`);
@@ -186,35 +189,18 @@ export function parsePaymentPayload(content: string): PaymentPayload {
   throw new Error('unrecognized payment payload type');
 }
 
-/**
- * True when `plaintext` is a kind-14 rumor carrying a claimable Smirk tip: a
- * `tip` payload with a tip id or any claim-key field, sealed or not.
- *
- * The wallet lends its Nostr key to websites through NIP-07, and a site granted
- * `nip44.decrypt` can open a gift wrap and its seal exactly as the wallet does.
- * The decrypt executor uses this to refuse the last step for the wallet's own
- * tip rail, so a site never reads tip ids, amounts or (from a pre-release
- * wrap) a plaintext claim key. Ordinary direct messages, whose rumor content is
- * not a payment payload, are unaffected. Reads the raw fields rather than
- * {@link parsePaymentPayload}, which drops a plaintext `claimKey` on purpose.
- */
-export function isClaimableTipRumor(plaintext: string): boolean {
-  let rumor: unknown;
+/** Protect the entire payment rail from NIP-07, including legacy and future
+ * wire shapes. Ordinary kind-14 direct messages remain readable. */
+export function isPaymentRumor(plaintext: string): boolean {
   try {
-    rumor = JSON.parse(plaintext);
+    const rumor = JSON.parse(plaintext);
+    if (rumor?.kind !== PAYMENT_RUMOR_KIND) return false;
+    if (Array.isArray(rumor.tags) && rumor.tags.some((tag: unknown) =>
+      Array.isArray(tag) && tag[0] === GOBLIN_PROTOCOL_TAG[0] && tag[1] === GOBLIN_PROTOCOL_TAG[1])) return true;
+    if (typeof rumor.content !== 'string') return false;
+    const payload = JSON.parse(rumor.content);
+    return payload?.type === 'tip' || payload?.type === 'grin-slatepack';
   } catch {
     return false;
   }
-  if (!rumor || typeof rumor !== 'object') return false;
-  const r = rumor as { kind?: unknown; content?: unknown };
-  if (r.kind !== PAYMENT_RUMOR_KIND || typeof r.content !== 'string') return false;
-  let payload: unknown;
-  try {
-    payload = JSON.parse(r.content);
-  } catch {
-    return false;
-  }
-  if (!payload || typeof payload !== 'object') return false;
-  const p = payload as Record<string, unknown>;
-  return p.type === 'tip' && ('tipId' in p || 'claimKey' in p || 'sealedClaimKey' in p);
 }

@@ -312,7 +312,7 @@ export interface WowOrdinaryRecoverySummary {
   readonly operation32: string; readonly planDigest32: string;
   readonly kind: 'OrdinaryWow' | 'ControlledWow' | 'OrdinaryXmr' | 'ControlledXmr'; readonly phase: WowSpendRecord['phase'];
   readonly recipient: string; readonly amountAtomic: string; readonly maxFeeAtomic: string; readonly feeAtomic: string | null;
-  readonly transaction32: string | null; readonly attempt: 'none' | 'intent' | 'submitted' | 'unknown';
+  readonly transaction32: string | null; readonly attempt: 'none' | 'intent' | 'submitted' | 'unknown' | 'confirmed' | 'conflict';
 }
 export interface WowSignedBroadcastSummary {
   readonly operation32: string; readonly attempt32: string | null; readonly txid32: string;
@@ -326,7 +326,7 @@ interface OperationSession {
   gate: WalletWowSpendGate; wallet: UnlockedWallet; codec: WalletWowLedgerCodec; database: Database;
   snapshot: WalletWowLedgerSnapshot; envelope: WalletWowLedgerEnvelope; admission: WowSpendAdmission;
   current(): void; reviewNeedsRenewal(): boolean; reviewBinding: readonly unknown[];
-  authority(revision: number): WowRoutingAuthority; excluded: Set<string>;
+  authority(revision: number, prior?: WowRoutingAuthority): WowRoutingAuthority; excluded: Set<string>;
   tasks: Set<Promise<unknown>>; confirmedOrdinary: Set<string>; busy: boolean; poisoned: boolean; rotated: boolean;
 }
 const sessions = new WeakMap<WowSpendAdmission, OperationSession>();
@@ -870,7 +870,7 @@ async function makeOrdinaryHistorySpace(session: OperationSession): Promise<void
   if (!session.snapshot.operations.some(row => row.kind !== privacySpendKind(row.plan.asset,'Follower') && (row.phase === 'ReleasedBeforePreparation' || row.phase === 'ReleasedBeforeSigning'))) {
     for (const row of session.snapshot.operations) {
       if (row.kind === privacySpendKind(row.plan.asset,'Follower') || row.phase !== 'Signed' || !row.signed
-        || !row.signed.attempts.some(attempt => attempt.state === 'submitted') && row.retry?.state !== 'submitted') continue;
+        || !row.signed.attempts.length || row.observation?.kind === 'conflicting-spend') continue;
       const evidence = await observeOrdinaryInclusion(session, row); session.current();
       if (evidence) {
         await persistOperationRow(session, { ...row, observation: { kind: 'confirmed-own', transaction32: row.signed.txid,
@@ -895,7 +895,7 @@ async function broadcastCachedSigned(session: OperationSession, reference: WowSp
   let row = operationRow(session, reference); const follower = followerRow(session, row, 'broadcast'); validateCachedSigned(session, row);
   if (row.signed!.attempts.length || row.observation) return fail('broadcast_already_attempted');
   if (row.authorityHistory.length >= 32) return fail('original_operation_route');
-  const authority = session.authority(session.snapshot.revision + 1);
+  const authority = session.authority(session.snapshot.revision + 1, row.authorityHistory[0]);
   row = appendWowBroadcastIntent({ ...row, authorityHistory: [...row.authorityHistory, authority] },
     { id32: randomId(), wireDigest32: row.signed!.wireDigest32, authority, state: 'intent' });
   await persistOperationRow(session, row, 'broadcast');
@@ -1119,8 +1119,13 @@ export class WalletWowSpendGate {
         reviewBinding: [wallet, generation, authenticated.genesis, provider, epoch, binding, clientEpoch, canonicalJson(selected),
           list, random, broadcast, history, clientList, clientRandom, clientSubmit, clientEvidence, clientPrivacyEvidence, clientHistory, clientRequest,
           canonicalJson(capturedModule), ...moduleMethods],
-        authority: revision => { operationCurrent(); return { session32: session32 ??= randomId(), walletGeneration: generation, providerGeneration: epoch!, clientGeneration: clientEpoch!,
-          backendIdentity32: wowLedgerDigest(new TextEncoder().encode(canonicalJson(selected))), url: url!, dialect: dialect!, fence: sessions.get(admission)!.snapshot.fence,
+        authority: (revision, prior) => {
+          operationCurrent();
+          // Legacy signed records include the selection timestamp in their hash.
+          // Carry that identifier forward only on the exact authenticated route.
+          if (prior && (prior.url !== url || prior.dialect !== dialect)) return fail('original_operation_route');
+          return { session32: session32 ??= randomId(), walletGeneration: generation, providerGeneration: epoch!, clientGeneration: clientEpoch!,
+          backendIdentity32: prior?.backendIdentity32 ?? wowLedgerDigest(new TextEncoder().encode(canonicalJson({url:selected.url,apiStyle:selected.apiStyle}))), url: url!, dialect: dialect!, fence: sessions.get(admission)!.snapshot.fence,
           reservationRevision: revision, validUntil: String(Math.floor(validUntil / 1000)) }; },
         excluded, tasks, confirmedOrdinary: new Set(), busy: false, poisoned: false, rotated: false,
       });
@@ -1288,7 +1293,17 @@ export class WalletWowSpendGate {
         renewed = await this.enter(session.wallet, session.signal);
         session = this.operationSession(renewed);
         if (binding.some((value, index) => value !== session.reviewBinding[index])) return fail('ordinary_fee_review_source_changed');
-        plan = await planFor(session);
+        const refreshed = await planFor(session);
+        // Send Max computes the exact fee from a particular set of decoys.
+        // Recheck ownership, available inputs and fee policy, then keep the
+        // reviewed ring and amount together if only the new sample differed.
+        if (sweep) {
+          const sameReview = { ...refreshed, maxFee:plan.maxFee,
+            recipient:{...refreshed.recipient,amount:plan.recipient.amount} };
+          if (ordinaryReviewTerms(sameReview) !== terms ||
+              BigInt(refreshed.recipient.amount)+BigInt(refreshed.maxFee) !==
+              BigInt(plan.recipient.amount)+BigInt(plan.maxFee)) return fail('ordinary_fee_plan_changed');
+        } else plan = refreshed;
         if (ordinaryReviewTerms(plan) !== terms) return fail('ordinary_fee_plan_changed');
       }
       session.current();
@@ -1318,12 +1333,13 @@ export class WalletWowSpendGate {
       .map(row => Object.freeze({ operation32: row.id32, planDigest32: row.planDigest32,
         kind: row.kind as WowOrdinaryRecoverySummary['kind'], phase: row.phase, recipient: row.plan.recipient.address,
         amountAtomic: row.plan.recipient.amount, maxFeeAtomic: row.plan.maxFee, feeAtomic: row.preparation?.feeAtoms ?? null,
-        transaction32: row.signed?.txid ?? null, attempt: row.retry?.state ?? row.signed?.attempts.at(-1)?.state ?? 'none' }));
+        transaction32: row.signed?.txid ?? null, attempt: row.observation?.kind === 'confirmed-own' ? 'confirmed' as const :
+          row.observation?.kind === 'conflicting-spend' ? 'conflict' as const :
+          row.retry?.state ?? row.signed?.attempts.at(-1)?.state ?? 'none' }));
     session.current(); return Object.freeze(rows);
   }
   /** Retire only an interrupted ordinary reservation. This produces no spend
-   * reference and grants no authority to prepare, sign or submit. Reselecting
-   * the same endpoint changes chosenAt, so do not resume its old authority. */
+   * reference and grants no authority to prepare, sign or submit. */
   releaseUnsignedOrdinary(admission: WowSpendAdmission, expected: WowOrdinaryRecoverySummary): Promise<void> {
     const session = this.operationSession(admission);
     const { operation32, planDigest32, phase, kind } = expected;
@@ -1349,7 +1365,7 @@ export class WalletWowSpendGate {
       const original = allWowLedgerRows(session.snapshot).find(row => row.id32 === operationId32);
       if (!original || ![privacySpendKind(this.asset,'Ordinary'),privacySpendKind(this.asset,'Controlled')].includes(original.kind) || (original.phase === 'ReleasedBeforePreparation' || original.phase === 'ReleasedBeforeSigning')) return fail('operation_missing');
       if (original.kind === privacySpendKind(original.plan.asset,'Controlled') && original.phase !== 'Signed') return fail('controlled_reference_required');
-      const source = original.authorityHistory.at(-1)!, actual = session.authority(session.snapshot.revision + 1);
+      const source = original.authorityHistory.at(-1)!, actual = session.authority(session.snapshot.revision + 1, source);
       if (source.url !== actual.url || source.dialect !== actual.dialect || source.backendIdentity32 !== actual.backendIdentity32)
         return fail('original_operation_route');
       if (!session.snapshot.operations.some(row => row.id32 === operationId32)) {
@@ -1364,7 +1380,7 @@ export class WalletWowSpendGate {
         session.current(); return operationRef(session, operationId32);
       }
       if (original.authorityHistory.length >= 32) return fail('original_operation_route');
-      const row = { ...original, authorityHistory: [...original.authorityHistory, session.authority(session.snapshot.revision + 1)] };
+      const row = { ...original, authorityHistory: [...original.authorityHistory, session.authority(session.snapshot.revision + 1, source)] };
       await persistOperationRow(session, row);
       return operationRef(session, operationId32);
     });
@@ -1395,10 +1411,10 @@ export class WalletWowSpendGate {
       const reference = operationRef(session, row.id32);
       associateNativeFollowerWowFundingOperation(binding, session.wallet, admission, reference, row.purpose.queryDigest32);
       session.followerBindings.set(row.id32, { binding, reference }); followerRow(session, row, 'reconcile');
-      const original = row.authorityHistory.at(-1)!, actual = session.authority(session.snapshot.revision + 1);
+      const original = row.authorityHistory.at(-1)!, actual = session.authority(session.snapshot.revision + 1, original);
       if (original.url !== actual.url || original.dialect !== actual.dialect || original.backendIdentity32 !== actual.backendIdentity32 || row.authorityHistory.length >= 32) return fail('original_operation_route');
       await rotateOperationFence(session, { binding, reference, phase: 'reconcile' }); followerRow(session, operationRow(session, reference), 'reconcile');
-      await persistOperationRow(session, { ...row, authorityHistory: [...row.authorityHistory, session.authority(session.snapshot.revision + 1)] }, 'reconcile');
+      await persistOperationRow(session, { ...row, authorityHistory: [...row.authorityHistory, session.authority(session.snapshot.revision + 1, original)] }, 'reconcile');
       followerRow(session, operationRow(session, reference), 'reconcile'); return reference;
     });
   }
@@ -1453,7 +1469,7 @@ export class WalletWowSpendGate {
         prior.plan.recipient.amount !== requestedAmountAtomic || prior.signed?.attempts.length || prior.retry ||
         !['Reserved', 'Prepared', 'SigningStarted', 'Signed'].includes(prior.phase))) return fail('controlled_binding_changed');
     if (prior) {
-      const actual = session.authority(session.snapshot.revision + 1), original = prior.authorityHistory[0]!;
+      const original = prior.authorityHistory[0]!, actual = session.authority(session.snapshot.revision + 1, original);
       if (actual.backendIdentity32 !== original.backendIdentity32 || actual.url !== original.url || actual.dialect !== original.dialect)
         return fail('original_operation_route');
     } else {
@@ -1488,7 +1504,7 @@ export class WalletWowSpendGate {
       if (!row || row.kind !== 'ControlledXmr' || row.phase !== 'Signed' || row.signed?.txid !== txid ||
           row.plan.recipient.amount !== amount || row.retry) return fail('signed_binding');
       validateCachedSigned(session, row);
-      const authority = session.authority(session.snapshot.revision + 1), original = row.authorityHistory[0]!;
+      const original = row.authorityHistory[0]!, authority = session.authority(session.snapshot.revision + 1, original);
       if (original.backendIdentity32 !== authority.backendIdentity32 || original.url !== authority.url || original.dialect !== authority.dialect)
         return fail('original_operation_route');
       const attempt = row.signed.attempts.at(-1);
@@ -1572,8 +1588,8 @@ export class WalletWowSpendGate {
     if (initial.kind !== privacySpendKind(initial.plan.asset,'Ordinary')) return Promise.reject(new WowLedgerRefusal('ordinary_retry_required'));
     return queueOperation(session, async () => {
       let row = ordinaryOperationRow(session, reference); validateCachedSigned(session, row);
-      if (session.snapshot.schema === 1 || !row.signed!.attempts.length || row.signed!.attempts.some(item => item.state === 'submitted') || row.retry?.state === 'submitted') return fail('retry_unavailable');
-      const origin = row.authorityHistory[0]!, actual = session.authority(session.snapshot.revision + 1);
+      if (session.snapshot.schema === 1 || row.observation || !row.signed!.attempts.length || row.signed!.attempts.some(item => item.state === 'submitted') || row.retry?.state === 'submitted') return fail('retry_unavailable');
+      const origin = row.authorityHistory[0]!, actual = session.authority(session.snapshot.revision + 1, origin);
       if (origin.url !== actual.url || origin.dialect !== actual.dialect || origin.backendIdentity32 !== actual.backendIdentity32) return fail('original_operation_route');
       const prior = row.retry;
       if (prior && prior.count >= Number.MAX_SAFE_INTEGER) return fail('retry_counter_exhausted');
@@ -1655,22 +1671,33 @@ export class WalletWowSpendGate {
     try {
       check();
       const key = privacyLedgerLatchKey(codec.fingerprint,this.asset), prior = await presence(this.storage, key); check();
-      if (prior.present || requiredProfiles.has(key)) return fail('enrollment_already_required');
+      const interrupted = prior.present ? marker(prior.value, codec) : null;
+      if (interrupted ? interrupted.state !== 'Installing' : requiredProfiles.has(key))
+        return fail('enrollment_already_required');
       database = await Database.open(signal,false,this.asset); check();
-      if (database && await database.read(codec.namespace, () => requiredProfiles.add(key))) { requiredProfiles.add(key); return fail('orphan_ledger'); }
+      const existing = database && await database.read(codec.namespace, () => requiredProfiles.add(key));
+      if (existing) {
+        requiredProfiles.add(key);
+        if (!interrupted) return fail('orphan_ledger');
+        const genesis = codec.open(existing);
+        if (genesis.genesis !== interrupted.genesis || genesis.revision !== 1 ||
+            genesis.operations.length || genesis.history?.length) return fail('unexpected_ledger');
+      }
       check(); await database?.close(); database = null;
-      const installing: Marker = { schema: 1, fingerprint: codec.fingerprint, namespace: codec.namespace, genesis: randomId(), state: 'Installing' };
+      const installing: Marker = interrupted ?? { schema: 1, fingerprint: codec.fingerprint, namespace: codec.namespace, genesis: randomId(), state: 'Installing' };
       requiredProfiles.add(key);
       await this.storage.set(key, installing); check();
       const written = await presence(this.storage, key); check();
       if (!written.present || canonicalJson(marker(written.value, codec)) !== canonicalJson(installing)) return fail('enrollment_readback');
       database = await Database.open(signal, true,this.asset); check();
       if (!database) return fail('database_missing');
-      if (await database.read(codec.namespace, () => requiredProfiles.add(key))) return fail('unexpected_ledger');
+      const priorEnvelope = await database.read(codec.namespace, () => requiredProfiles.add(key));
+      if (!equalEnvelope(priorEnvelope,existing)) return fail('unexpected_ledger');
       check();
       const state: WalletWowLedgerSnapshot = { ...privacyAssetHeader(this.asset), schema: 1, namespace: codec.namespace, genesis: installing.genesis, revision: 1, fence: randomId(), operations: [] };
-      const envelope = codec.seal(state);
-      await database.compareReplace(codec.namespace, null, envelope); check();
+      const envelope = existing ?? codec.seal(state);
+      if (!existing) await database.compareReplace(codec.namespace, null, envelope);
+      check();
       const readback = await database.read(codec.namespace, () => requiredProfiles.add(key)); check();
       if (!equalEnvelope(readback, envelope)) return fail('exact_readback_required');
       codec.open(readback!);

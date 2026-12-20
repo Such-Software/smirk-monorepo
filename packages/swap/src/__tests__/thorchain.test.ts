@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ThorchainSwap, assertMemo, serverAffiliate, toThorUnits, fromThorUnits, type ThorchainPolicy } from '../thorchain';
+import { ThorchainSwap, assertMemo, serverAffiliate, toThorUnits, fromThorUnits, type ThorchainPolicy, type ThorchainQuoteData } from '../thorchain';
 import type { SwapError } from '../types';
 
 // Recorded from THORChain mainnet on 2026-10-07 (BTC, LTC) and synthesized in
@@ -398,6 +398,54 @@ test('a memo that names another address, asset or no limit is refused', () => {
   assert.throws(() => assertMemo(`=:l:${LTC_DEST}:${'9'.repeat(40)}`, base), /bytes/);
 });
 
+test('memo binds all addresses, fees and the full limit including exponent and streaming syntax', () => {
+  const want = { toAsset: 'ltc' as const, destination: LTC_DEST, maxBytes: 254, affiliate: null, minimumOut: 97000n };
+  for (const price of ['97000', '97e3', '97e3/1/0', '97100/0/0']) {
+    assert.doesNotThrow(() => assertMemo(`=:l:${LTC_DEST}:${price}`, want));
+  }
+  for (const price of ['0', '1', '96999', '96e3/1/0', '9e999', '97000e', '97000.1',
+    '97000x', '97000/1', '97000/1/0/1', '97000/1/2x', '97000::', '97000:::router', '97000\n']) {
+    assert.throws(() => assertMemo(`=:l:${LTC_DEST}:${price}`, want), undefined, price);
+  }
+  for (const suffix of ['/', '/refund', '/refund/another']) {
+    assert.throws(() => assertMemo(`=:l:${LTC_DEST}${suffix}:97000`, want), /refund address/);
+  }
+  assert.throws(() => assertMemo(`=:l:${LTC_DEST}/refund/extra:97000`, { ...want, refundAddress: 'refund' }), /refund address/);
+});
+
+const btcRequest = { fromAsset: 'btc', toAsset: 'ltc', fromAmount: '1000000', toAddress: LTC_DEST } as const;
+const btcQuote = { ...MAIN.quote_btc_to_ltc, memo: `=:l:${LTC_DEST}:1212699958` };
+
+test('binding quotes enforce the requested tolerance from the returned estimate', async () => {
+  const w = world();
+  const { swap } = harness(w);
+  const floor = BigInt(btcQuote.expected_amount_out) * 97n / 100n;
+  w.quotes['BTC.BTC>LTC.LTC'] = { ...btcQuote, memo: `=:l:${LTC_DEST}:${floor}` };
+  await swap.quote(btcRequest);
+  for (const bad of [
+    { memo: `=:l:${LTC_DEST}:${floor - 1n}` },
+    { memo: `=:l:${LTC_DEST}/refund:${floor}` },
+    { expected_amount_out: '0' }, { expected_amount_out: undefined },
+  ]) {
+    w.quotes['BTC.BTC>LTC.LTC'] = { ...btcQuote, ...bad };
+    await rejects(swap.quote(btcRequest), 'network_error');
+  }
+});
+
+test('a matching quote and inbound row still require one well-formed vault key for the chain', async () => {
+  for (const patch of [{ address: BTC_DEST }, { pub_key: undefined }, { pub_key: 'thorpub1invalid' }]) {
+    const w = world();
+    Object.assign(w.inbound[0]!, patch);
+    w.quotes['BTC.BTC>LTC.LTC'] = { ...btcQuote, inbound_address: w.inbound[0]!.address };
+    const { swap, calls } = harness(w);
+    await rejects(swap.quote(btcRequest), 'provider_unavailable');
+    assert.ok(!calls.some((call) => call.includes('/quote/swap')));
+  }
+  const w = world();
+  w.inbound.push({ ...w.inbound[1]! });
+  assert.equal((await harness(w).swap.availability()).ltc.available, false);
+});
+
 test('a vault rotation between availability and quote is refused, not guessed', async () => {
   const w = world();
   w.quotes['BTC.BTC>LTC.LTC'] = { ...MAIN.quote_btc_to_ltc, memo: `=:l:${LTC_DEST}:1`, inbound_address: 'bc1qsomeothervaultaddressxxxxxxxxxxxxxxxxx' };
@@ -442,7 +490,7 @@ test('start re-checks liveness and returns the vault address and memo', async ()
   const started = await swap.start({ quote, toAddress: LTC_DEST });
   assert.equal(started.depositAddress, MAIN.inbound_addresses[0].address);
   assert.equal(started.memo, `=:l:${LTC_DEST}:1212699958`);
-  assert.match(started.id, /^thorchain:[0-9a-f]{32}$/);
+  assert.match(started.id, /^thorchain:v1:[0-9a-f]{32}:[0-9a-f]{64}$/);
 
   // Halted after the quote: start refuses.
   w.inbound = w.inbound.map((x) => (x.chain === 'BTC' ? { ...x, halted: true } : x));
@@ -451,6 +499,42 @@ test('start re-checks liveness and returns the vault address and memo', async ()
   w.inbound = MAIN.inbound_addresses;
   advance(11 * 60_000);
   await rejects(swap.start({ quote, toAddress: LTC_DEST }), 'quote_expired');
+});
+
+test('a restarted popup can sign only the exact approved deposit and must recheck the vault key', async () => {
+  const w = world();
+  w.quotes['BTC.BTC>LTC.LTC'] = btcQuote;
+  const { swap } = harness(w);
+  const quote = await swap.quote(btcRequest);
+  const started = await swap.start({ quote, toAddress: LTC_DEST });
+  const terms = JSON.parse(JSON.stringify(quote.implementationData)) as ThorchainQuoteData;
+  const deposit = { id: started.id, amountAtomic: quote.fromAmount };
+  const restored = harness(w);
+  await restored.swap.preflight(terms, deposit);
+  const before = restored.calls.length;
+  for (const changed of [
+    { memo: `=:l:${LTC_DEST}:1` }, { inboundAddress: BTC_DEST }, { expiresAtMs: terms.expiresAtMs + 1 },
+    { toAsset: 'btc' as const }, { fromAsset: 'ltc' as const },
+  ]) {
+    await rejects(restored.swap.preflight({ ...terms, ...changed }, deposit), 'quote_expired');
+  }
+  await rejects(restored.swap.preflight(terms, { ...deposit, amountAtomic: '1000001' }), 'quote_expired');
+  assert.equal(restored.calls.length, before);
+  w.inbound[0]!.pub_key = 'thorpub1invalid';
+  await rejects(restored.swap.preflight(terms, deposit), 'provider_unavailable');
+});
+
+test('a quote expiring while the final vault check is pending cannot proceed', async () => {
+  const w = world();
+  w.quotes['BTC.BTC>LTC.LTC'] = btcQuote;
+  const { swap } = harness(w);
+  const quote = await swap.quote(btcRequest);
+  const started = await swap.start({ quote, toAddress: LTC_DEST });
+  const data = quote.implementationData as ThorchainQuoteData;
+  const restored = harness(w);
+  restored.advance(data.expiresAtMs - NOW - 500);
+  await rejects(restored.swap.preflight(data, { id: started.id, amountAtomic: quote.fromAmount }), 'quote_expired');
+  assert.equal(restored.calls.length, 2);
 });
 
 test('requests are spaced at least one second apart', async () => {

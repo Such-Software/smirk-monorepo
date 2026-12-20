@@ -107,7 +107,7 @@ pub fn decode_recipient_script(
             Err(AddressError::BadVersion)
         };
     };
-    if hrp.as_str() != network.bech32_hrp() {
+    if !hrp.as_str().eq_ignore_ascii_case(network.bech32_hrp()) {
         return Err(AddressError::BadHrp);
     }
     match (version.to_u8(), program.len()) {
@@ -189,6 +189,22 @@ mod tests {
 
     const ABANDON_MNEMONIC: &str =
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    #[test]
+    fn uppercase_qr_addresses_accept_only_uniform_case_and_matching_network() {
+        for network in [Network::BtcMainnet, Network::LtcMainnet] {
+            let master = mnemonic_to_xpriv(ABANDON_MNEMONIC, "", network).unwrap();
+            for kind in [AddressKind::P2wpkh, AddressKind::P2tr] {
+                let addr = derive_address(&master, kind, network).unwrap();
+                let uppercase = addr.to_ascii_uppercase();
+                let expected = decode_recipient_script(&addr, network).unwrap();
+                assert_eq!(decode_recipient_script(&uppercase, network).unwrap(), expected);
+                let mixed = format!("{}{}", &uppercase[..1], &addr[1..]);
+                assert!(decode_recipient_script(&mixed, network).is_err());
+                assert!(decode_recipient_script(&uppercase, Network::BtcTestnet).is_err());
+            }
+        }
+    }
 
     #[test]
     fn bip84_first_address_btc_mainnet() {

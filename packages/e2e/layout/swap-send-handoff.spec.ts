@@ -40,6 +40,7 @@ const THOR = JSON.parse(
   readFileSync(join(root, 'packages', 'swap', 'src', '__tests__', 'fixtures', 'thorchain', 'mainnet-btc-ltc.json'), 'utf8'),
 );
 const BTC_VAULT: string = THOR.inbound_addresses.find((a: { chain: string }) => a.chain === 'BTC').address;
+const LIMIT = BigInt(THOR.quote_btc_to_ltc.expected_amount_out) * 97n / 100n;
 const OWN_LTC = 'ltc1qp6r3vr50h7ehdq5qw2k8alzqwjq76xd5ux38mz';
 
 /**
@@ -152,7 +153,7 @@ async function serve(context: BrowserContext): Promise<{ quotes: URLSearchParams
           ...THOR.quote_btc_to_ltc,
           recommended_min_amount_in: '6201',
           expiry: Math.floor(Date.now() / 1000) + 600,
-          memo: destination ? `=:l:${destination}:1` : THOR.quote_btc_to_ltc.memo,
+          memo: destination ? `=:l:${destination}:${LIMIT}` : THOR.quote_btc_to_ltc.memo,
         });
       }
       return json(route, { message: 'not in this harness' }, 404);
@@ -217,7 +218,7 @@ test('Open Send after a THORChain confirm prefills the binding deposit, and Send
       toAddress: BTC_VAULT,
       amountAtomic: bindingSat,
       decision: 'send-with-memo',
-      memo: `=:l:${OWN_LTC}:1`,
+      memo: `=:l:${OWN_LTC}:${LIMIT}`,
     });
     // Reopen at popup width. Secondary details stay reachable by keyboard,
     // and opening them has no payment side effects.

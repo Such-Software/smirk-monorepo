@@ -16,6 +16,7 @@
  * ends. Fixtures are worker-scoped: alice, bob and carol are imported once per
  * worker, the first time a test asks for them, and that import is recorded.
  */
+import { fillImportPages, continueSavedScans } from './import-restore.mjs';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -494,10 +495,11 @@ export async function importPhrase(
   footage.canary.addPhrase(words);
   await footage.secret('Recovery phrase entry', async () => {
     await expect(page.getByTestId('onboarding-import-word-0')).toBeVisible({ timeout: 30_000 });
-    for (let i = 0; i < words.length; i++) {
+    await fillImportPages(page, words.length, async (i) => {
       await footage.secretFill(page.getByTestId(`onboarding-import-word-${i}`), words[i]!, 'phrase word');
-    }
+    });
     await footage.tap(page.getByTestId('onboarding-import-continue'), 'continue with the phrase');
+    await continueSavedScans(page);
   });
 
   await setPasswordAndSubmit(footage, page, password);

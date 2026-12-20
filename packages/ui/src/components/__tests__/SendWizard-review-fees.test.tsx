@@ -45,6 +45,7 @@ import {
   FEE_TIER_RETRY_DELAYS_MS,
 } from '../fee-tier-fetch';
 import {
+  buttonsByText,
   byTestId,
   click,
   installMiniDom,
@@ -141,6 +142,10 @@ function Host({ assetId, balance, fees, estimates, counts, submits, submitResult
       if (submit) return submit(f.beforeBroadcast);
       return submitResult ?? { ok: false, error: 'stub: nothing is broadcast in this test' };
     },
+    onGrinResume: async sessionRef => ({
+      sessionRef, role:'initiator', flow:'send', phase:'awaiting_response',
+      amount:1_000_000_000_000, fee:25_000_000, armored:'S1',
+    }),
     onReviewSavedPayment: () => { activity.push('saved'); },
     onOpenBackend: id => { activity.push('backend/' + id); },
     onCheckActivity: (id) => { activity.push(id); },
@@ -910,3 +915,38 @@ for (const asset of ['wow', 'xmr']) {
     assert.deepEqual((await m.store.load()).wizards.send, draft);
   });
 }
+
+test('dismissing an unverified UTXO receipt clears only the draft and never submits', async () => {
+  for (const assetId of ['btc', 'ltc']) {
+    const m = await mount(4, { ...BTC_DRAFT, fromAssetId: assetId, submissionUnverified: true, signedTxid: 'ab'.repeat(32) });
+    assert.match(m.root.textContent, /payment may still arrive/);
+    click(byTestId(m.root, 'send-dismiss-receipt')!);
+    await settle();
+    const draft = (await m.store.load()).wizards.send!;
+    assert.equal(draft.step, 0);
+    assert.deepEqual(draft.fields, {});
+    assert.deepEqual(m.submits, []);
+    render(null, m.root as unknown as Element);
+    m.store.destroy();
+  }
+});
+
+test('Back after Grin S1 exits without exposing Compose and stale amounts cannot finalize', async () => {
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable:true, value:new EventTarget() });
+  try {
+  const m = await mount(3, { fromAssetId: 'grin', toAddress: DESTINATION, amountText: '1', feeTier: 'normal',
+    grinSessionRef:{ namespace: 'fixture', slateId: 'test' }, grinSlateId:'test', grinArmoredOutgoing:'S1' });
+  click(buttonsByText(m.root, /Back/)[0]!);
+  await settle();
+  assert.equal((await m.store.load()).wizards.send!.step,3);
+  assert.equal(shown(m.root,'send-compose-continue'),false);
+  await m.store.update(s => { s.wizards.send!.fields.amountText='2'; });
+  await settle();
+  assert.match(m.root.textContent, /original payment from Grin Activity/);
+  assert.deepEqual(m.submits, []);
+  } finally {
+    if (before) Object.defineProperty(globalThis,'window',before);
+    else Reflect.deleteProperty(globalThis, 'window');
+  }
+});

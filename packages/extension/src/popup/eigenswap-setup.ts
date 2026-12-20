@@ -5,7 +5,7 @@ export interface EigenFinalReview { action:'approve';txid:string;principal:strin
 interface Fund {action:'fund';id:string;makerKey:string;takerKey:string;principal:string;ratePerKvb:string}
 interface Recovery {archive:string;context:string}
 type Reply=(value:unknown)=>Promise<void>;
-type SetupInvoke=(order:Record<string,unknown>,handle:(request:Fund|EigenFinalReview,reply:Reply)=>Promise<void>)=>Promise<Recovery>;
+type SetupInvoke=(order:Record<string,unknown>,handle:(request:Fund|EigenFinalReview|{action:'sign';txid:string},reply:Reply)=>Promise<void>)=>Promise<Recovery>;
 let invokeSetup:SetupInvoke|undefined;
 type WalletNetwork = 'Mainnet' | 'Regtest';
 let walletNetwork:WalletNetwork='Mainnet';
@@ -42,6 +42,8 @@ export async function submitEigenSetup(reader:EigenCheckpointReader,address:stri
   let work:Promise<unknown>|undefined;
   let approve:Promise<void>|undefined;
   let signedTxid:string|undefined;
+  let approvalSent=false;
+  const confirmed=deferred<Reply>();
   const key=Array.from(terms.checkpointKey);terms.checkpointKey.fill(0);
   const cancel=()=>{
     const error=Error('The order was closed.');
@@ -74,11 +76,17 @@ export async function submitEigenSetup(reader:EigenCheckpointReader,address:stri
           terms.assertCurrent();
           if (scope.aborted || funding.txid!==reviewed.txid || network!==walletNetwork || invoke!==invokeSetup)
             throw Error('The wallet or Bitcoin lock changed. Review again.');
+          approvalSent=true;
+          await Promise.race([reply(true), interrupted.promise]);
+          const signReply=await Promise.race([confirmed.promise, interrupted.promise]);
+          terms.assertCurrent();
+          if(scope.aborted || network!==walletNetwork || invoke!==invokeSetup)
+            throw Error('Wallet changed before signing.');
           const result=await funding.commit(reviewed.txid,async(wire)=>{
             // The exact signed transaction is durable now. The native archive
             // may still be missing, so preserve the independently useful IDs.
             onIntent?.({id,txid:reviewed.txid});
-            await Promise.race([reply(wire),interrupted.promise]);
+            await Promise.race([signReply(wire),interrupted.promise]);
             const recovery=await sealed.promise;
             return {archive:decode(recovery.archive,6_000_000),context:decode(recovery.context,512)};
           });
@@ -86,6 +94,10 @@ export async function submitEigenSetup(reader:EigenCheckpointReader,address:stri
           signedTxid=result.txid;
         })();
         try {await approve;finished.resolve();}catch(error){interrupted.reject(error);finished.reject(error);throw error;}
+      } else if(request.action==='sign' && approvalSent && active && request.txid===active.txid){
+        approvalSent=false;
+        confirmed.resolve(reply);
+        await finished.promise;
       } else {throw Error('The native setup does not match the wallet review.');}
     });
     const blobs=await Promise.race([native,interrupted.promise]);

@@ -392,3 +392,54 @@ test('the generic WOW sweep cannot spend the current wallet through an arbitrary
   assert.deepEqual(lws.broadcasts, []);
   assert.equal(lws.decoyFetches, 0);
 });
+
+test('encrypted sweep survives lost report, retries on the original account only, and never signs twice', async () => {
+  const { tipSweepReports } = await import('../tip-sweep-reports');
+  const wallet = makeWallet(), tipId = 'receipt-1', txid = 'cd'.repeat(32);
+  const images = [{ output_key:'output', key_image:'image', proof:'synthetic-receipt' }];
+  const reports = tipSweepReports(wallet, 'original');
+  const accepted = await reports.prepare(tipId, txid, images);
+  const calls: unknown[] = [];
+  mocks.push(mock.method(api, 'confirmTipSweep', async (id: string, tx: string, proofs?: TipSweepKeyImage[]) => {
+    calls.push([id, tx, proofs]);
+    if (calls.length === 1) throw Error('reply lost');
+    return { status: 200, data: { sweep_txid: tx, status:'claiming' } };
+  }));
+  assert.equal((await reports.check(tipId))?.ok, false, 'unconfirmed broadcast status must never become a sweep report');
+  assert.equal(calls.length, 0);
+  await accepted();
+  const disk = JSON.stringify(await chrome.storage.local.get(null));
+  assert.ok(!disk.includes(images[0]!.proof) && !disk.includes(txid));
+  assert.equal((await reports.reconcile()).failed, true);
+  const reopened = tipSweepReports(wallet, 'original');
+  assert.equal((await tipSweepReports(wallet, 'other').reconcile()).seen.size, 0);
+  assert.equal(calls.length, 1);
+  assert.equal((await reopened.reconcile()).failed, false);
+  assert.deepEqual(calls, [[tipId, txid, images], [tipId, txid, images]]);
+  assert.deepEqual(await reopened.check(tipId), { ok: true, confirming: true, txid });
+  assert.equal(calls.length, 2);
+  await assert.rejects(reopened.prepare(tipId, 'ef'.repeat(32)), /already saved/);
+});
+
+test('an acknowledged privacy sweep persists through expired document scope before report', async () => {
+  const { tipSweepReports } = await import('../tip-sweep-reports');
+  const wallet = makeWallet(), tipId = 'receipt-privacy', txid = 'ab'.repeat(32);
+  const reports = tipSweepReports(wallet, 'owner');
+  const lws = stubLws([tipOutput(0)], []);
+  mocks.push(mock.method(monero, 'proveTipKeyImage', fakeProof));
+  const controller = new AbortController();
+  const scope = {signal:controller.signal,current(){if(controller.signal.aborted) throw Error('retired');}};
+  const payment = await sweepCryptonoteKeys('wow', new Uint8Array(32).fill(1), new Uint8Array(32).fill(2), TIP_ADDRESS, wallet, {
+    proveForTipId: tipId, documentScope: scope, checkpoint: async (tx, images) => {
+      const mark = await reports.prepare(tipId, tx, images);
+      return async () => { controller.abort(); await mark(); };
+    },
+  });
+  assert.equal(payment.ok, true);
+  assert.equal(lws.broadcasts.length, 1);
+  assert.equal(signed, 1);
+  const saved = await tipSweepReports(wallet, 'owner').read(tipId);
+  assert.equal(saved?.state, 'submitted');
+  assert.equal(saved?.txid, txid);
+  assert.equal(saved?.keyImages?.[0]?.proof, 'proof-' + tipId);
+});

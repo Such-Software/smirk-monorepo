@@ -1,3 +1,4 @@
+import { fillImportPages, continueSavedScans } from '../fixtures/import-restore.mjs';
 import { test, expect } from '../fixtures/extension.js';
 import { importAndUnlock } from '../fixtures/onboard.js';
 import { encodeNpub, generateBurnerIdentity, hexToBytes, shortNpub } from '@smirk/core';
@@ -124,10 +125,11 @@ test('public BTC tip → success screen surfaces the shareable claim URL', async
   await page.getByTestId('onboarding-import-warning-continue').click();
 
   const words = MNEMONIC!.split(/\s+/);
-  for (let i = 0; i < words.length; i++) {
+  await fillImportPages(page, words.length, async (i) => {
     await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i]!);
-  }
+  });
   await page.getByTestId('onboarding-import-continue').click();
+  await continueSavedScans(page);
 
   await page.getByTestId('onboarding-password-input').fill(PASSWORD);
   await page.getByTestId('onboarding-password-confirm-input').fill(PASSWORD);

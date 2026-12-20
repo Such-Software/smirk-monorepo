@@ -1,5 +1,6 @@
 /// <reference path="./protocol-owner-wasm.d.ts" />
 /// <reference path="./native-swap-product-config.d.ts" />
+import {nativeSwapFees} from './native-swap-fees';
 import type {FollowerBackupFolder} from '../../../core/dist/swaps/basicswap/follower-backup-folder.js';
 import { extensionPageOk } from '../../../core/dist/internal/extension-page.js';
 import {swapApprovalDescription} from './native-swap-approval-copy';
@@ -61,7 +62,7 @@ import { ensureSessionSecrets } from './session-signing';
 import { SettlementStore, validateSettlementPolicy, createSettlementActionCapability, readHistoricalSettlementPair, openHistoricalLeaderSettlement, openSyntheticHistoricalLeaderSettlement, openCreatedColdHistoricalLeaderSettlement, closeLeaderSettlement, previewLeaderFunding, completeExactFundingRetry, settlementFundingIdentity,
   claimSettlementAction as claimFixedSettlementAction, observeSettlementAction as observeFixedSettlementAction, observeLeaderSettlement,
   captureLeaderReadyBackupExport, consumeLeaderReadyBackupArchive, discardLeaderReadyBackupExport,
-  readLeaderPriorBackupCases,requestsCreatedArchiveFile,leaderCreatedRecoveryRequest,claimLeaderCreatedContinuity,beginLeaderCreatedFundingWatch,type LeaderCreatedContinuityData,prepareLeaderCreatedArchiveFile,verifyLeaderCreatedArchiveFile,captureLeaderReadyMultiBackupExport,consumeLeaderReadyMultiBackupArchive,discardLeaderReadyMultiBackupExport,prepareLeaderReadyMultiBackupFile,verifyLeaderReadyMultiBackupFile,beginLeaderMultiFundingWatch,observeHistoricalSettledSources,observeNativeRetainedHistory,inspectNativeRetainedHistoryHolds,closeNativeSettledSourceProof,
+  captureLeaderPendingBackupProof,readLeaderPriorBackupCases,requestsCreatedArchiveFile,leaderCreatedRecoveryRequest,claimLeaderCreatedContinuity,beginLeaderCreatedFundingWatch,type LeaderCreatedContinuityData,prepareLeaderCreatedArchiveFile,verifyLeaderCreatedArchiveFile,captureLeaderReadyMultiBackupExport,consumeLeaderReadyMultiBackupArchive,discardLeaderReadyMultiBackupExport,prepareLeaderReadyMultiBackupFile,verifyLeaderReadyMultiBackupFile,beginLeaderMultiFundingWatch,observeHistoricalSettledSources,observeNativeRetainedHistory,inspectNativeRetainedHistoryHolds,closeNativeSettledSourceProof,
   type LeaderReadyMultiBackupExport,type LeaderReadyMultiBackupVerifiedData,type NativePriorCaseProof,type NativeRetainedHistoryRow,
   prepareLeaderReadyBackupFile, saveLeaderReadyBackupFile, reopenLeaderReadyBackupFile, verifyLeaderReadyBackupFile,
   closeLeaderReadyBackupFile, leaderReadyBackupFileView, canonicalJson, NativeSettlementBackupRefusal, type NativeSettlementBackupBundle,
@@ -209,8 +210,8 @@ interface Session {
   catalog?:NativeRecoveryCatalogAccess;
   catalogCapture?:Promise<NativeRecoveryCatalogAccess>;
   settlementStore?:SettlementStore; settlementTransferred?:boolean; settlementHost?:NativeSettlementHost; settlementRelays?:readonly string[];
-  /** Swap session ids minted by this owner. Used to release never-signed funding holds when the owner ends. */
-  swapSessions: Set<string>;
+  /** Exact ledger references held by this owner until terminal disposal. */
+  unsignedHolds: Set<ProtocolUnsignedRef>;
   deadline: number; backend: Uint8Array; check(): number; checkOwner():number; firstFailure():SessionFailure;
   beginMaterialization(binding:string):number; beginStage(action:string, binding:string, maximumDeadline?:number):number; assertStage(action:string,binding:string):number; finishFollowerStage(action:string,binding:string):number; requireStage():number; consumeStage(action:string, binding?:string):number; endStage():void; releaseLedger():Promise<void>; remainingMs():number; narrow(deadline:number):void; dispose(): void; acquireLedger():Promise<LtcSpendLease>; drain():Promise<void>;
 }
@@ -348,13 +349,13 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
     }
     const backend=backendIdentity(config.url,style);
     timer=setTimeout(()=>{remember('owner-timer-fired');try{console.warn('[swap-owner] owner session deadline reached; the session ends',{until});}catch{/* diagnostics only */}controller.abort();},Math.max(0,Math.min(2147483647,until*1000-clock())));
-    const swapSessions=new Set<string>();
+    const unsignedHolds=new Set<ProtocolUnsignedRef>();
     const releaseLedger=async()=>{
       const pending=ledgerAcquisition;await pending?.catch(()=>undefined);
       await heldLedger?.close();
       if(ledgerAcquisition===pending){ledgerAcquisition=undefined;heldLedger=undefined;}
     };
-    return {wallet,pair,signal,controller,generation,trade,swapSessions,...(walletExpiryMs===undefined?{}:{walletExpiryMs}),foregroundEpoch,trackTerminal,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
+    return {wallet,pair,signal,controller,generation,trade,unsignedHolds,...(walletExpiryMs===undefined?{}:{walletExpiryMs}),foregroundEpoch,trackTerminal,get deadline(){return until;},backend,check,checkOwner:()=>check(false),dispose,
       firstFailure:()=>firstFailure,
       beginStage(action,binding,maximumDeadline){
         if(!trade||stage)return fail('capability');const now=check(false);
@@ -419,18 +420,22 @@ async function capture(deadline: number | undefined, trade=false, pair:Readonly<
         // Owner end: free unsigned funding reservations of swaps that never reached a signed lock. Stage-level releases
         // must not do this because a later stage still adopts those reservations. The ledger refuses signed or attempted rows itself.
         // drain also quiesces between live stages, so only a disposed (aborted) owner is terminal.
-        if(controller.signal.aborted){
-          const ids=[...swapSessions];swapSessions.clear();
-          if(ids.length){let lease:LtcSpendLease|undefined;
-            try{lease=heldLedger??await walletKeystore.beginUtxoSpend(wallet,pair.utxo);for(const session of ids)await lease.releaseTerminalProtocolHolds({session});}
-            catch{/* locked, not enrolled or nothing reserved: no hold to free */}
-            finally{if(lease&&lease!==heldLedger)try{await lease.close();}catch{/* best effort */}}}
-        }
         try{await releaseLedger();}catch(error){ledgerFailure=error;}
         // Abort may expose a resource acquired late. Join every registration,
         // including those made while an earlier terminal is settling.
         while(terminals.size){const batch=[...terminals];await Promise.allSettled(batch);for(const terminal of batch)terminals.delete(terminal);}
         if(ledgerFailure!==undefined)throw ledgerFailure;
+        // The previous lease is tied to the aborted owner. Reacquire only after
+        // pending writes have retired. Keep failed references for a later drain.
+        if(controller.signal.aborted && unsignedHolds.size){
+          const lease=await walletKeystore.beginUtxoSpend(wallet,pair.utxo);
+          try{
+            for(const reference of unsignedHolds){
+              await lease.releaseTerminalProtocolHolds(reference);
+              unsignedHolds.delete(reference);
+            }
+          }finally{await lease.close();}
+        }
       },
       narrow(deadline:number){
       const now=check();if(!Number.isSafeInteger(deadline)||deadline<=now||deadline>until)return fail('clock');
@@ -569,7 +574,6 @@ function mint(s:Session,p:OwnedJournalProposal|undefined,old:JournalDescriptor|u
     }else{desc=descriptor(old,w);}
     const session=sha256(concatBytes(d('Smirk/native-owner-session/v1'),w,h32(desc.approvalCommitment32),s.backend,u64(s.generation),u64(BigInt(s.deadline)),new Uint8Array([p?(s.trade?3:1):2])));
     s.check();const host=createProtocolBridgeHost(h32(desc.storeNamespace32),session,s.generation,{signal:s.controller.signal,validUntil:s.deadline,now:()=>s.check(),assertCurrent:()=>{s.check();}});
-    s.swapSessions.add(bytesToHex(session));
     if(s.trade)tradeOwners.set(bytesToHex(session),s);
     const claim=JSON.stringify({mode:p?(s.trade?'create-trade':'create'):'observe',walletScope32:desc.walletScope32,approvalId32:desc.approvalID32,backendIdentity32:desc.backendIdentity32,session32:bytesToHex(session),generation:String(s.generation),deadline:String(s.deadline),proposal:p??null,descriptor:p?null:JSON.stringify(desc)});
     const handle:Capability=Object.freeze({type:'foreground-owner-capability'});pending.set(handle,{session:s,host,claim,root,claimed:false});
@@ -1467,6 +1471,7 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         let operation:Pick<LtcSpendOperation,'id'|'planDigest'>;
         if(s.trade){
           const reservation=lease.reserveProtocolUnsigned(createdBinding!);
+          s.unsignedHolds.add(reservation.reference);
           // Keep the exact pending identity before its first ledger CAS can settle.
           retainedLeader={reference:reservation.reference,preview:{...preview,reservation:{operationId:reservation.reference.operationId,planDigest:reservation.reference.planDigest,namespace:utxoLedgerNamespace(s.wallet.fingerprint,s.pair.utxo),walletFingerprint:s.wallet.fingerprint}}};
           const committed=await reservation.committed;operation={id:committed.operationId,planDigest:committed.planDigest};
@@ -2312,7 +2317,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
     return closing;
   }
 
-  const failBackupFile=async(primary:unknown,diagnostic?:BackupPreparationRefusal):Promise<never>=>{
+  const failBackupFile=async(primary:unknown,diagnostic?:BackupPreparationRefusal,gesture=false):Promise<never>=>{
     backupFailed=true;verifiedBackup=undefined;const normalized=refusal(primary);
     if(primary instanceof AggregateError)retirementFailed=true;
     try{if(backupFile)await closeLeaderReadyBackupFile(backupFile);if(createdFile)await createdFile.close();}
@@ -2321,13 +2326,19 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       Object.defineProperty(error,'primaryCause',{value:normalized.cause,enumerable:true});
       backupPreparationFailures.set(error,'retirement');throw error;
     }
+    // The dismissed or mismatched file is never reusable. Starting again
+    // requires a fresh export, current ownership and a new exact readback.
+    if(gesture&&!closed&&!retirementFailed){
+      original.checkOwner();
+      backupFile=undefined;createdFile=undefined;backupMode=undefined;backupFailed=false;
+    }
     if(diagnostic&&!backupPreparationFailures.has(normalized))backupPreparationFailures.set(normalized,diagnostic);
     throw normalized;
   };
   const fileAction=(work:()=>Promise<unknown>):Promise<void>=>ownImmediate(async()=>{
     if(busy)return fail('busy');if(!canFund||(!backupFile&&!createdFile))return fail('capability');original.checkOwner();busy=true;
     try{await work();if(closed)return fail('wallet');original.checkOwner();}
-    catch(error){return await failBackupFile(error);}
+    catch(error){return await failBackupFile(error,undefined,true);}
     finally{busy=false;}
   });
   const backupStage=async(action:BackupActionBinding['action'],work:(codec:Awaited<ReturnType<typeof walletKeystore.captureNativeSettlementBackupCodec>>,source:NativeSettlementBackupBundle['source'],text:string,prior:readonly string[],check:()=>void,signal:AbortSignal)=>Promise<void>):Promise<()=>void>=>{
@@ -2425,7 +2436,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
         await ensureSessionSecrets(original.wallet);action.assertCurrent();
         const refreshedPrior=await readLeaderPriorBackupCases(host);action.assertCurrent();
         if(canonicalJson(refreshedPrior)!==canonicalJson(prior))return fail('capability');
-        if(mode!=='single'){priorHolder=await capturePriorSettledProofs(refreshedPrior,()=>original.settlementRelays??fail('capability'),action.assertContext,scope.signal);action.assertCurrent();}
+        if(mode!=='single'){priorHolder=await capturePriorSettledProofs(refreshedPrior,()=>original.settlementRelays??fail('capability'),action.assertContext,scope.signal,host);action.assertCurrent();}
         await refreshForFunding(original,metadata.capsuleDigest32,action);action.assertCurrent();
         const lease=await original.acquireLedger();original.assertStage('fund-lock',metadata.capsuleDigest32);lease.assertCurrent();
         if(lease.mode!=='ledger'||!action.continuity)return fail('storage');
@@ -2446,7 +2457,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       if(denial)return denied(denial);if(primaryCaught)throw qualification?primary:refusal(primary);return result;
   };
   const withPriorProofs=async<T,>(ids:readonly string[],check:()=>void,signal:AbortSignal,work:(holder:Awaited<ReturnType<typeof capturePriorSettledProofs>>)=>Promise<T>):Promise<T>=>{
-    const holder=await capturePriorSettledProofs(ids,()=>original.settlementRelays??fail('capability'),check,signal);let value:T|undefined,primary:unknown,failed=false;
+    const holder=await capturePriorSettledProofs(ids,()=>original.settlementRelays??fail('capability'),check,signal,host);let value:T|undefined,primary:unknown,failed=false;
     try{value=await work(holder);}catch(error){failed=true;primary=error;}
     try{await holder.close();}catch(cleanup){throw new AggregateError([...(failed?[primary]:[]),cleanup],'Prior settlement retirement refused');}
     if(failed)throw primary;return value as T;
@@ -2498,7 +2509,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
       }finally{if(single)discardLeaderReadyBackupExport(single);if(multi)discardLeaderReadyMultiBackupExport(multi);busy=false;}
     }),
     prepareReadyBackupFile:()=>own(async()=>{
-      if(busy||closed)return fail('busy');if(!canFund||backupFile||createdFile)return fail('capability');busy=true;
+      if(busy||closed)return fail('busy');if(!canFund||backupFailed||retirementFailed||backupFile||createdFile)return fail('capability');busy=true;
       let single:LeaderReadyBackupExport|undefined,multi:LeaderReadyMultiBackupExport|undefined;
       try{
         const check=await backupStage('export-ready-backup',async(codec,source,text,prior,current,signal)=>{
@@ -2984,7 +2995,7 @@ async function openNativeSettlementOwned(id:string,relayUrls:readonly string[],c
 // A timed-out retirement remains owned and blocks further prior-case observations.
 const unknownPriorRetirements=new Set<Promise<unknown>>();let priorRetirementUnknown=false;
 /** Private to an already approved backup or funding stage; no actor opens on page load. */
-async function capturePriorSettledProofs(ids:readonly string[],relaySource:()=>readonly string[],check:()=>void,signal:AbortSignal):Promise<{proofs:readonly NativePriorCaseProof[];transfer():readonly NativePriorCaseProof[];close():Promise<void>}> {
+async function capturePriorSettledProofs(ids:readonly string[],relaySource:()=>readonly string[],check:()=>void,signal:AbortSignal,host?:NativeSettlementHost):Promise<{proofs:readonly NativePriorCaseProof[];transfer():readonly NativePriorCaseProof[];close():Promise<void>}> {
  if(priorRetirementUnknown)return fail('retirement');
  const retention=selectedRetainedHistory();
  if(retention&&(!ids.includes(retention.refundCaseId)||!ids.includes(retention.unsignedCaseId)))return fail('capability');
@@ -3006,7 +3017,13 @@ async function capturePriorSettledProofs(ids:readonly string[],relaySource:()=>r
   if(errors.length){priorRetirementUnknown=true;throw new AggregateError(errors,'Prior settlement retirement refused');}};
  try{
   for (const id of ids) {
-   current();const history=retainedHistoryForCase(id);
+   current();
+   if(id.startsWith('pending:')||id.startsWith('prepared:')){
+    if(!host||retention)return fail('capability');
+    proofs.push(await captureLeaderPendingBackupProof(host,id.startsWith('pending:')?id.slice(8):id,{signal,assertCurrent:current}));
+    current();continue;
+   }
+   const history=retainedHistoryForCase(id);
    const assertCurrent=()=>{current();history?.assertCurrent();};
    if (history) {
     const retained=await openNativeSettlementOwned(id,relays,signal,false,assertCurrent);handles.push(retained);assertCurrent();
@@ -3728,6 +3745,8 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
     const bidReview = initialActive && !campaign ? s.foregroundEpoch.capture() : undefined;
     const watchBackend = bidReview ? api.captureAuthenticatedBackend() : null;
     const utxo = pair.utxo.toUpperCase(), privacy = pair.privacy.toUpperCase();
+    const fees = nativeSwapFees(p.amount_from, p.fee_from);
+    if (!fees) return fail('arguments');
     const reviewRows: ReadonlyArray<readonly [string,string]> = [
       [`${utxo} fee rate`,`${p.fee_from} sat/kvB`],
       [`${privacy} fee rate`,`${p.fee_to} atoms/kvB`],
@@ -3738,7 +3757,7 @@ async function createFollower(input:Uint8Array,cancelSignal:AbortSignal|undefine
       : initialActive ? ' You will review recovery and funding separately.' : ' Prepare the connection request, bid and recovery message on this device.';
     const enrollment = campaign ? ` This private test may set up protected ${utxo} and ${privacy} spending records. Regular ${privacy} payments are unavailable in this build after enrollment. Native swap deposit and recovery remain available.`
       : initialActive && LTC_SPEND_LEDGER_INSTALLATION_ENABLED && WOW_SPEND_LEDGER_INSTALLATION_ENABLED ? ` This also sets up protected spending records. Future ${privacy} payments will use the protected record.` : '';
-    const details = `You pay ${amount(p.amount_to,pair.privacyDecimals)} ${privacy} and receive ${amount(p.amount_from,pair.utxoDecimals)} ${utxo}.${mechanics}${enrollment}`;
+    const details = `You pay ${amount(p.amount_to,pair.privacyDecimals)} ${privacy} and receive ${amount(fees.netAtoms,pair.utxoDecimals)} ${utxo} after a ${amount(fees.claimAtoms,pair.utxoDecimals)} ${utxo} claim fee at ${p.fee_from} sat/kvB.${mechanics}${enrollment}`;
     const watchDisclosure = watchBackend
       ? ` Allow ${watchBackend.url} to use this swap’s joint view key to see its ${privacy} deposits after the peer locks funds.`
       : '';
@@ -4228,7 +4247,9 @@ export async function createNativeReverseMaker(input:unknown,relayUrls:readonly 
  const abort=()=>{void close().catch(()=>{});};s.controller.signal.addEventListener('abort',abort,{once:true});cancelSignal?.addEventListener('abort',abort,{once:true});
  try{
   if(cancelSignal?.aborted||s.wallet!==wallet)return fail('canceled');current();
-  await confirmTradeStage(`Approve offering ${s.pair.privacy.toUpperCase()} for ${s.pair.utxo.toUpperCase()}`,s,`Give ${amount(p.amount_from,s.pair.privacyDecimals)} ${s.pair.privacy.toUpperCase()} and receive ${amount(p.amount_to,s.pair.utxoDecimals)} ${s.pair.utxo.toUpperCase()}. Maximum ${s.pair.privacy.toUpperCase()} deposit fee ${amount(selected.initial.limits.wowDepositFeeAtoms,s.pair.privacyDecimals)} ${s.pair.privacy.toUpperCase()}. Preparing and publishing messages does not fund this trade.`);
+  const fees = nativeSwapFees(p.amount_to, p.fee_to);
+  if (!fees) return fail('arguments');
+  await confirmTradeStage(`Approve offering ${s.pair.privacy.toUpperCase()} for ${s.pair.utxo.toUpperCase()}`,s,`Give ${amount(p.amount_from,s.pair.privacyDecimals)} ${s.pair.privacy.toUpperCase()} and receive ${amount(fees.netAtoms,s.pair.utxoDecimals)} ${s.pair.utxo.toUpperCase()} after a ${amount(fees.claimAtoms,s.pair.utxoDecimals)} ${s.pair.utxo.toUpperCase()} claim fee at ${p.fee_to} sat/kvB. Maximum ${s.pair.privacy.toUpperCase()} deposit fee ${amount(selected.initial.limits.wowDepositFeeAtoms,s.pair.privacyDecimals)} ${s.pair.privacy.toUpperCase()}. Preparing and publishing messages does not fund this trade.`);
   await authorizeOperation('send',wallet,`Prepare this exact ${s.pair.privacy.toUpperCase()} offer and protected swap records.`,s.foregroundEpoch.capture().signal);current();
   await ensureOrdinarySwapEnrollment(walletKeystore,wallet,current,s.pair);current();
   const wasm=await artifact();if(typeof wasm.PlatformReverseMaker?.fromOwner!=='function')return fail('artifact');await prepareNativeReverseOriginVerifier();current();
@@ -4365,7 +4386,9 @@ export async function createNativeReverseRequester(input:Uint8Array,relayUrls:re
  const abort=()=>{void close().catch(()=>{});};s.controller.signal.addEventListener('abort',abort,{once:true});cancelSignal?.addEventListener('abort',abort,{once:true});
  try{
   if(cancelSignal?.aborted||s.wallet!==wallet)return fail('canceled');initialCurrent();
-  await confirmTradeStage(`Approve taking this ${s.pair.privacy.toUpperCase()} offer`,s,`Give ${amount(p.amount_to,s.pair.utxoDecimals)} ${s.pair.utxo.toUpperCase()} and receive ${amount(p.amount_from,s.pair.privacyDecimals)} ${s.pair.privacy.toUpperCase()}. Maximum ${s.pair.utxo.toUpperCase()} funding fee ${amount(selected.initial.limits.ltcFundingFeeAtoms,s.pair.utxoDecimals)} ${s.pair.utxo.toUpperCase()}. Inputs and the exact funding fee require separate review before reservation.`);
+  const fees = nativeSwapFees(p.amount_to, p.fee_to);
+  if (!fees) return fail('arguments');
+  await confirmTradeStage(`Approve taking this ${s.pair.privacy.toUpperCase()} offer`,s,`Give ${amount(p.amount_to,s.pair.utxoDecimals)} ${s.pair.utxo.toUpperCase()} and receive ${amount(p.amount_from,s.pair.privacyDecimals)} ${s.pair.privacy.toUpperCase()}. Maximum ${s.pair.utxo.toUpperCase()} funding fee ${amount(selected.initial.limits.ltcFundingFeeAtoms,s.pair.utxoDecimals)} ${s.pair.utxo.toUpperCase()}. A two-step refund costs ${amount(fees.refundPathAtoms,s.pair.utxoDecimals)} ${s.pair.utxo.toUpperCase()} at ${p.fee_to} sat/kvB. Inputs and the exact funding fee require separate review before reservation.`);
   await authorizeOperation('send',wallet,'Prepare this exact swap and protected spending records.',s.foregroundEpoch.capture().signal);initialCurrent();
   await ensureOrdinarySwapEnrollment(walletKeystore,wallet,initialCurrent,s.pair);initialCurrent();
   const wasm=await artifact();if(typeof wasm.PlatformReverseRequester?.fromOwner!=='function')return fail('artifact');await prepareNativeReverseOriginVerifier();initialCurrent();
@@ -4432,7 +4455,7 @@ export async function createNativeReverseRequester(input:Uint8Array,relayUrls:re
      if(!pending.claimed||!pending.actor||result.actor!==pending.actor)return fail('capability');childNative=pending.actor;reverseOwnerChild(ownerCap);
      const raw=plain(result.preview,[...previewKeys,'createdBinding']),{createdBinding,...publicPart}=raw;
      const preview=leaderPreview(publicPart,pending);completeLeaderPlan(preview,selection.template,selection.address,uint(p.amount_to),selection.feeRate,s.pair.utxo);
-     const reservation=lease.reserveProtocolUnsigned(createdBinding as CreatedLeaderBinding);initialReference=reservation.reference;const committed=await reservation.committed;
+     const reservation=lease.reserveProtocolUnsigned(createdBinding as CreatedLeaderBinding);initialReference=reservation.reference;s.unsignedHolds.add(initialReference);const committed=await reservation.committed;
      scope.assertCurrent();initialCurrent();lease.assertCurrent();const readback=leaderPreview(await childNative.preview(),pending);
      if(canonicalJson({...preview,unsignedLock:[...preview.unsignedLock],lockOutputScript:[...preview.lockOutputScript],lockScript:[...preview.lockScript],kal:[...preview.kal]})!==canonicalJson({...readback,unsignedLock:[...readback.unsignedLock],lockOutputScript:[...readback.lockOutputScript],lockScript:[...readback.lockScript],kal:[...readback.kal]}))return fail('storage');
      const retained:OwnedLeaderFundingPreview=Object.freeze({...preview,reservation:Object.freeze({operationId:committed.operationId,planDigest:committed.planDigest,namespace:utxoLedgerNamespace(wallet.fingerprint,s.pair.utxo),walletFingerprint:wallet.fingerprint})});

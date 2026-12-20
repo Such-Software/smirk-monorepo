@@ -69,6 +69,8 @@ export interface OriginPermissionStore {
   /** Upsert. Implementations should preserve `grantedAt` when
    *  the origin already exists (only first-grant bumps it). */
   set(perm: OriginPermission): Promise<void>;
+  /** Shared stores serialize this check and write with remove across contexts. */
+  replaceIfCurrent?(expected: OriginPermission | null, next: OriginPermission): Promise<boolean>;
   remove(origin: string): Promise<void>;
   list(): Promise<OriginPermission[]>;
 }
@@ -97,4 +99,10 @@ export function hasNostrAuthorized(perm: OriginPermission | null): boolean {
 /** True iff the origin has been granted the app-scoped e2ee scope. */
 export function hasE2eeAuthorized(perm: OriginPermission | null): boolean {
   return !!perm?.e2ee;
+}
+
+/** Activity timestamps are independent of permission and identity changes. */
+export function sameGrant(current: OriginPermission | null, expected: OriginPermission | null): boolean {
+  if (!current || !expected) return current === expected;
+  return JSON.stringify({ ...current, lastUsedAt: 0 }) === JSON.stringify({ ...expected, lastUsedAt: 0 });
 }

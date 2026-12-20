@@ -592,6 +592,7 @@ export type GrinSendInitResult = GrinSessionSummary;
 
 /** Build and retain S1 under the captured owner before delivery or display. */
 export async function startGrinSend(args: {
+  memo?: string;
   controller: GrinSessionController;
   /** Bound by production callers to the exact unlocked session. */
   assertSession?: () => void;
@@ -753,6 +754,7 @@ export async function startGrinSend(args: {
     args.controller.assertCurrent();
     try {
       await channel.deliver({ slateId: built.slateId, slatepack: built.armored, amountNanogrin: args.amount,
+        ...(recipient.pubkeyHex && args.memo ? { memo: args.memo } : {}),
         ...(recipient.pubkeyHex ? { recipientPubkeyHex: recipient.pubkeyHex } : {}),
         ...(recipient.userId ? { recipientUserId: recipient.userId } : {}) }, args.controller.transportOptions());
     } catch { /* Manual fallback exposes the same already sealed original. */ }

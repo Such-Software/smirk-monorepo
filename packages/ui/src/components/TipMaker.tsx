@@ -44,6 +44,8 @@ export interface TipRecipient {
   pubkeyHex: string;
   /** What the user typed or a short npub, for display only. */
   display: string;
+  /** Full, pinned key for a name resolved by the wallet. */
+  npub?: string;
 }
 
 export type ResolveTipRecipient = (
@@ -440,6 +442,7 @@ function RecipientHint({ state, empty }: { state: RecipientState; empty: boolean
     return (
       <div data-testid="tip-recipient-hint" style={{ ...style, color: 'var(--smirk-positive)' }}>
         Only {state.recipient.display} can claim this tip.
+        {state.recipient.npub && <div dir="ltr" style={{ fontSize: 13, overflowWrap: 'anywhere' }}>{state.recipient.npub}</div>}
       </div>
     );
   }
@@ -487,14 +490,14 @@ function TipSuccess({
     <div style={{ textAlign: 'center', padding: '32px 0', display: 'flex', flexDirection: 'column', gap: 14 }}>
       <div style={{ fontSize: 48 }}>🎁</div>
       <h2 data-testid="tip-success-heading" style={{ margin: 0, fontSize: 18 }}>
-        {recipient ? 'Tip sent' : 'Tip link created'}
+        {recipient ? deliveryWarning ? 'Tip funded' : 'Tip sent' : 'Tip link created'}
       </h2>
       <div style={{ fontSize: 14 }}>
         {amount} {ticker}
         {usd ? <span style={{ color: 'var(--smirk-fg-muted)' }}> (≈ {usd})</span> : null}
       </div>
       <div data-testid="tip-success-detail" style={{ fontSize: 12, color: 'var(--smirk-fg-muted)', lineHeight: 1.5 }}>
-        {recipient
+        {deliveryWarning ? 'Private delivery is unconfirmed.' : recipient
           ? `Delivered privately to ${recipient.display}. It shows up in their Inbox, ready to claim once funding confirms.`
           : 'Anyone with the link can claim it.'}
       </div>

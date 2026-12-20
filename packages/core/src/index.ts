@@ -51,6 +51,7 @@ export * from './migration';
 // Legacy cleanup fund-safety warn-block (gate before deleting the walletState beacon)
 export * from './legacy-cleanup';
 export * from './legacy-rotation';
+export * from './login-proof';
 // Funds at older Smirk addresses (v1/v2 XMR/WOW, m/44' BTC/LTC): discovery only
 export * from './legacy-recovery';
 

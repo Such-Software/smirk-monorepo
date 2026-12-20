@@ -71,3 +71,8 @@ test('parsePaymentPayload rejects junk + enforces required fields', () => {
   // tip needs a positive amount.
   assert.throws(() => parsePaymentPayload(JSON.stringify({ type: 'tip', v: 1, asset: 'grin', amount: 0 })));
 });
+
+test('reject unsafe Grin amounts before a malformed envelope can reach the Inbox', () => {
+  for (const amount of [1.5, -1, Number.MAX_SAFE_INTEGER + 1, '10'])
+    assert.throws(() => parsePaymentPayload(JSON.stringify({ type:'grin-slatepack', v:1, role:'offer', slateId:'a', slatepack:'S1', amount })), /invalid amount/);
+});

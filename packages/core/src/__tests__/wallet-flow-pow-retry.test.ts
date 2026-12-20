@@ -14,6 +14,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { sha256 } from '@noble/hashes/sha256';
 import { secp256k1 } from '@noble/curves/secp256k1';
 
 import { bootstrapAuth } from '../wallet-flow';
@@ -172,8 +173,16 @@ test('a known pre-v0.3 wallet refused for want of PoW solves once and resends, r
 
       const ts = Number(second.signed_timestamp);
       assert.ok(ts >= Number(first.signed_timestamp) + FLIGHT_MS / 1000, 'a fresh timestamp');
+      const [version, nonce, proof] = String(second.signature).split(':');
+      assert.equal(version, 'v2');
+      assert.match(nonce!, /^[a-f0-9]{64}$/);
+      assert.notEqual(nonce, String(first.signature).split(':')[1]);
+      const keys = second.keys as Array<Record<string, string>>;
+      const descriptor = JSON.stringify([API, ts, nonce, wallet.fingerprint,
+        keys.map(k => [k.asset, k.public_key, k.public_spend_key ?? null])]);
+      const digest = bytesToHex(sha256(new TextEncoder().encode(descriptor)));
       assert.ok(
-        verifiesUnder(`smirk-auth-${ts}`, second.signature, wallet.keys.btc.publicKey),
+        verifiesUnder(`smirk-auth-login-v2|${digest}`, proof, wallet.keys.btc.publicKey),
         'the login signature is made for the resend',
       );
 
@@ -344,7 +353,7 @@ test('isPowRequiredRejection matches a missing solution only', () => {
   assert.ok(!isPowRequiredRejection({ status: 409, ...NOSTR_ROW_ADOPT_REFUSAL.body }));
 });
 
-test('a server without the hardened legacy merge gets a plain v0.3.0 sign-in, no rotation proof', async (t) => {
+test('a server without the hardened legacy merge gets a v2 login without a rotation proof', async (t) => {
   // smirk-backend-core 45b0143 and older fold any unanchored row whose BTC key
   // row is the wallet's m/44' key into the signed-in account, and any session
   // can plant that row with POST /keys. The proof must not reach such a server.
@@ -359,6 +368,7 @@ test('a server without the hardened legacy merge gets a plain v0.3.0 sign-in, no
         async (calls) => {
           await bootstrapAuth(api, phraseWallet());
           assert.equal(calls.length, 1);
+          assert.match(String(calls[0]!.signature), /^v2:[a-f0-9]{64}:/);
           assert.equal('rotation_public_key' in calls[0]!, false, JSON.stringify(features));
           assert.equal('rotation_signature' in calls[0]!, false);
         },

@@ -105,7 +105,7 @@ async function fixture(storage: PlatformStorage = new InMemoryStorage()) {
 
 
 /** Synthetic unsigned holds and an optional signed history row exercise restore custody. */
-function multiBundle(f:Awaited<ReturnType<typeof fixture>>, includeFundedHistory = false) {
+function multiBundle(f:Awaited<ReturnType<typeof fixture>>, includeFundedHistory = false, pending?: 'held'|'released'|'funded'|'wrong-child',preparedOnly=false) {
  const first = f.bundle, original = JSON.parse(first.selected.descriptorJson);
  const makeHistory = (start: number, funded = false) => {
  const recovery = JSON.parse(original.recoveryDescriptorJson);
@@ -125,7 +125,7 @@ function multiBundle(f:Awaited<ReturnType<typeof fixture>>, includeFundedHistory
  const recoveryText=JSON.stringify(recovery),locatorId=nativeRecoveryLocatorId(recoveryText),oldLocator=f.cc.open(f.locator);
  if(oldLocator.kind!=='locator'||!oldLocator.prepared)throw Error('fixture');
  const ack={...oldLocator.prepared,locatorId,descriptorDigest32:digest(enc.encode(recoveryText)),session32:session,protocolNamespace32:namespace,
-  graphDigest32:graph,preparedDigest32:h(start + 4),checkpointDigest32:h(start + 5)};
+  graphDigest32:graph,preparedDigest32:h(start + 4),checkpointDigest32:pending&&pending!=='wrong-child'?first.components.child.record.digest32:h(start + 5)};
  const locator=f.cc.seal({...oldLocator,id:locatorId,descriptor:recoveryText,descriptorDigest32:ack.descriptorDigest32,prepared:ack});
  const tx = new Transaction({ version: 2, lockTime: 0, allowUnknownOutputs: true });
  tx.addInput({ txid: input.txid, index: input.vout, sequence: input.sequence,
@@ -136,7 +136,9 @@ function multiBundle(f:Awaited<ReturnType<typeof fixture>>, includeFundedHistory
   authorityHistory32:history,unsignedLockTxid:bytesToHex(sha256(sha256(tx.unsignedTx)).reverse()),recoveryDescriptorJson:recoveryText,recoveryDescriptorDigest32:digest(enc.encode(recoveryText))};
  const secondText=JSON.stringify(second),caseId=settlementCaseId(f.sc.namespace,secondText),oldRecord=f.sc.open(f.record);
  if(oldRecord.kind!=='case')throw Error('fixture');
- const record=f.sc.seal({...oldRecord,id:caseId,descriptor:secondText});
+ const record=f.sc.seal({...oldRecord,id:caseId,descriptor:secondText,
+  ...(pending?{phase:'Pending' as const,revision:1,capsule:null}:{})});
+ if(pending==='released')row.state='ReleasedBeforeIntent';
  if (privateKey) {
   try { tx.sign(privateKey); tx.finalize(); }
   finally { privateKey.fill(0); }
@@ -148,11 +150,11 @@ function multiBundle(f:Awaited<ReturnType<typeof fixture>>, includeFundedHistory
  const child = {...first.components.child, namespace32: namespace};
  return {row, record, locator, child};
  };
- const prior = [makeHistory(101), ...(includeFundedHistory ? [makeHistory(111, true)] : [])];
+ const prior = [makeHistory(101, pending==='funded'), ...(includeFundedHistory ? [makeHistory(111, true)] : [])];
  const oldCatalog=f.cc.open(f.ci);if(oldCatalog.kind!=='index')throw Error('fixture');
  const catalogRows=[f.locator,...prior.map(row=>row.locator)].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
  const catalogIndex=f.cc.seal({...oldCatalog,entries:catalogRows.map(v=>{const x=f.cc.open(v);if(x.kind!=='locator')throw Error('fixture');return {id:x.id,descriptorDigest32:x.descriptorDigest32,revision:x.revision,envelopeDigest32:nativeRecoveryEnvelopeDigest(v)};})});
- const caseRows=[f.record,...prior.map(row=>row.record)].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0),oldIndex=f.sc.open(f.si);
+ const caseRows=[f.record,...(preparedOnly?[]:prior.map(row=>row.record))].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0),oldIndex=f.sc.open(f.si);
  if(oldIndex.kind!=='index')throw Error('fixture');
  const settlementIndex=f.sc.seal({...oldIndex,entries:caseRows.map(v=>({id:v.id,envelopeDigest32:settlementEnvelopeDigest(v),byteLength:v.ciphertext.length}))});
  const ledger=encodeSpendLedgerBackup(f.lc.seal({...f.state,operations:[...f.state.operations,...prior.map(row=>row.row)]}));
@@ -614,4 +616,25 @@ for(const version of [2,3,4,5])test(version===5?'v5 round-trips an opaque Create
    assert.equal((model.rows.get('smirk_native_settlement_quarantine_v1') as {state:string}).state,'imported-awaiting-historical-verification');
   }finally{await closeNativeSettlementRestart(restart);}
  }finally{if(target)await owner.closeNativeSettlementRestoreTarget(target);await owner.lock();model.restore();original.close();}
+});
+
+test('pending history preserves an exact V5 child and held or released rows without granting funding',async()=>{
+ const f=await fixture();
+ try{
+  for(const preparedOnly of [false,true]){
+  for(const kind of ['held','released'] as const){
+   const bundle=multiBundle(f,false,kind,preparedOnly);
+   const archive=f.codec.sealMulti(bundle);
+   const reopened=f.codec.openMulti(archive);
+   assert.deepEqual(reopened,bundle);
+   assert.deepEqual(f.codec.inspectMulti(reopened).map(row=>row.caseId),[f.caseId]);
+   assert.equal(reopened.children.length,2);
+   assert.equal(reopened.components.settlement.cases.length,preparedOnly?1:2);
+   const ledger=f.lc.open(decodeSpendLedgerBackup(reopened.components.ltc.ledger));
+   assert.equal(ledger.operations[1]!.state,kind==='held'?'ReservedUnsigned':'ReleasedBeforeIntent');
+  }
+  assert.throws(()=>f.codec.sealMulti(multiBundle(f,false,'wrong-child',preparedOnly)),/pending_child_digest/);
+  assert.throws(()=>f.codec.sealMulti(multiBundle(f,false,'funded',preparedOnly)),/backup_funding_already_started/);
+  }
+ }finally{f.close();}
 });

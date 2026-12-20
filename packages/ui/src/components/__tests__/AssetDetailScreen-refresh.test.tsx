@@ -180,3 +180,20 @@ test('pending GRIN sends of the same amount open only the selected slate after a
   click(byTestId(root,'tx-detail-grin-send')!); await tick();
   assert.deepEqual(opened,[second,first]);
 });
+
+test('hiding balances closes details and keeps fees and amounts out of history', async () => {
+  const history: AssetDetailTxRow[] = [{ ...mined, feeAtomic: 12345678n }];
+  show(history);
+  await openFirst();
+  render(h(AssetDetailScreen, { assetId: 'ltc', history, hidden: true, balanceAtomic: 0n, onBack() {} }), root as never);
+  await tick();
+  assert.ok(!byTestId(root, 'tx-detail-sheet'));
+  assert.doesNotMatch(root.textContent, /fee|12345678/);
+  // The transaction ID can still be copied. No control can open the amount.
+  for (const button of buttonsByText(root, /aaaaaa/)) click(button);
+  await tick();
+  assert.ok(!byTestId(root, 'tx-detail-sheet'));
+  show(history);
+  await tick();
+  assert.ok(!byTestId(root, 'tx-detail-sheet'));
+});

@@ -32,7 +32,8 @@ impl CheckedOfferFeePolicy {
             #[cfg(not(feature = "basicswap-owned-reverse"))]
             { return Err(Failure::Identity); }
         };
-        FeeRate::sat_per_kvb(from).map_err(Failure::Protocol)?;
+        FeeRate::for_new_swap(from, if direction.utxo_first() { terms.amount_from } else { terms.amount_to })
+            .map_err(Failure::Protocol)?;
         if from == 0 || to == 0 || to > 2_000_000_000 {
             return Err(Failure::Identity);
         }

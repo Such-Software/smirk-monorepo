@@ -219,6 +219,7 @@ export async function readNpubTips(
   // are sealed by our own key, so one per tip id is enough.
   const received = new Map<string, NpubTip>();
   const sent = new Map<string, NpubTip>();
+  const latest = Math.floor(Date.now() / 1000) + 300;
   for (const wrap of wraps) {
     let opened;
     try {
@@ -228,6 +229,7 @@ export async function readNpubTips(
     }
     const p = opened.payload;
     if (p.type !== 'tip' || !p.tipId || !p.sealedClaimKey) continue;
+    if (!Number.isSafeInteger(opened.rumorCreatedAt) || opened.rumorCreatedAt < 0 || opened.rumorCreatedAt > latest) continue;
     // Sealed between us and the authenticated seal author (ourselves for a
     // history copy). A wrap that does not open is not a tip we can claim.
     const claimKey = openNpubTipClaimKey(io.identity.privateKey, opened.senderPubkeyHex, p.tipId, p.sealedClaimKey);

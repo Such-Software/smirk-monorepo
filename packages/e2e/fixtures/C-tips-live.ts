@@ -27,6 +27,7 @@
  * The run's global teardown deletes the profiles only when every ledger tip is
  * settled; otherwise it keeps them and writes RECOVERY.md (rescue command).
  */
+import { fillImportPages, continueSavedScans } from './import-restore.mjs';
 import { chromium, expect, type BrowserContext, type Page } from '@playwright/test';
 import { createHmac, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -188,8 +189,11 @@ async function waitForBalances(page: Page, name: WalletName): Promise<void> {
 async function importWallet(page: Page, words: string[], password: string, name: WalletName): Promise<void> {
   await page.getByTestId('onboarding-import-btn').click({ timeout: 60_000 });
   await page.getByTestId('onboarding-import-warning-continue').click();
-  for (let i = 0; i < words.length; i++) await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i]!);
+  await fillImportPages(page, words.length, async (i) => {
+    await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i]!);
+  });
   await page.getByTestId('onboarding-import-continue').click();
+  await continueSavedScans(page);
   const submit = page.getByTestId('onboarding-set-password-submit');
   const finish = page.getByTestId('onboarding-setup-finish-btn');
   const home = page.getByTestId('home-total-balance');

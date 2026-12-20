@@ -119,10 +119,20 @@ function isTimeout(e: unknown): boolean {
 }
 
 describe('installSmirkPageApi: response sender authentication', () => {
+  it('requires a pinned parent origin before automatic installation', () => {
+    const env = makeEnv();
+    installWindow(env);
+    assert.equal(installSmirkPageApi(), 'none');
+    for (const walletOrigin of ['*', 'null', 'data:,', 'https://wallet.example/path'])
+      assert.equal(installSmirkPageApi({ walletOrigin }), 'none');
+    assert.equal(env.posted.length, 0);
+    delete g['window'];
+  });
+
   it('resolves a request answered by the wallet frame (our parent)', async () => {
     const env = makeEnv();
     installWindow(env);
-    assert.equal(installSmirkPageApi({ timeoutMs: 5_000 }), 'iframe-mode');
+    assert.equal(installSmirkPageApi({ timeoutMs: 5_000, walletOrigin: 'https://wallet.smirk.cash' }), 'iframe-mode');
 
     const p = connect(env);
     env.deliver({
@@ -138,7 +148,7 @@ describe('installSmirkPageApi: response sender authentication', () => {
   it('ignores a forged response from another frame on the page', async () => {
     const env = makeEnv();
     installWindow(env);
-    installSmirkPageApi({ timeoutMs: 50 });
+    installSmirkPageApi({ mode: 'force', timeoutMs: 50 });
 
     const p = connect(env);
     // A nested ad frame that guessed the channel and the live request id.

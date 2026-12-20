@@ -161,3 +161,18 @@ test('requestPayment(btc): still routes through approval (guard does not over-bl
   assert.equal((res.result as { success: boolean })?.success, true);
   assert.equal(seen[0]?.kind, 'requestPayment');
 });
+
+test('losing the document after an approved payment withholds the receipt and reports uncertainty', async () => {
+  const { handler, seen } = countingApproval();
+  const dispatch = createWalletHandler({
+    provider: fakeProvider(true), permissions: memStore(connected(['btc'])), approval: handler,
+    commitEffect: async () => { throw Error('document changed'); },
+  });
+  const req = grinPaymentReq();
+  req.params.asset = 'btc';
+  const res = await dispatch(req, ORIGIN);
+  assert.equal(seen.length, 1);
+  assert.equal(res.error, undefined);
+  assert.equal(res.result?.outcomeUnknown, true);
+  assert.equal(res.result?.txid, undefined);
+});

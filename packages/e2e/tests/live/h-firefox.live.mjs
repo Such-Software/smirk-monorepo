@@ -340,9 +340,28 @@ class Lane {
     at('confirm the import warning');
     await ops.tap('onboarding-import-warning-continue');
     at('enter the phrase');
-    for (let i = 0; i < words.length; i++) await ops.fill(`onboarding-import-word-${i}`, words[i]);
+    if (words.length === 24) {
+      await until(() => this.ui.visible('phrase-size'), { what: 'the phrase size control' });
+      await this.ui.evaluate(() => {
+        const select = document.querySelector('[data-testid="phrase-size"]');
+        select.value = '24';
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    }
+    for (let i = 0; i < words.length; i++) {
+      if (i === 12) await ops.tap('onboarding-import-continue');
+      await ops.fill(`onboarding-import-word-${i}`, words[i]);
+    }
     at('submit the phrase');
     await ops.tap('onboarding-import-continue');
+    at('resume saved scans');
+    await until(() => this.ui.enabled('import-restore-continue'), { timeout: 60_000, what: 'the restore policy' });
+    const canResume = await this.ui.evaluate(() => ['xmr', 'wow', 'grin'].every(asset => {
+      const mode = document.querySelector(`[data-testid="restore-mode-${asset}"]`);
+      return mode?.value === 'resume' && mode.querySelector('option[value="resume"]')?.disabled === false;
+    }));
+    if (!canResume) throw new LaneError('The selected server cannot resume all saved scans.');
+    await ops.tap('import-restore-continue');
     // Registration runs after the password step moves on; a refusal brings the
     // step back with the wizard's reason. A rate limit is waited out; any other
     // refusal stops the import (it could spend the wallet's restore budget).

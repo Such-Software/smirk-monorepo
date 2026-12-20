@@ -323,7 +323,8 @@ export function validateWowLedgerSnapshot(value: unknown, namespace: string): Wa
 export const wowReleasedUnsigned = (row: WowSpendRecord): boolean =>
   row.phase === 'ReleasedBeforePreparation' || row.phase === 'ReleasedBeforeSigning';
 export const wowHistoryEligible = (row: WowSpendRecord): boolean => row.kind !== privacySpendKind(row.plan.asset,'Follower') &&
-  (wowReleasedUnsigned(row) || row.phase === 'Signed' && row.signed !== null && row.observation !== null && (row.signed.attempts.some(attempt => attempt.state === 'submitted') || row.retry?.state === 'submitted'));
+  (wowReleasedUnsigned(row) || row.phase === 'Signed' && row.signed !== null && row.observation?.kind === 'confirmed-own' &&
+    row.observation.transaction32 === row.signed.txid && row.signed.attempts.length > 0);
 export const allWowLedgerRows = (state: WalletWowLedgerSnapshot): readonly WowSpendRecord[] =>
   [...state.operations, ...(state.history ?? []).flatMap(page => page.operations)];
 /** Called only after the owner has persisted positive evidence or an unsigned release. */

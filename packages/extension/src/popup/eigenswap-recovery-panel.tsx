@@ -193,7 +193,7 @@ function SwapDetails({reader, saved, preview, busy, run}: {
   const trade = status?.trade ?? saved;
   return <>
     <div class="eigen-stack">
-      {!status?.needsNewerBackup && <EigenProgress trade={trade} preview={preview}/>}
+      {!status?.needsNewerBackup && <EigenProgress trade={trade} preview={preview} reader={reader}/>}
       {status?.error && <p role="alert">{status.error}</p>}
       <p>Swap ID<code>{trade.swap_id}</code></p>
       {trade.funding_recovery && <>

@@ -14,11 +14,19 @@ before(async()=>{
  assert.ok(begin>=0&&end>begin,'actual recovery control region is required');
  const economic=source.indexOf('// Fixed economic operations');
  const operationEnd=source.indexOf('fn economic_operation(',economic);
- const bindingBegin=source.indexOf('fn economic_identity(',operationEnd);
+ const bindingBegin=source.indexOf('fn economic_binding(',operationEnd);
  const implBegin=source.indexOf('impl RecoveryControl {',bindingBegin);
  const implEnd=source.indexOf('#[wasm_bindgen]\nimpl PlatformFollowerRecovery {',implBegin);
  assert.ok(economic>=0&&operationEnd>economic&&bindingBegin>operationEnd&&implEnd>implBegin);
- const body=source.slice(begin,end)+source.slice(economic,operationEnd)+source.slice(bindingBegin,implEnd);
+ const owner=await readFile(new URL('../../../../../crates/swap-core/src/basicswap/protocol_vault_async/owned_follower_recovery.rs',import.meta.url),'utf8');
+ const operation=owner.indexOf('pub(super) enum EconomicMutation {'),operationClose=owner.indexOf('\n}',operation);
+ const identity=owner.indexOf('pub(super) fn economic_identity('),identityClose=owner.indexOf('\n}',identity);
+ assert.ok(operation>=0&&operationClose>operation&&identity>operationClose&&identityClose>identity);
+ // Keep the real dispatch/retry projection, substituting only fixture custody and chain IDs.
+ const model=`mod economic {use super::*; ${owner.slice(operation,operationClose+2)}
+ impl NativeRecovery { ${owner.slice(identity,identityClose)} }}
+ `;
+ const body=model+source.slice(begin,end)+source.slice(economic,operationEnd)+source.slice(bindingBegin,implEnd);
 
  // Older source lacks the new synchronous admission member; both are exercised unchanged.
  const entering=/entering:\s*Cell<bool>/.test(body)?'entering:Cell::new(false),':'';
@@ -56,8 +64,11 @@ async fn held(v:&Cell<bool>){std::future::poll_fn(|_|if v.get(){Poll::Ready(())}
 struct StoreContext(Rc<Info>);impl StoreContext{fn observe(&self)->Result<()>{if self.0.revoked.get()||!self.0.action_live.get(){Err(Failure::Revoked)}else{Ok(())}}}
 impl BrowserFencedStore{fn context(&self)->StoreContext{StoreContext(self.0.clone())}fn revoke(&self){self.0.revoked.set(true);let hook=self.0.revoke_hook.borrow_mut().take();if let Some(h)=hook{h();}}async fn quiesce_and_release(&self)->std::result::Result<(),StoreError>{self.0.quiesces.set(self.0.quiesces.get()+1);held(&self.0.allow_quiesce).await;if self.0.fail_quiesce.get(){Err(StoreError)}else{Ok(())}}}
 struct Cleanup{primary:Failure}
-struct NativeRecovery(Rc<Info>);
-impl NativeRecovery{async fn work(&mut self)->Result<()>{self.0.mutations.set(self.0.mutations.get()+1);held(&self.0.allow_mut).await;if self.0.fail_mut.get(){Err(Failure::Primary)}else{Ok(())}}async fn reserve_once(&mut self,_:state::Reservation)->Result<()>{self.work().await}async fn signed_deposit_once(&mut self,_:state::SignedDeposit)->Result<()>{self.work().await}async fn recheck_funding(&mut self,_:&str)->Result<serde_json::Value>{self.work().await?;Ok(serde_json::Value::Null)}async fn close(self)->std::result::Result<(),Cleanup>{self.0.closes.set(self.0.closes.get()+1);held(&self.0.allow_close).await;if self.0.fail_close.get(){Err(Cleanup{primary:Failure::NativeClose})}else{Ok(())}}}
+struct FakeState;
+impl FakeState{fn wire(&self,_:state::EffectKind)->Result<&[u8]>{Ok(&[1,2,3])}}
+fn hash(wire:&[u8])->[u8;32]{assert_eq!(wire,&[1,2,3]);[42;32]}
+struct NativeRecovery{state:FakeState,info:Rc<Info>}
+impl NativeRecovery{async fn work(&mut self)->Result<()>{self.info.mutations.set(self.info.mutations.get()+1);held(&self.info.allow_mut).await;if self.info.fail_mut.get(){Err(Failure::Primary)}else{Ok(())}}async fn reserve_once(&mut self,_:state::Reservation)->Result<()>{self.work().await}async fn signed_deposit_once(&mut self,_:state::SignedDeposit)->Result<()>{self.work().await}async fn recheck_funding(&mut self,_:&str)->Result<serde_json::Value>{self.work().await?;Ok(serde_json::Value::Null)}async fn close(self)->std::result::Result<(),Cleanup>{self.info.closes.set(self.info.closes.get()+1);held(&self.info.allow_close).await;if self.info.fail_close.get(){Err(Cleanup{primary:Failure::NativeClose})}else{Ok(())}}}
 struct Life{hook:RefCell<Option<Box<dyn FnOnce()>>>}
 impl Life{fn observe(&self)->std::result::Result<(),Error>{let h=self.hook.borrow_mut().take();if let Some(h)=h{h();}Ok(())}}
 struct Control{life:Life}
@@ -83,29 +94,31 @@ fn observe_economic_wow(_: &JsValue,_:&JsValue,request:&str)->std::result::Resul
 fn dispatch_economic_effect(_: &JsValue,_:&JsValue,kind:&str,wire:&Uint8Array,digest:&str,local_id:&str)->std::result::Result<Promise,JsValue>{let i=info();i.note("dispatch");assert!(!i.ready.get());assert!(i.trace.borrow().iter().position(|x|*x=="take").unwrap()<i.trace.borrow().iter().position(|x|*x=="dispatch").unwrap());i.sent_kind.replace(kind.into());i.sent_digest.replace(digest.into());i.sent_local.replace(local_id.into());i.wire.replace(Some(wire.0.clone()));Ok(future_to_promise(async move{held(&i.allow_dispatch).await;if i.fail_host.get(){Err(JsValue("undefined"))}else{Ok(JsValue("response"))}}))}
 fn exact(v:&JsValue,_:&[&str])->std::result::Result<(),JsValue>{if v.0=="response"{Ok(())}else{Err(failure(Failure::Encoding))}}
 fn field(_: &JsValue,key:&str)->std::result::Result<JsValue,JsValue>{let i=info();Ok(JsValue::from(match key{"schema"=>"1".into(),"kind"=>if i.bad_response.get(){"foreign".into()}else{i.sent_kind.borrow().clone()},"wireDigest32"=>i.sent_digest.borrow().clone(),"localId"=>i.sent_local.borrow().clone(),"outcome"=>if i.unknown_response.get(){"unknown".into()}else{"submitted".into()},_=>return Err(failure(Failure::Encoding))}))}
-struct Envelope{kind:state::EffectKind,digest:[u8;32]}
+fn local_id(kind:state::EffectKind)->String{(if kind==state::EffectKind::WowSweep{"privacy-tx"}else{"local-tx"}).into()}
+struct Envelope{kind:state::EffectKind,digest:[u8;32],local_id:String}
 impl Envelope{fn into_wire(self)->Vec<u8>{vec![1,2,3]}}
 impl NativeRecovery{
- fn effect_identity(&mut self,kind:state::EffectKind)->Result<serde_json::Value>{Ok(if self.0.bad_identity.get(){serde_json::Value::BadEffect(kind==state::EffectKind::WowSweep)}else{serde_json::Value::Effect(kind==state::EffectKind::WowSweep)})}
- fn metadata(&mut self)->Result<String>{let hook=self.0.metadata_hook.borrow_mut().take();if let Some(h)=hook{h();}if self.0.revoked.get(){Err(Failure::Revoked)}else{Ok("metadata".into())}}
- fn wow_request(&mut self)->Result<serde_json::Value>{Ok(if self.0.observed.get(){serde_json::Value::Known}else{serde_json::Value::Null})}
+ fn current(&mut self)->Result<()>{if self.info.revoked.get(){Err(Failure::Revoked)}else{Ok(())}}
+ fn wire_id(&self,kind:state::EffectKind,_:&[u8])->Result<String>{Ok(if self.info.bad_identity.get(){"wrong".into()}else{local_id(kind)})}
+ fn metadata(&mut self)->Result<String>{let hook=self.info.metadata_hook.borrow_mut().take();if let Some(h)=hook{h();}if self.info.revoked.get(){Err(Failure::Revoked)}else{Ok("metadata".into())}}
+ fn wow_request(&mut self)->Result<serde_json::Value>{Ok(if self.info.observed.get(){serde_json::Value::Known}else{serde_json::Value::Null})}
  fn ltc_request(&mut self)->Result<serde_json::Value>{Ok(serde_json::Value::Null)}
- async fn observe_deposit(&mut self,_:&[u8])->Result<serde_json::Value>{self.work().await?;self.0.observed.set(true);self.0.note("observe-native");self.wow_request()}
- async fn prepare_claim(&mut self,frame:&[u8],_:&[u8],_:&[u8])->Result<()>{assert_eq!(frame,b"MSG5");self.work().await?;self.0.note("claim-native");Ok(())}
- async fn prepare_swipe(&mut self,_:&[u8],_:&[u8])->Result<()>{self.work().await?;self.0.note("swipe-native");Ok(())}
- async fn prepare_refund(&mut self,_:&[u8],_:&[u8])->Result<()>{self.work().await?;self.0.note("refund-native");Ok(())}
- async fn prepare_sweep(&mut self,_:&[u8],_:&[u8])->Result<()>{assert!(self.0.observed.get());self.work().await?;self.0.note("sweep-native");Ok(())}
- async fn sign_sweep(&mut self)->Result<()>{self.work().await?;self.0.note("sign-native");Ok(())}
- async fn begin_effect(&mut self,_:state::EffectKind,_:&[u8],_:&[u8])->Result<[u8;32]>{self.work().await?;self.0.note("intent");self.0.ready.set(true);Ok([42;32])}
- async fn retry_effect(&mut self,_:state::EffectKind,_:&[u8],_:&[u8])->Result<[u8;32]>{self.work().await?;self.0.note("retry-intent");self.0.ready.set(true);Ok([42;32])}
- fn take_effect(&mut self,kind:state::EffectKind,digest:[u8;32])->Result<Envelope>{if !self.0.ready.replace(false){return Err(Failure::Primary);}self.0.note("take");Ok(Envelope{kind,digest})}
- async fn finish_effect(&mut self,_:state::EffectKind,outcome:state::Outcome)->Result<()>{self.0.note("finish");self.0.finish.set(Some(outcome));if self.0.fail_finish.get(){Err(Failure::Readback)}else{Ok(())}}
+ async fn observe_deposit(&mut self,_:&[u8])->Result<serde_json::Value>{self.work().await?;self.info.observed.set(true);self.info.note("observe-native");self.wow_request()}
+ async fn prepare_claim(&mut self,frame:&[u8],_:&[u8],_:&[u8])->Result<()>{assert_eq!(frame,b"MSG5");self.work().await?;self.info.note("claim-native");Ok(())}
+ async fn prepare_swipe(&mut self,_:&[u8],_:&[u8])->Result<()>{self.work().await?;self.info.note("swipe-native");Ok(())}
+ async fn prepare_refund(&mut self,_:&[u8],_:&[u8])->Result<()>{self.work().await?;self.info.note("refund-native");Ok(())}
+ async fn prepare_sweep(&mut self,_:&[u8],_:&[u8])->Result<()>{assert!(self.info.observed.get());self.work().await?;self.info.note("sweep-native");Ok(())}
+ async fn sign_sweep(&mut self)->Result<()>{self.work().await?;self.info.note("sign-native");Ok(())}
+ async fn begin_effect(&mut self,_:state::EffectKind,_:&[u8],_:&[u8])->Result<[u8;32]>{self.work().await?;self.info.note("intent");self.info.ready.set(true);Ok([42;32])}
+ async fn retry_effect(&mut self,_:state::EffectKind,_:&[u8],_:&[u8])->Result<[u8;32]>{self.work().await?;self.info.note("retry-intent");self.info.ready.set(true);Ok([42;32])}
+ fn take_effect(&mut self,kind:state::EffectKind,digest:[u8;32])->Result<Envelope>{if !self.info.ready.replace(false){return Err(Failure::Primary);}self.info.note("take");Ok(Envelope{kind,digest,local_id:local_id(kind)})}
+ async fn finish_effect(&mut self,_:state::EffectKind,outcome:state::Outcome)->Result<()>{self.info.note("finish");self.info.finish.set(Some(outcome));if self.info.fail_finish.get(){Err(Failure::Readback)}else{Ok(())}}
 }
 
 mod outer{mod subject{use super::super::*;
 `;
  const suffix=String.raw`
-fn setup()->(Rc<RecoveryControl>,Rc<Info>){let info=Info::new();let c=Rc::new(RecoveryControl{owner:RefCell::new(Some(NativeRecovery(info.clone()))),store:BrowserFencedStore(info.clone()),host:JsValue::UNDEFINED,retained_cleanup:RefCell::new(None),parent:Some(Rc::new(Control{life:Life{hook:RefCell::new(None)}})),active:RefCell::new(None),closed:Cell::new(false),ENTRY_FIELD closing:RefCell::new(None)});CURRENT.with(|v|v.replace(Some(info.clone())));(c,info)}
+fn setup()->(Rc<RecoveryControl>,Rc<Info>){let info=Info::new();let c=Rc::new(RecoveryControl{owner:RefCell::new(Some(NativeRecovery{state:FakeState,info:info.clone()})),store:BrowserFencedStore(info.clone()),host:JsValue::UNDEFINED,retained_cleanup:RefCell::new(None),parent:Some(Rc::new(Control{life:Life{hook:RefCell::new(None)}})),active:RefCell::new(None),closed:Cell::new(false),ENTRY_FIELD closing:RefCell::new(None)});CURRENT.with(|v|v.replace(Some(info.clone())));(c,info)}
 pub fn run(which:&str){match which{
 "restored-current"=>{let(c,i)=setup();let mut c=Rc::try_unwrap(c).ok().unwrap();c.parent=None;let c=Rc::new(c);assert!(c.read(|_|Ok(())).is_ok());assert!(c.mutate(Mutation::Reserve(state::Reservation)).result().unwrap().is_err());assert_eq!(i.mutations.get(),0);i.action_live.set(false);assert!(c.read(|_|Ok(())).is_err());},
 

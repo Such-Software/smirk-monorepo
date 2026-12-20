@@ -83,15 +83,8 @@ export interface PendingPremiumInvoice {
   createdAt: number;
 }
 
-/**
- * How long a remembered invoice is worth offering to redeem. Processors expire
- * an UNPAID invoice after about an hour, but a PAID one can take longer to
- * settle (on-chain confirmations), and the backend keeps it redeemable until
- * used. A day covers slow confirmations without leaving a stale button around
- * indefinitely.
- */
-export const PENDING_PREMIUM_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-
+// Automatic polling stops separately. A paid invoice remains redeemable until
+// used, even if confirmations or the next wallet unlock take several days.
 /** Whether a remembered invoice should still be offered on this backend. */
 export function isPendingRedeemable(
   pending: PendingPremiumInvoice | null | undefined,
@@ -101,7 +94,7 @@ export function isPendingRedeemable(
   if (!pending || !pending.invoiceId) return false;
   if (pending.apiBase !== apiBase) return false;
   const age = nowMs - pending.createdAt;
-  return age >= 0 && age <= PENDING_PREMIUM_MAX_AGE_MS;
+  return Number.isFinite(age) && age >= 0;
 }
 
 /**

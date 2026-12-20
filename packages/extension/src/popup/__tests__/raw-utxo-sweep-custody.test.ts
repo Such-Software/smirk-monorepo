@@ -6,7 +6,7 @@ import {secp256k1} from '@noble/curves/secp256k1';
 import {hex} from '@scure/base';
 import {sha256} from '@noble/hashes/sha256';
 import {concatBytes} from '@noble/hashes/utils';
-import {chainProviders,createUtxoSpendPlan,generateMnemonicPhrase,validateSignedLtcPlan} from '@smirk/core';
+import {WalletKeystore,chainProviders,createUtxoSpendPlan,generateMnemonicPhrase,validateSignedLtcPlan} from '@smirk/core';
 import {walletKeystore,storage} from '../singletons';
 import {sweepUtxoKey} from '../tip-claim-handler';
 
@@ -50,6 +50,18 @@ async function fixture(t:TestContext,asset:'btc'|'ltc'){
   invoke:(sourceKey=key,sourceAddress=address)=>sweepUtxoKey(asset,sourceKey,sourceAddress,wallet,{authorize:async()=>{}})};
 }
 for(const asset of ['btc','ltc'] as const){
+ test(`${asset} a fresh ordinary send retires only a previous unsigned review`,async t=>{
+  const f=await fixture(t,asset),gate=WalletKeystore.utxoSpendGateFor(f.wallet,asset);
+  const original=await gate.enterForSend(f.wallet);
+  const plan=createUtxoSpendPlan(asset,{inputs:[{...input,ownerAddress:f.wallet.addresses[asset]}],destination:f.wallet.addresses[asset],amount:99779,fee:221,feeRate:2});
+  await original.reserve(plan);await original.close();
+  const next=await gate.enterForSend(f.wallet);
+  try {
+    assert.equal(next.excludedInputs().has(`${input.txid}:0`),false);
+    await next.reserve(plan);
+    assert.equal(f.counts().signs,0);assert.equal(f.counts().posts,0);
+  } finally {await next.close();}
+ });
  test(`${asset} raw sweep cannot sign a reserved current-wallet outpoint`,async t=>{
   const f=await fixture(t,asset),lease=await walletKeystore.beginUtxoSpend(f.wallet,asset);assert.equal(lease.mode,'ledger');
   await lease.reserve(createUtxoSpendPlan(asset,{inputs:[{...input,ownerAddress:f.wallet.addresses[asset]}],destination:f.wallet.addresses[asset],amount:99779,fee:221,feeRate:2}));await lease.close();
@@ -345,10 +357,13 @@ for (const lostReply of [false, true]) {
         await drafted.promise;
         void handle({ action: 'approve', txid: expected, principal: '20000', fee: '500', deposit: '0',
           xmr: '20000000000', redeemFee: '300', refundFee: '400', earlyRefundFee: '200', punishFee: '400' },
-        async wire => {
+        async decision => {
+          assert.equal(decision,true);
+          void handle({action:'sign',txid:expected},async wire => {
           assert.equal(Transaction.fromRaw(hex.decode(String(wire))).id, expected);
           events.push('signed');
           signed.resolve();
+          }).catch(signed.reject);
         }).catch(signed.reject);
         await signed.promise;
         return { archive: btoa('a'.repeat(128)), context: btoa('b'.repeat(100)) };

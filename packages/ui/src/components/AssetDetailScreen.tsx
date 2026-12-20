@@ -292,7 +292,7 @@ export function AssetDetailScreen({
 }: AssetDetailScreenProps) {
   const asset = mustGetAsset(assetId);
   const [selection, setSelection] = useState<{ asset: string; id: string } | null>(null);
-  const selected = selection?.asset === assetId
+  const selected = !hidden && selection?.asset === assetId
     ? history.find((row) => activityRowId(row) === selection.id) ?? null
     : null;
   useEffect(() => {
@@ -476,7 +476,7 @@ export function AssetDetailScreen({
                 row={row}
                 assetId={assetId}
                 {...(hidden ? { hidden } : {})}
-                onClick={() => setSelection({ asset: assetId, id: activityRowId(row) })}
+                {...(!hidden ? { onClick: () => setSelection({ asset: assetId, id: activityRowId(row) }) } : {})}
                 {...(onTipClawback ? { onTipClawback } : {})}
                 {...(onTipDiscard ? { onTipDiscard } : {})}
                 {...(onTipClaim ? { onTipClaim } : {})}
@@ -855,7 +855,7 @@ function TxRow({
       // is the difference between "you sent 0.01" and "0.01 left your wallet",
       // so show it where we have it.
       const fee =
-        row.feeAtomic !== undefined
+        !hidden && row.feeAtomic !== undefined
           ? ` · fee ${formatAmount(row.feeAtomic, assetId, 8)}`
           : '';
       meta = `${status} · ${fee ? fee.replace(/^ · /, '') : ''}`.replace(/ · $/, '');

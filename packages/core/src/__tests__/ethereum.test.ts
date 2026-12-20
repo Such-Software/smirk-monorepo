@@ -180,7 +180,7 @@ test('unverified ETH blocks every asset across restarts until the same result is
   state.lose = true;
   await assert.rejects(open().send(review), /timeout/);
   const saved = (await open().resume())!;
-  for (const stage of ['unknown','pending']) {
+  for (const stage of ['unknown','pending','nonce_used','receipt_missing']) {
     state.stage = stage;
     const result = await open().status(saved.hash);
     assert.equal(result.stage,stage);
@@ -207,15 +207,22 @@ test('retry rechecks receipt, including finality reached during confirmation', a
   const saved = await open().send(await open().review(to,'0.001'));
   const {hash} = saved;
   assert.equal((await open().status(hash)).stage,'unknown');
-  for (const stage of ['pending','included','reverted','finalized','failed','nonce_used','invalid']) {
+  for (const stage of ['pending','included','reverted','finalized','failed','nonce_used','receipt_missing','invalid']) {
     state.stage = stage;
-    if (stage === 'invalid') await assert.rejects(open().retry(hash));
-    else assert.equal((await open().retry(hash)).stage,stage);
-    if (!['finalized','failed','nonce_used'].includes(stage)) await assert.rejects(open().acknowledge(saved));
+    if (stage === 'invalid') {
+      await assert.rejects(open().retry(hash), /Invalid ETH receipt/);
+      continue;
+    }
+    const displayed = await open().retry(hash);
+    assert.equal(displayed.stage,stage);
+    if (!['finalized','failed'].includes(stage)) {
+      await assert.rejects(open().acknowledge(displayed), /Not finalized/);
+    }
   }
-  state.wrong = true;
   state.stage = 'finalized';
-  await assert.rejects(open().acknowledge(saved));
+  const final = await open().status(hash);
+  state.wrong = true;
+  await assert.rejects(open().acknowledge(final), /Invalid ETH receipt/);
   assert.equal((await open().resume())?.hash,hash);
   assert.equal(sent.length,1);
 });
@@ -305,7 +312,7 @@ test('a changed result or fee cannot clear a saved transfer during acknowledgeme
   const displayed = await open().status(hash);
   for (const [stage, fee] of [['failed','0x5208'],['nonce_used','0x5208'],['finalized','0x5209']] as const) {
     Object.assign(state,{stage,fee});
-    await assert.rejects(open().acknowledge(displayed), /result changed/);
+    await assert.rejects(open().acknowledge(displayed), stage === 'nonce_used' ? /Not finalized/ : /result changed/);
     assert.equal((await open().resume())?.hash,hash);
   }
   state.stage = 'failed';

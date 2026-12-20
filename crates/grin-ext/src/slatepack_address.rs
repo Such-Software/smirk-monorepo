@@ -66,11 +66,17 @@ pub fn slatepack_address_ed25519_secret(
     // Same chain as `slatepack_address`, just stops at the ed25519 secret
     // instead of going on to bech32-encode the public key.
     let xkey = crate::seed::mnemonic_to_extended_private_key(mnemonic)?;
-    let path = [0u32, 1u32, index];
-    let secret_key = crate::bip32::derive_path(&xkey.0, &path)?;
+    address_secret_from_extended(&xkey.0, index)
+}
+
+pub(crate) fn address_secret_from_extended(
+    extended: &[u8; 64],
+    index: u32,
+) -> Result<[u8; 32], String> {
+    let secret_key = zeroize::Zeroizing::new(derive_path(extended, &[0, 1, index])?);
 
     let mut hasher = Blake2bVar::new(32).map_err(|e| format!("blake2b init: {e}"))?;
-    hasher.update(&secret_key);
+    hasher.update(&*secret_key);
     let mut hashed = [0u8; 32];
     hasher
         .finalize_variable(&mut hashed)
@@ -89,29 +95,12 @@ pub fn slatepack_address(
     index: u32,
     network: Network,
 ) -> Result<String, String> {
-    // 1. Mnemonic → extended private key (HMAC-SHA512 with "IamVoldemort").
-    let xkey = crate::seed::mnemonic_to_extended_private_key(mnemonic)?;
-
-    // 2. BIP32 child key at path m/0/1/<index>. Grin's
-    //    `address_from_derivation_path` always sets the parent depth-1 path
-    //    to 1 ("address generation path"), then appends the index.
-    let path = [0u32, 1u32, index];
-    let secret_key = derive_path(&xkey.0, &path)?;
-
-    // 3. BLAKE2b(32, no key, secret_key) → hashed bytes.
-    let mut hasher = Blake2bVar::new(32).map_err(|e| format!("blake2b init: {e}"))?;
-    hasher.update(&secret_key);
-    let mut hashed = [0u8; 32];
-    hasher
-        .finalize_variable(&mut hashed)
-        .map_err(|e| format!("blake2b finalize: {e}"))?;
-
-    // 4. ed25519 keypair from those 32 bytes; take the public key.
+    let hashed = zeroize::Zeroizing::new(slatepack_address_ed25519_secret(mnemonic, index)?);
     let signing_key = SigningKey::from_bytes(&hashed);
     let verifying_key: VerifyingKey = signing_key.verifying_key();
     let pub_bytes = verifying_key.to_bytes();
 
-    // 5. Bech32 encode with the right HRP.
+    // Bech32 encode with the right HRP.
     let encoded = bech32::encode(network.hrp(), pub_bytes.to_base32(), Variant::Bech32)
         .map_err(|e| format!("bech32 encode: {e}"))?;
 

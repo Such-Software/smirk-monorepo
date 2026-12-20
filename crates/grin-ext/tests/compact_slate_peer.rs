@@ -653,3 +653,103 @@ fn legacy_ownership_verification_preserves_keys_and_refuses_foreign_or_changed_c
     )
     .unwrap());
 }
+
+fn primary_address(keychain: &ExtKeychain) -> grin_wallet_libwallet::SlatepackAddress {
+    let parent = ExtKeychain::derive_key_id(2, 0, 0, 0, 0);
+    let key = grin_wallet_libwallet::address::address_from_derivation_path(keychain, &parent, 0)
+        .unwrap();
+    grin_wallet_libwallet::SlatepackAddress::try_from(&key).unwrap()
+}
+
+#[test]
+fn reference_send_verifies_smirk_receiver_proof_and_finalizes() {
+    let (mut initial, peer) = reference_initial(false);
+    let seed = random_secret_nonce();
+    let mut mac = Hmac::<Sha512>::new_from_slice(b"IamVoldemort").unwrap();
+    mac.update(&seed);
+    let receiver = primary_address(&ExtKeychain::from_seed(&seed, false).unwrap());
+    let sender = primary_address(&peer.keychain);
+    initial.proof = Some(grin_ext::slate::PaymentInfoV4 {
+        saddr: sender.pub_key.to_bytes(),
+        raddr: receiver.pub_key.to_bytes(),
+        rsig: None,
+    });
+    let mut params = SignIncomingSendParams {
+        extended_private_key: mac.finalize().into_bytes().into(),
+        s1_slate: ours(reference(&initial)),
+        output_path: [0, 0, 0, 0],
+        receiver_kernel_nonce: random_secret_nonce(),
+        bp_rewind_nonce: random_secret_nonce(),
+        bp_private_nonce: random_secret_nonce(),
+    };
+    let response = sign_incoming_send_slate(&params).unwrap();
+    let reply = ours(reference(&response.slate));
+    let signed = reference(&reply);
+    let proof = signed.payment_proof.as_ref().unwrap();
+    assert_eq!(proof.receiver_address, receiver.pub_key);
+    assert_eq!(proof.sender_address, Some(sender.pub_key));
+    let excess = signed.calc_excess(peer.keychain.secp()).unwrap();
+    assert_eq!(response.kernel_excess, excess.0);
+    // grin-wallet internal::tx::verify_slate_payment_proof, using the
+    // peer's calculated excess, original amount and sender address.
+    let mut message = AMOUNT.to_be_bytes().to_vec();
+    message.extend_from_slice(&excess.0);
+    message.extend_from_slice(sender.pub_key.as_bytes());
+    let signature = proof.promise_signature.unwrap();
+    receiver.pub_key.verify_strict(&message, &signature).unwrap();
+    message[..8].copy_from_slice(&(AMOUNT + 1).to_be_bytes());
+    assert!(receiver.pub_key.verify_strict(&message, &signature).is_err());
+    reference_finalize(peer, &reply);
+
+    params.receiver_kernel_nonce = random_secret_nonce();
+    params.s1_slate.proof.as_mut().unwrap().raddr = sender.pub_key.to_bytes();
+    assert!(sign_incoming_send_slate(&params).unwrap_err().contains("receiver"));
+    params.receiver_kernel_nonce = random_secret_nonce();
+    params.s1_slate.proof = reply.proof;
+    assert!(sign_incoming_send_slate(&params).unwrap_err().contains("proof request"));
+}
+
+#[test]
+fn encrypted_sender_round_trips_with_reference_in_both_directions() {
+    use grin_core_reference::ser::{self, DeserializationMode, ProtocolVersion};
+    use grin_wallet_libwallet::{SlatepackAddress, SlatepackBin as PeerBin};
+    grin_core_reference::global::set_local_chain_type(
+        grin_core_reference::global::ChainTypes::Mainnet,
+    );
+    let sender = primary_address(&ExtKeychain::from_seed(&random_secret_nonce(), false).unwrap());
+    let address = String::try_from(&sender).unwrap();
+    let keychain = ExtKeychain::from_seed(&random_secret_nonce(), false).unwrap();
+    let parent = ExtKeychain::derive_key_id(2, 0, 0, 0, 0);
+    let key = grin_wallet_libwallet::address::address_from_derivation_path(&keychain, &parent, 0)
+        .unwrap();
+    let recipient = SlatepackAddress::try_from(&key).unwrap();
+    let payload = b"synthetic slate";
+    let bin = pack_encrypted(payload, Some(address.clone()), &recipient.pub_key.to_bytes()).unwrap();
+    let bytes = bin.to_bytes();
+    let PeerBin(mut peer) = ser::deserialize(
+        &mut bytes.as_slice(),
+        ProtocolVersion(4),
+        DeserializationMode::default(),
+    )
+    .unwrap();
+    assert!(peer.sender.is_none());
+    let secret = grin_wallet_libwallet::dalek_ser::dalek_seckey_serde::deserialize(
+        serde_json::Value::String(hex::encode(key.0)),
+    )
+    .unwrap();
+    peer.try_decrypt_payload(Some(&secret)).unwrap();
+    assert_eq!(peer.sender, Some(sender));
+    assert_eq!(peer.payload, payload);
+
+    // Also exercise the optional recipient list and forward-compatible padding.
+    peer.add_recipient(recipient.clone());
+    peer.future_test_mode = true;
+    peer.try_encrypt_payload(vec![recipient]).unwrap();
+    let encoded = ser::ser_vec(&PeerBin(peer), ProtocolVersion(4)).unwrap();
+    let bin = SlatepackBin::from_bytes(&encoded).unwrap();
+    assert!(bin.sender.is_none());
+    let (opened, reply_to) =
+        grin_ext::slatepack_encryption::unpack_encrypted_with_sender(&bin, &key.0).unwrap();
+    assert_eq!(opened, payload);
+    assert_eq!(reply_to, Some(address));
+}

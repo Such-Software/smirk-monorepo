@@ -56,6 +56,7 @@ impl LeaderTemplateApproval {
         max_fee: u64,
         deadline: u64,
     ) -> Result<Self> {
+        FeeRate::for_new_swap(maker.script_fee(), maker.script_amount()).map_err(Failure::Protocol)?;
         let value = Self {
             maker: maker.commitment(),
             approval,

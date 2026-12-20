@@ -1,4 +1,4 @@
-import { grinOverlay } from './grin-flows';
+import { grinOverlay, calcGrinFee, resolveGrinFee } from './grin-flows';
 import { GrinSessionController, grinBroadcastAccepted } from './grin-session-controller';
 import { walletKeystore } from './singletons';
 /**
@@ -316,7 +316,7 @@ async function createBtcLtcTip(
   //     db-only); this covers the failure modes those snapshots can't
   //     (corruption between snapshots, user offline during incident,
   //     cross-device migration via seed re-import). See tip-key-backup.ts.
-  await storeTipKeyBackup({
+  const backup = await storeTipKeyBackup({
     tipId,
     asset,
     tipAddress,
@@ -337,26 +337,42 @@ async function createBtcLtcTip(
     !feeRates.error && feeRates.data?.model === 'rate-estimate' ? feeRates.data.normal : null;
   const feeRateSatPerVb = resolveFeeRateOrFallback(estimatedNormal);
 
-  // 6. Build + sign + broadcast funding tx. If broadcast fails, the
-  //    draft is wasted DB state; cancel it server-side to keep things
-  //    clean. Fund safety is intact because no funds left the sender.
-  const sendResult = await send(wallet, {
-    fromAssetId: asset,
-    amountAtomic: fields.amountAtomic,
-    toAddress: tipAddress,
-    feeRateSatPerVb,
-    sweep: false,
-  });
+  // A candidate survives an interrupted relay call. Only a known
+  // pre-submission failure is safe to cancel and re-arm.
+  let candidate: string | undefined;
+  const backendUrl = api.getBaseUrl();
+  const uncertain = (): TipSubmitOutcome => ({ ok: false, recoveryTipId: tipId,
+    error: 'Funding could not be confirmed. Review this tip in Sent Tips before making another payment.' });
+  let sendResult: Awaited<ReturnType<typeof send>>;
+  try {
+    sendResult = await send(wallet, {
+      fromAssetId: asset,
+      amountAtomic: fields.amountAtomic,
+      toAddress: tipAddress,
+      feeRateSatPerVb,
+      sweep: false,
+      beforeBroadcast: async txid => {
+        if (api.getBaseUrl() !== backendUrl) throw new Error('The tip server changed before submission.');
+        await recordTipFundingCandidate(backup, txid, backendUrl);
+        candidate = txid;
+      },
+    });
+  } catch (error) {
+    if (candidate) return uncertain();
+    throw error;
+  }
   if (!sendResult.ok) {
+    if (candidate || sendResult.submissionUnknown) return uncertain();
     await api.cancelSocialTip(tipId).catch(() => undefined);
     return { ok: false, error: sendResult.error };
   }
+  if (!candidate || candidate !== sendResult.txid || api.getBaseUrl() !== backendUrl) return uncertain();
 
   // 6a. Fire onBroadcast so the shell records a pendingOutgoing entry
   //     BEFORE we try to attach-funding. Even if attach-funding fails,
   //     the sender's balance reflects the deduction immediately.
   if (onBroadcast) {
-    await onBroadcast({
+    try { await onBroadcast({
       assetId: asset,
       txid: sendResult.txid,
       amountAtomic: fields.amountAtomic,
@@ -367,7 +383,7 @@ async function createBtcLtcTip(
       ...(sendResult.inputsTotalAtomic !== undefined
         ? { inputsTotalAtomic: sendResult.inputsTotalAtomic }
         : {}),
-    });
+    }); } catch { /* Display failures must not interrupt attachment. */ }
   }
 
   // 7. Phase 2: attach the broadcast txid to the draft. Retryable
@@ -375,13 +391,8 @@ async function createBtcLtcTip(
   //    network errors here recover automatically via the retry
   //    helper. If all retries fail the funds are on-chain and the
   //    key is in the local backup, so the user clawback path is available.
-  const attach = await attachFundingWithRetry(tipId, sendResult.txid);
-  if (!attach.ok) {
-    return {
-      ok: false,
-      error: `Funded ${asset} at ${tipAddress} (tx ${sendResult.txid}) but couldn't attach funding to backend tip ${tipId} after 3 retries: ${attach.error}. Open this asset on Home → tap the tip to Clawback.`,
-    };
-  }
+  const attach = await attachFundingWithRetry(tipId, sendResult.txid).catch(() => null);
+  if (!attach?.ok) return uncertain();
 
   return {
     ok: true,
@@ -764,6 +775,7 @@ async function createGrinTip(
   void senderUserId; // v3 is non-custodial: scan (rewindHash) identifies outputs.
 
   const controller = await GrinSessionController.open({ keystore: walletKeystore, wallet });
+  let recoveryTipId: string | undefined;
   try {
   // 1. Resolve the recipient's GRIN key for targeted tips: their canonical
   //    grin1 slatepack address, which is what the backend publishes for grin.
@@ -790,49 +802,18 @@ async function createGrinTip(
   const sortedDesc = [...spendableSet.outputs].sort((a, b) => b.amount - a.amount);
 
   const voucherAmount = Number(fields.amountAtomic);
-  // Mirrors grin-flows.ts calcGrinFee: `weight × DEFAULT_ACCEPT_FEE_BASE`
-  // per `grin_core::core::transaction::TransactionBody::weight`. The
-  // previous `BASE × max(1, 4·out − in + kern)` formula produced ~8M
-  // nanogrin which the node rejects as "Low fee transaction".
-  const calcFee = (numIn: number, numOut: number, numKern: number) =>
-    (numIn * 1 + numOut * 21 + Math.max(1, numKern) * 3) * 500_000;
-
-  let selected: typeof sortedDesc = [];
+  const selected: typeof sortedDesc = [];
   let totalSelected = 0;
-  let fee = 0;
-  for (let iter = 0; iter < 10; iter++) {
-    // Worst case: 2 outputs (voucher + change), 1 kernel.
-    fee = calcFee(selected.length || 1, 2, 1);
-    const target = voucherAmount + fee;
-    selected = [];
-    totalSelected = 0;
-    for (const o of sortedDesc) {
-      selected.push(o);
-      totalSelected += o.amount;
-      if (totalSelected >= target) break;
-    }
-    if (totalSelected < target) {
-      // Try a no-change tx if exact-input case fits.
-      const noChangeFee = calcFee(selected.length, 1, 1);
-      if (totalSelected >= voucherAmount + noChangeFee) {
-        fee = noChangeFee;
-        break;
-      }
-      return {
-        ok: false as const,
-        error: `Insufficient Grin: have ${totalSelected / 1e9}, need ${
-          target / 1e9
-        }`,
-      };
-    }
-    break;
+  for (const output of sortedDesc) {
+    selected.push(output);
+    totalSelected += output.amount;
+    if (!Number.isSafeInteger(totalSelected)) return { ok: false as const, error: 'Grin input total exceeds the safe range.' };
+    if (totalSelected - voucherAmount >= calcGrinFee(selected.length, 1, 1)) break;
   }
-  const hasChange = totalSelected - voucherAmount - fee > 0;
-  if (hasChange) {
-    fee = calcFee(selected.length, 2, 1);
-  } else {
-    fee = calcFee(selected.length, 1, 1);
+  if (totalSelected - voucherAmount < calcGrinFee(selected.length, 1, 1)) {
+    return { ok: false as const, error: 'Insufficient Grin to cover the voucher and fee.' };
   }
+  const { fee, hasChange } = resolveGrinFee(totalSelected, voucherAmount, selected.length);
 
   // 3. ATOMICALLY reserve BIP32 child indices for the voucher (+ change) outputs.
   //    Each reserveNextChildIndex() reads-and-increments the persisted counter in
@@ -875,13 +856,7 @@ async function createGrinTip(
   });
 
   const slateId = randomBytesHexUuidLike();
-  await deps.overlay.addPending(slateId, { spentCommits: selected.map(input => input.commitment_hex),
-    ...(voucherResult.change ? { change: { commit: voucherResult.change.commitment_hex, value: voucherResult.change.amount } } : {}) });
   controller.assertCurrent();
-  return { ok: true as const, slateId, voucherResult, selected, voucherAmount, fee };
-  });
-  if (!prepared.ok) return prepared;
-  const { slateId, voucherResult, selected, voucherAmount, fee } = prepared;
   // 6. Encrypt the voucher BEFORE broadcast so the encrypted payload is durable
   //    on the backend before any on-chain action. Without this blob the funds
   //    are unsweepable even by the sender: the blinding factor is the spend
@@ -923,7 +898,7 @@ async function createGrinTip(
   });
   if (draft.error || !draft.data) {
     return {
-      ok: false,
+      ok: false as const,
       error: `Failed to register voucher with backend: ${draft.error ?? 'unknown'}. No on-chain action was taken.`,
     };
   }
@@ -951,29 +926,30 @@ async function createGrinTip(
   // (offset + body{inputs, outputs, kernels}), NOT a hex-encoded wire blob.
   // `voucherResult.tx_json` is the canonical shape, emitted by
   // `crates/grin-ext/src/voucher.rs::serialize_voucher_tx_json`.
-  await deps.overlay.addPending(slateId, { broadcast: true });
+  // Keep selection exclusive through draft and backup. Commit the hold
+  // once, immediately before dispatch. Change is visible only on acceptance.
   controller.assertCurrent();
   const origin = controller.savedRoute();
+  await deps.overlay.addPending(slateId, {
+    spentCommits: selected.map(input => input.commitment_hex), broadcast: true,
+  });
+  recoveryTipId = tipId;
+  controller.assertCurrent();
+  return { ok: true as const, slateId, voucherResult, voucherAmount, fee, tipId, origin, urlFragmentEncoded, shareUrl: draft.data.share_url };
+  });
+  if (!prepared.ok) return prepared;
+  const { slateId, voucherResult, voucherAmount, fee, tipId, origin, urlFragmentEncoded, shareUrl } = prepared;
+  controller.assertCurrent();
   const broadcast = await controller.broadcastVoucher(voucherResult.tx_json as object);
   controller.assertCurrent();
   if (!grinBroadcastAccepted(broadcast)) {
-
-    return { ok: false, error: 'Grin submission is uncertain. The input hold and encrypted voucher backup were preserved.' };
+    return { ok: false, recoveryTipId: tipId, error: 'Grin submission is uncertain. Check Sent Tips before sending again.' };
   }
-
-  // 9. Record the client pending overlay now that the tx is on the wire:
-  //    exclude the spent inputs from selection until they're mined, and show the
-  //    sender's change as pending until scan confirms it. The voucher output is
-  //    outgoing (to the tip recipient), not our change/incoming, so it isn't
-  //    surfaced as pending, but its index was already consumed. The voucher +
-  //    change child indices were reserved atomically at step 3, so do NOT bump the
-  //    counter again here or it would double-advance and skip indices.
-  await deps.overlay.addPending(slateId, {
-    spentCommits: selected.map((i) => i.commitment_hex),
-    ...(voucherResult.change
-      ? { change: { commit: voucherResult.change.commitment_hex, value: voucherResult.change.amount } }
-      : {}),
-  });
+  if (voucherResult.change) {
+    await deps.overlay.addPending(slateId, {
+      change: { commit: voucherResult.change.commitment_hex, value: voucherResult.change.amount },
+    });
+  }
 
   // Best-effort tx-journal: a tip is an outgoing send. Record it finalized with
   // its on-chain kernel excess (display-only; NEVER gates money).
@@ -995,7 +971,7 @@ async function createGrinTip(
   const attach = await controller.attachVoucherFunding(tipId, slateId);
   if (attach.error || !attach.data) {
     return {
-      ok: false,
+      ok: false, recoveryTipId: tipId,
       error: `Voucher broadcast (slate ${slateId}) but couldn't attach funding to backend tip ${tipId} on this attempt: ${attach.error ?? 'unknown'}. Open this asset on Home → tap the tip to Clawback.`,
     };
   }
@@ -1005,12 +981,12 @@ async function createGrinTip(
     ok: true,
     tipId,
     shareUrl: fields.isPublic
-      ? buildShareUrl(tipId, urlFragmentEncoded, draft.data?.share_url)
+      ? buildShareUrl(tipId, urlFragmentEncoded, shareUrl)
       : null,
     shareUrlPending: fields.isPublic,
   };
   } catch {
-    return { ok: false, error: 'Grin funding was interrupted. Retained input holds and any encrypted voucher backup were preserved; inspect the funding state before another payment.' };
+    return { ok: false, ...(recoveryTipId ? { recoveryTipId } : {}), error: 'Grin funding was interrupted. Retained input holds and any encrypted voucher backup were preserved; inspect the funding state before another payment.' };
   } finally { await controller.close(); }
 }
 

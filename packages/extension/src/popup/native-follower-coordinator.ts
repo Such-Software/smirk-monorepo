@@ -97,6 +97,8 @@ export class NativeFollowerCoordinator {
   readonly #retirements=new Set<Promise<void>>(); readonly #dispatched=new Set<string>();
   readonly #queued:Uint8Array[]=[]; readonly #seen=new Set<string>();
   #fundingDeadline:number|null=null;
+  #waitingForLock=false;
+  #wakeLockWait:(()=>void)|undefined;
   get fundingDeadline():number|null { return this.#fundingDeadline; }
   #phase:NativeFollowerPhase='selected'; #tradeDeadline:number|null=null; #busy=false; #receiving=false; #emitting=false; #suspended=false;
   #queuedBytes=0; #cleanupFailed=false; #acquiring=false; #listener:NativeMakerRelayListener|undefined; #closing:Promise<void>|undefined; #suspension:Promise<void>|undefined;
@@ -140,8 +142,9 @@ export class NativeFollowerCoordinator {
   #run(operation:()=>Promise<void>,producer=true):Promise<void>{
     this.#check();if(this.#busy||this.#receiving||this.#emitting||this.#acquiring)return Promise.reject(new NativeFollowerCoordinatorRefusal('busy'));this.#busy=true;
     const pending=Promise.resolve().then(()=>{this.#check();return operation();}).then(()=>{this.#check();}).catch(error=>{
+      if(this.#suspended && this.#waitingForLock && !this.#closing && !this.#io.signal.aborted) return;
       if(producer && !(this.#phase==='lock-retained' && error instanceof TakerWatchReviewPending))void this.close().catch(()=>{});throw error;
-    }).finally(()=>{this.#busy=false;this.#drain();this.#emit();}).then(()=>{this.#check();});
+    }).finally(()=>{this.#busy=false;this.#drain();this.#emit();}).then(()=>{if(!this.#suspended || !this.#waitingForLock)this.#check();});
     this.#track(pending);this.#emit();return pending;
   }
   view():NativeFollowerView{
@@ -240,26 +243,38 @@ export class NativeFollowerCoordinator {
    */
   async #awaitLockEvidence(request:Parameters<NativeFollowerIo['readLtc']>[0]):Promise<string>{
     for(let attempt=1;;attempt++){
-      try{this.#check();}catch(error){try{console.error('[swap-owner] waiting for the peer lock ended the session',{attempts:attempt-1,message:String((error as Error)?.message??error).slice(0,300)});}catch{/* diagnostics only */}throw error;}
+      this.#check();
       let raw:string|undefined;
       try{raw=await this.#io.readLtc(request);}
       catch(error){if(!(error instanceof Error)||error.message!=='Native taker evidence is unavailable.')throw error;}
+      this.#check();
       const confirmations=raw===undefined?0:lockConfirmations(raw);if(raw!==undefined)this.#checked();
       if(raw!==undefined&&confirmations>=REQUIRED_LOCK_CONFIRMATIONS){this.#lockWait=null;this.#emit();return raw;}
       this.#lockWait=Object.freeze({confirmations,required:REQUIRED_LOCK_CONFIRMATIONS,attempts:attempt});this.#emit();
-      await new Promise<void>(resolve=>{const timer=setTimeout(resolve,attempt<4?3000:10000);this.#io.signal.addEventListener('abort',()=>{clearTimeout(timer);resolve();},{once:true});});
+      if(this.#suspended) this.#check();
+      await new Promise<void>(resolve=>{
+        const finish=()=>{clearTimeout(timer);this.#io.signal.removeEventListener('abort',finish);this.#wakeLockWait=undefined;resolve();};
+        const timer=setTimeout(finish,attempt<4?3000:10000);
+        this.#wakeLockWait=finish;
+        this.#io.signal.addEventListener('abort',finish,{once:true});
+      });
     }
   }
   retainLock(digest32:string):Promise<void>{this.#require('awaiting-msg4');const selected=this.#messages.get(digest32);if(!selected||selected.stage!=='lock')return Promise.reject(new NativeFollowerCoordinatorRefusal('candidate'));
     return this.#run(async()=>{
       await this.#owner.retainLockSpend(selected.wire);this.#check();
       const event=JSON.parse(new TextDecoder().decode(selected.wire));if(validDigest(event.id))this.#seen.add(event.id);
+      this.#waitingForLock=true;
+      await this.#continueLockWait();
+    });
+  }
+  async #continueLockWait():Promise<void>{
       const raw=await this.#awaitLockEvidence(this.#owner.ltcLockEvidenceRequest());this.#check();
+      this.#waitingForLock=false;
       const snapshot=await this.#owner.retainLtcLockEvidenceOnce(raw);this.#check();
       this.#fundingDeadline=snapshot.fundingDeadline;
       for(const value of this.#messages.values())value.wire.fill(0);
       this.#messages.clear();this.#phase='lock-retained';
-    });
   }
   prepareRecovery():Promise<void>{this.#require('lock-retained');return this.#run(async()=>{await this.#owner.prepareRecovery();this.#check();this.#phase='recovery-ready';});}
   async setBackupFolder(enable: boolean): Promise<void> {
@@ -371,14 +386,16 @@ export class NativeFollowerCoordinator {
       offerDigest32:first.offerDigest32,bid,recovery:Object.freeze({wallet32:recovery.wallet32,graph32:recovery.graph32,checkpointDigest32:recovery.checkpointDigest32,msg4Receipt32:recovery.msg4Receipt32,depositWireDigest32:recovery.signedDeposit.wireDigest32}),deposit:Object.freeze({...deposit}),claim:Object.freeze({...credit,wireDigest32:effect.wireDigest32}),observedAt:observed,
       financialAuthority:false as const,stockReceiptVerified:false as const});
   }
-  suspendForeground():Promise<void>{if(this.#closing)return this.#closing;if(this.#suspension)return this.#suspension;this.#suspended=true;this.#claimCredit=null;this.#claimObservedAt=null;if(this.#phase==='completed')this.#phase='claim-submitted';
+  suspendForeground():Promise<void>{if(this.#closing)return this.#closing;if(this.#suspension)return this.#suspension;this.#suspended=true;this.#wakeLockWait?.();this.#claimCredit=null;this.#claimObservedAt=null;if(this.#phase==='completed')this.#phase='claim-submitted';
     for(const wire of this.#queued)wire.fill(0);this.#queued.length=0;this.#queuedBytes=0;
     const pending=Promise.allSettled([Promise.resolve().then(()=>this.#io.suspendForeground()),Promise.resolve().then(()=>this.stopListening()),...this.#jobs]).then(results=>{if(results.some(r=>r.status==='rejected'))return refuse('retirement');});
     this.#suspension=pending;this.#emit();return pending;
   }
-  async resumeForeground():Promise<void>{if(this.#closing)return refuse('closed');if(!this.#suspended)return refuse('phase');await this.#suspension;if(this.#busy||this.#jobs.size)return refuse('busy');this.#io.resumeForeground();this.#suspended=false;this.#suspension=undefined;this.#check();this.#emit();}
+  async resumeForeground():Promise<void>{if(this.#closing)return refuse('closed');if(!this.#suspended)return refuse('phase');await this.#suspension;if(this.#busy||this.#jobs.size)return refuse('busy');this.#io.resumeForeground();this.#suspended=false;this.#suspension=undefined;this.#check();this.#emit();
+    if(this.#waitingForLock) void this.#run(()=>this.#continueLockWait()).catch(()=>{this.#emit();});
+  }
   close():Promise<void>{if(this.#closing)return this.#closing;let resolve!:()=>void,reject!:(error:unknown)=>void;
-    this.#closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});this.#folder=undefined;this.#folderStatus='off';this.#closedFrom=this.#phase;this.#phase='closed';this.#removeForeground();this.#io.signal.removeEventListener('abort',this.#abort);
+    this.#closing=new Promise<void>((yes,no)=>{resolve=yes;reject=no;});this.#wakeLockWait?.();this.#folder=undefined;this.#folderStatus='off';this.#closedFrom=this.#phase;this.#phase='closed';this.#removeForeground();this.#io.signal.removeEventListener('abort',this.#abort);
     this.#inbox.close();for(const frame of this.#queued)frame.fill(0);this.#queued.length=0;
     for(const value of this.#acks.values())value.wire.fill(0);for(const value of this.#messages.values())value.wire.fill(0);for(const frames of this.#frames.values())for(const frame of frames)frame.wire.fill(0);
     this.#acks.clear();this.#messages.clear();this.#frames.clear();this.#emit();

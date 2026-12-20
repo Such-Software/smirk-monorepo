@@ -1,11 +1,14 @@
-import {closeWowProducerData,wowProducerProjection} from './closed-wow-installation-fixture.mjs';
+// The normal suite must exercise the shipped wallet. The companion test runs
+// the same cases in its own Node process with the legacy closed policy.
+const closedFixture = process.env.SMIRK_TEST_CLOSED_WOW === '1'
+  ? await import('./closed-wow-installation-fixture.mjs') : null;
 import {closedLedgerInstall} from '../../__tests__/ordinary-source-fixture';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-// Load the actual application graph only after the fixed closed-data hook is installed.
-const {initialize} = await import('@smirk/wasm');
+// The test-only policy, when requested, loads before the application graph.
+const {initializeWithArtifactDigest:initialize} = await import('@smirk/wasm');
 const {ensureSessionSecrets} = await import('../../../../extension/src/popup/session-signing');
 const {WalletKeystore,restoreUnlockedFromCache,serializeForSessionCache,reviveForSessionCache} = await import('../../keystore');
 const {generateMnemonicPhrase} = await import('../../hd');
@@ -28,7 +31,13 @@ function sourceFunction(...parts:string[]) {
   return function(this:unknown,...args:unknown[]){return compiled.call(this,privacySpendKind,...args);};
 }
 
-test('fixed producer data closes the actual module and rejects nonliteral or ambiguous input', context=>{
+test(closedFixture ? 'fixed producer data closes the actual module and rejects nonliteral or ambiguous input' : 'ordinary installation is enabled in the shipping graph', async context=>{
+  if (!closedFixture) {
+    const {WOW_SPEND_LEDGER_INSTALLATION_ENABLED} = await import('../wow-spend-ledger-policy');
+    assert.equal(WOW_SPEND_LEDGER_INSTALLATION_ENABLED, true);
+    return;
+  }
+  const {closeWowProducerData,wowProducerProjection} = closedFixture;
   const observed=wowProducerProjection();assert.ok(observed);assert.equal(observed.output,false);assert.equal(observed.otherBytesPreserved,true);
   context.diagnostic(JSON.stringify(observed));
   for(const literal of ['false','true']){const source='const before=1; const WOW_ORDINARY_OPERATION_PRODUCER_ENABLED='+literal+'; class Genuine {}';const result=closeWowProducerData(source);assert.equal(result.input,literal==='true');assert.equal(result.source,'const before=1; const WOW_ORDINARY_OPERATION_PRODUCER_ENABLED=false; class Genuine {}');}
@@ -160,13 +169,13 @@ function syntheticAbsence(systemLocks?: LockManager) {
     onversionchange: null,
     transaction: () => {
       let reads = 0;
-      const tx = { oncomplete: null as null | (() => void), onerror: null, onabort: null, objectStore: () => {
+      const tx = { durability:'strict', abort(){ queueMicrotask(()=>tx.onabort?.()); }, oncomplete: null as null | (() => void), onerror: null, onabort: null as null | (() => void), objectStore: () => {
         const read = (result: unknown) => {
           reads++;
           const request = { result: structuredClone(result), onsuccess: null as null | (() => void) };
           queueMicrotask(() => { request.onsuccess?.(); reads--; if (reads === 0) queueMicrotask(() => tx.oncomplete?.()); }); return request;
         };
-        return { get: () => read(existingRow), getKey: (key: string) => read(rowPresent ? key : undefined) };
+        return { get: () => read(existingRow), getKey: (key: string) => read(rowPresent ? key : undefined), put: (value: unknown) => { existingRow = structuredClone(value); rowPresent = true; } };
       } }; return tx;
     },
   };
@@ -186,11 +195,26 @@ function syntheticAbsence(systemLocks?: LockManager) {
   return { existing: (row: unknown) => { existingRow = row; rowPresent = true; }, probes: () => dbProbes, created: () => created, held: () => held,
     restore: () => { for (const key of ['navigator', 'indexedDB'] as const) { const descriptor = originals[key]; if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); } } };
 }
+async function activeFixture(env: ReturnType<typeof syntheticAbsence>) {
+  if (closedFixture) return fixture();
+  const f = await fixture(persistentFixtureStorage());
+  const codec = await f.owner.captureWowLedgerCodec(f.wallet);
+  const state = {...snapshot(), namespace: codec.namespace};
+  env.existing(codec.seal(state));
+  await f.storage.set(wowLedgerLatchKey(f.wallet.fingerprint), {schema:1, fingerprint:f.wallet.fingerprint, namespace:codec.namespace, genesis:state.genesis, state:'Enrolled'});
+  return f;
+}
+
 test('legacy admission requires positive terminal IDB absence and binds the exact SDK route epoch', async () => {
   const env = syntheticAbsence(), { owner, wallet, storage } = await fixture();
   const original = chainProviders.lws('wow');
   try {
     await writeBackendConfig(storage, { url: api.getBaseUrl(), apiStyle: api.getWalletApiStyle(), chosenAt: Date.now() });
+    if (!closedFixture) {
+      await assert.rejects(owner.beginWowSpend(wallet), e => e instanceof WowLedgerRefusal && e.cause === 'ledger_enrollment_required');
+      assert.equal(env.held(), 0);
+      return;
+    }
     const admission = await owner.beginWowSpend(wallet);
     assert.equal(admission.mode, 'legacy'); assert.ok(env.probes() > 0); assert.equal(env.created(), 0); assert.ok(env.held() > 0);
     admission.assertLegacySpend(); assertWowSpendAdmission(admission, wallet);
@@ -302,7 +326,7 @@ test('a present undefined IDB value is malformed storage, not evidence of an abs
 });
 
 test('observer retirement failure still drains database and both admission locks', async t => {
-  const env = syntheticAbsence(), { owner, wallet, storage } = await fixture();
+  const env = syntheticAbsence(), { owner, wallet, storage } = await activeFixture(env);
   const subscribe = storage.subscribe.bind(storage);
   t.mock.method(storage, 'subscribe', (listener: (key: string) => void) => {
     const stop = subscribe(listener);
@@ -322,17 +346,28 @@ test('observer retirement failure still drains database and both admission locks
   } finally { await owner.lock(); env.restore(); }
 });
 
-test('new ordinary producers stay closed before plan getters, custody extraction or storage writes', async () => {
+test(closedFixture ? 'new ordinary producers stay closed before plan getters, custody extraction or storage writes' : 'shipped ordinary producer reopens an actual held unsigned payment', async () => {
+  await initialize(await readFile(new URL('../../../../../crates/smirk-wasm/pkg/smirk_wasm_bg.wasm',import.meta.url)));
   const env = syntheticAbsence(), { owner, wallet, storage } = await fixture(persistentFixtureStorage());
   try {
     await writeBackendConfig(storage, { url: api.getBaseUrl(), apiStyle: api.getWalletApiStyle(), chosenAt: Date.now() });
     const codec = await owner.captureWowLedgerCodec(wallet), state = { ...snapshot([record()]), namespace: codec.namespace };
+    // A retired session on this same backend may have a legacy identity digest.
+    Object.assign(state.operations[0]!.authorityHistory[0]!, {url: api.getBaseUrl(), dialect: api.getWalletApiStyle()});
     env.existing(codec.seal(state));
     await storage.set(wowLedgerLatchKey(wallet.fingerprint), { schema: 1, fingerprint: wallet.fingerprint, namespace: codec.namespace, genesis: state.genesis, state: 'Enrolled' });
     const admission = await owner.beginWowSpend(wallet), gate = WalletKeystore.wowSpendGateFor(wallet); let observed = false;
     const inaccessiblePlan = new Proxy({} as WowSpendPlan, { get() { observed = true; throw new Error('Public test getter'); }, ownKeys() { observed = true; return []; } });
     const ref = Object.freeze({ type: 'wow-spend-operation' as const, operation32: h('operation') });
     try {
+      if (!closedFixture) {
+        const [held] = gate.listOrdinaryRecovery(admission);
+        assert.equal(held?.phase, 'Reserved');
+        assert.equal(held?.operation32, ref.operation32);
+        await gate.releaseUnsignedOrdinary(admission, held!);
+        assert.deepEqual(gate.listOrdinaryRecovery(admission), []);
+        return;
+      }
       for (const action of [() => gate.listOrdinaryRecovery(admission), () => gate.reserveOrdinary(admission, inaccessiblePlan), () => gate.resumeOrdinary(admission, h('operation')),
         () => gate.prepareAndSignExact(admission, ref), () => gate.releaseBeforePreparation(admission, ref), () => gate.releaseInterruptedPreparation(admission, ref),
         () => gate.broadcastSignedOnce(admission, ref), () => gate.reconcileSignedAttempt(admission, ref),
@@ -414,7 +449,7 @@ test('slow ordinary fee review replans at most once with identical tender and no
   const refresh = await c1Private('refreshObservedOrdinary', { observeOrdinaryInclusion: () => assert.fail('unexpected confirmation read') });
   const terms = await c1Private('ordinaryReviewTerms', {});
   for (const asset of ['wow', 'xmr'] as const) {
-    for (const scenario of ['unchanged', 'almost-expired', 'fee', 'amount', 'input', 'source', 'cancel', 'replan-expired', 'commit-unknown'] as const) {
+    for (const scenario of ['unchanged', 'sweep', 'almost-expired', 'fee', 'amount', 'input', 'source', 'cancel', 'replan-expired', 'commit-unknown'] as const) {
       const events: string[] = [], wallet = {}, cancellation = new AbortController();
       const first = { close: async () => { events.push('close original'); } };
       const renewed = { close: async () => { events.push('close renewed'); } };
@@ -431,8 +466,8 @@ test('slow ordinary fee review replans at most once with identical tender and no
           events.push('plan');
           if (lease === session) return original;
           elapsed = 61_000;
-          return { ...original, maxFee: scenario === 'fee' ? '11' : original.maxFee,
-            recipient: { ...original.recipient, amount: scenario === 'amount' ? '2000' : original.recipient.amount },
+          return { ...original, maxFee: scenario === 'fee' ? '11' : scenario === 'sweep' ? '5001' : original.maxFee,
+            recipient: { ...original.recipient, amount: scenario === 'amount' ? '2000' : scenario === 'sweep' ? '8999' : original.recipient.amount },
             inputs: original.inputs.map(input => ({ ...input, keyImage32: scenario === 'input' ? 'bc'.repeat(32) : input.keyImage32,
               ring: [...input.ring].reverse() })) };
         }, terms, fail, unresolved, refresh, WOW_LEDGER_MAX_OPERATIONS);
@@ -443,20 +478,21 @@ test('slow ordinary fee review replans at most once with identical tender and no
         assert.equal(owner, wallet); assert.equal(signal, cancellation.signal);
         events.push('enter renewed'); return renewed;
       };
-      probe.reserveOrdinary = (admission: unknown) => {
+      probe.reserveOrdinary = (admission: unknown, reservedPlan: unknown) => {
+        if (scenario === 'sweep') assert.equal(reservedPlan, original);
         assert.equal(admission, renewed);
         events.push('reserve');
         return { reference: {}, committed: scenario === 'commit-unknown'
           ? Promise.reject(new WowLedgerRefusal('database_write_unknown')) : Promise.resolve({ phase: 'Reserved' }) };
       };
-      const pending = probe.reserveOrdinaryWalletSend(first, { recipient: 'WW', amountAtomic: '1000', sweep: false,
+      const pending = probe.reserveOrdinaryWalletSend(first, { recipient: 'WW', amountAtomic: '1000', sweep: scenario === 'sweep',
         excludedKeyImages: new Set(), authorizeFee: async () => {
           events.push('review');
           elapsed = scenario === 'almost-expired' ? 29_000 : 31_000;
           if (scenario === 'cancel') cancellation.abort();
           return () => { events.push('consume'); };
         } });
-      if (scenario === 'unchanged' || scenario === 'almost-expired') {
+      if (scenario === 'unchanged' || scenario === 'sweep' || scenario === 'almost-expired') {
         assert.equal((await pending).admission, renewed);
         assert.deepEqual(events, ['plan', 'review', 'close original', 'enter renewed', 'plan', 'consume', 'reserve']);
         continue;
@@ -956,7 +992,7 @@ test('actual read-only snapshot body joins failed retirement and retains a falsy
 });
 
 test('external cancellation revokes the genuine WOW admission and releases its locks', async () => {
-  const env=syntheticAbsence(),{owner,wallet,storage}=await fixture(),controller=new AbortController();
+  const env=syntheticAbsence(),{owner,wallet,storage}=await activeFixture(env),controller=new AbortController();
   try {
     await writeBackendConfig(storage,{url:api.getBaseUrl(),apiStyle:api.getWalletApiStyle(),chosenAt:Date.now()});
     const admission=await owner.beginWowSpend(wallet,controller.signal);admission.assertCurrent();controller.abort();
@@ -1062,7 +1098,7 @@ test('a full retained ledger still permits reopening its original signed row', a
   const gate=new Gate();gate.asset='wow';gate.operationSession=()=>session;assert.equal((await gate.resumeOrdinary({},row.id32)).id,row.id32);assert.equal(writes,0);
 });
 test('WOW owner revokes when the selected evidence, history or underlying request method changes', async t => {
-  const env=syntheticAbsence(),{owner,wallet,storage}=await fixture();
+  const env=syntheticAbsence(),{owner,wallet,storage}=await activeFixture(env);
   try {
     await writeBackendConfig(storage,{url:api.getBaseUrl(),apiStyle:api.getWalletApiStyle(),chosenAt:Date.now()});
     for(const name of ['getWowEvidence','getLwsHistory','request'] as const){
@@ -1263,7 +1299,7 @@ test('actual WOW capacity owner persists all released history atomically, withho
 });
 
 
-test('WOW owner archives only positively revalidated submitted wire and retains historical exclusions after a reorg',async()=>{
+for (const result of ['submitted','unknown'] as const) test(`WOW owner archives only revalidated ${result} wire and retains exclusions after a reorg`,async()=>{
  const records=await import('../wow-spend-ledger-record'),owner=new WalletKeystore(new InMemoryStorage()),wallet=await owner.createWallet({mnemonic:generateMnemonicPhrase(),password:randomBytes(24).toString('hex')});
  try{
   const codec=await owner.captureWowLedgerCodec(wallet),recipe=new TextEncoder().encode('public inert recipe'),wire=new TextEncoder().encode('public inert exact wire');
@@ -1271,7 +1307,7 @@ test('WOW owner archives only positively revalidated submitted wire and retains 
    const base=record(),p={...base.plan,inputs:base.plan.inputs.map(input=>({...input,keyImage32:h(image)}))},preparation={algorithm32:p.algorithm32,completeContext32:h('complete-'+id),digest32:wowSpendPreparationDigest(recipe),recipeHex:Buffer.from(recipe).toString('hex'),feeAtoms:'500',keyImages:[h(image)],unsignedDigest32:h('unsigned-'+id)};
    return {...base,id32:h(id),plan:p,planDigest32:wowSpendPlanDigest(p),phase:'Signed',preparation,signed:{wireHex:Buffer.from(wire).toString('hex'),txid:h('tx-'+id),wireDigest32:wowLedgerDigest(wire),preparationDigest32:preparation.digest32,attempts:[{id32:h('attempt-'+id),wireDigest32:wowLedgerDigest(wire),authority:base.authorityHistory[0]!,state}]}};
   };
-  const submitted=signedRow('submitted-row','spent-key','submitted'),unknown=signedRow('unknown-row','unknown-key','unknown');
+  const submitted=signedRow('submitted-row','spent-key',result),unknown=signedRow('unknown-row','unknown-key','unknown');
   const initial=validateWowLedgerSnapshot({schema:2,namespace:codec.namespace,genesis:h('signed-genesis'),revision:1,fence:h('signed-fence'),operations:[submitted,unknown]},codec.namespace);
   let stored=codec.seal(initial),observations=0,writes=0;
   const session:any={current(){},snapshot:initial,envelope:stored,codec,wallet,confirmedOrdinary:new Set(),excluded:new Set(),database:{async compareReplace(_namespace:string,expected:any,next:any){assert.deepEqual(expected,stored);stored=next;writes++;},async read(){return stored;}}};

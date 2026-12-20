@@ -121,6 +121,7 @@ impl InitialActiveFollowerPolicy {
         offer:[u8;32],fees:(u64,u64))->Result<Self> {
         if intent.active.is_some() || backend==[0;32] || session==[0;32] || generation==0
             || offer==[0;32] || fees.0==0 || fees.1==0 {return Err(Error("initial active follower identity differs"));}
+        crate::basicswap::ltc_graph::FeeRate::for_new_swap(fees.0, intent.terms.amount_from)?;
         let original_intent=intent.prototype_commitment();
         let mut h=Sha256::new();h.update(b"Smirk/native-follower/initial-active-policy/v1\0");
         for bytes in [original_intent,backend,session,offer] {h.update(bytes);}

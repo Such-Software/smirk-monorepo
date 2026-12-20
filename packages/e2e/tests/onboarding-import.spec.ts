@@ -1,3 +1,4 @@
+import { fillImportPages, continueSavedScans } from '../fixtures/import-restore.mjs';
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/extension.js';
 import { importAndUnlock } from '../fixtures/onboard.js';
@@ -34,10 +35,11 @@ test('import wallet → authenticate → real balances from the backend', async 
 
   // seed words
   const words = MNEMONIC!.split(/\s+/);
-  for (let i = 0; i < words.length; i++) {
+  await fillImportPages(page, words.length, async (i) => {
     await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i]!);
-  }
+  });
   await page.getByTestId('onboarding-import-continue').click();
+  await continueSavedScans(page);
 
   // password → submit (runs bootstrap-auth in the offscreen doc → /auth/extension)
   // Both fields mask what is typed.

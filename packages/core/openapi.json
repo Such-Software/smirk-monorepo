@@ -1318,7 +1318,7 @@
           "tips"
         ],
         "summary": "Report the caller's broadcast sweep. RECORD, not settle: the tip stays\n`claiming` and the reconciler settles it to `claimed` only once the chain\nbears the sweep out at depth.",
-        "description": "BTC/LTC and Grin keep the 45b0143 rule: the first txid recorded on the tip\nrow stands (first-recorder-wins), and a later different one is answered\nwith the recorded one.\n\nXMR/WOW settle ONLY on a key-image proof (see [`SweepKeyImage`]) for one of\nthe tip's funding outputs whose key image the daemon shows spent by the\nreported, mined transaction. Any signed-in caller may report, the current\nclaimer or not, and each keeps one report per tip beside everyone else's.\nEvery report is kept and answered the same way, `{sweep_txid: <the txid\njust reported>, status}`: whether it carries a proof, whether the proof is\nfor a tip output, and whether the transaction touched the tip never change\nthe answer, so it is no oracle for finding the tip's outputs. A report\nwithout a proof (all v0.3.0 sends) settles nothing; its claimer's v0.3.1\nproves it by reporting the same transaction with its key images.\n\nA key-image proof that does not verify for this tip is a 400, as is a tip\nthat is not being claimed.",
+        "description": "BTC/LTC retain the first txid as a hint. Grin accepts one kernel per\nreporter and checks the voucher input and kernel against the same block.\n\nXMR/WOW settle ONLY on a key-image proof (see [`SweepKeyImage`]) for one of\nthe tip's funding outputs whose key image the daemon shows spent by the\nreported, mined transaction. Any signed-in caller may report, the current\nclaimer or not, and each keeps one report per tip beside everyone else's.\nEvery report is kept and answered the same way, `{sweep_txid: <the txid\njust reported>, status}`: whether it carries a proof, whether the proof is\nfor a tip output, and whether the transaction touched the tip never change\nthe answer, so it is no oracle for finding the tip's outputs. A report\nwithout a proof (all v0.3.0 sends) settles nothing; its claimer's v0.3.1\nproves it by reporting the same transaction with its key images.\n\nA key-image proof that does not verify for this tip is a 400, as is a tip\nthat is not being claimed.",
         "operationId": "confirm_sweep",
         "parameters": [
           {
@@ -1661,6 +1661,50 @@
         ]
       }
     },
+    "/wallet/eigenswap/bitcoin_graph": {
+      "post": {
+        "tags": [
+          "btc_ltc"
+        ],
+        "operationId": "bitcoin_graph",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BitcoinGraphRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
     "/wallet/eigenswap/chains": {
       "get": {
         "tags": [
@@ -1668,6 +1712,17 @@
         ],
         "summary": "Identity read directly from the wallet's configured Bitcoin and Monero nodes.",
         "operationId": "eigen_chains",
+        "parameters": [
+          {
+            "name": "setup",
+            "in": "query",
+            "description": "Check settlement support before funding",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "",
@@ -1748,6 +1803,92 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/MoneroSweep"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": ""
+          },
+          "401": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/wallet/eigenswap/monitor_token": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Exchange a full, revocable wallet session for a limited settlement bearer.\nA new exchange needs a full wallet session. There is no refresh credential.",
+        "operationId": "monitor_token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MonitorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorToken"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": ""
+          },
+          "403": {
+            "description": ""
+          }
+        },
+        "security": [
+          {
+            "bearer_auth": []
+          }
+        ]
+      }
+    },
+    "/wallet/eigenswap/ringct_distribution": {
+      "post": {
+        "tags": [
+          "xmr_wow"
+        ],
+        "operationId": "ringct_distribution",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RingctDistributionRequest"
               }
             }
           },
@@ -3872,6 +4013,21 @@
           }
         }
       },
+      "BitcoinGraphRequest": {
+        "type": "object",
+        "required": [
+          "txids"
+        ],
+        "properties": {
+          "txids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
       "BitcoinHeaderRequest": {
         "type": "object",
         "required": [
@@ -4505,6 +4661,22 @@
           },
           "monero_nettype": {
             "type": "string"
+          },
+          "monitor_api": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "settlement_api": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
           }
         }
       },
@@ -4666,7 +4838,7 @@
           "reverted",
           "finalized",
           "failed",
-          "nonce_used"
+          "receipt_missing"
         ]
       },
       "EthSubmitted": {
@@ -4757,7 +4929,7 @@
           },
           "signature": {
             "type": "string",
-            "description": "BIP-137 base64 signature of `smirk-auth-{signed_timestamp}` under the\nSUBMITTED (new) BTC key. Proves control of the key in `keys`."
+            "description": "`v2:<64 lowercase hex nonce>:<base64 BIP-137 signature>` under the\nsubmitted BTC key. Sign `smirk-auth-login-v2|` followed by lowercase\nhex SHA256 of compact UTF-8 JSON [public_api_url without trailing slash,\nsigned_timestamp, nonce, seed_fingerprint or null, ordered keys].\nEach key is [asset, public_key, public_spend_key or null]."
           },
           "signed_timestamp": {
             "type": "integer",
@@ -5957,6 +6129,27 @@
           }
         },
         "additionalProperties": false
+      },
+      "MonitorRequest": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "MonitorToken": {
+        "type": "object",
+        "required": [
+          "access_token",
+          "expires_at"
+        ],
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Unix seconds, at most seven days and never beyond the parent session."
+          }
+        }
       },
       "MultiActivityResponse": {
         "type": "object",
@@ -7405,6 +7598,20 @@
           "view_key": {
             "type": "string",
             "description": "The private view key is forwarded to the selected scanner to read its origin."
+          }
+        },
+        "additionalProperties": false
+      },
+      "RingctDistributionRequest": {
+        "type": "object",
+        "required": [
+          "to"
+        ],
+        "properties": {
+          "to": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
           }
         },
         "additionalProperties": false

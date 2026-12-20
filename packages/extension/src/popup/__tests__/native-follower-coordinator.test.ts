@@ -302,3 +302,20 @@ test('live funded follower drops an unrelated native preview then prepares the c
  assert.equal(f.coordinator.view().phase,'claim-ready');assert.equal(f.calls.dispatchClaim,undefined);
  await f.coordinator.close();
 });
+
+test('switching windows pauses the confirmation wait and resumes without retaining the peer message twice',async()=>{
+ const f=fixture();await accepted(f);f.deliver(f.frame('msg4').wire);
+ const digest=f.coordinator.view().messages.find(row=>row.stage==='lock')!.digest32;
+ let reads=0;
+ f.io.readLtc=async()=>++reads===1?'{"tip":{"height":"100"},"lock":null}':'{"tip":{"height":"101"},"lock":{"inclusion":{"height":"95"}}}';
+ const started=Promise.withResolvers<void>();
+ const completed=Promise.withResolvers<void>();
+ f.coordinator.subscribe(view=>{if(view.lockWait)started.resolve();if(view.phase==='lock-retained')completed.resolve();});
+ const pending=f.coordinator.retainLock(digest);
+ await started.promise;
+ await f.coordinator.suspendForeground();await pending;
+ assert.equal(f.coordinator.view().foregroundSuspended,true);
+ await f.coordinator.resumeForeground();await completed.promise;
+ assert.equal(reads,2);
+ await f.coordinator.close();
+});

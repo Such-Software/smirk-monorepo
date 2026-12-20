@@ -63,3 +63,17 @@ test('leader opening binds the reviewed destination and runtime to the recovery 
     }
   }
 });
+
+test('leader accepts all default relays and enforces the shared maximum', async () => {
+  const { BASICSWAP_DEFAULT_RELAYS, BASICSWAP_MAX_RELAYS } = await import('../relay-presets');
+  const source = await readFile(new URL('../protocol-bridge-host.ts', import.meta.url), 'utf8');
+  const file = ts.createSourceFile('bridge.ts', source, ts.ScriptTarget.Latest, true);
+  const fn = file.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === 'settlementRelaySnapshot');
+  assert.ok(fn);
+  const snapshot = new Function('BASICSWAP_MAX_RELAYS', 'refused',
+    ts.transpile(fn.getText(file), { target: ts.ScriptTarget.ES2022 }) + ';return settlementRelaySnapshot;'
+  )(BASICSWAP_MAX_RELAYS, () => Error('refused'));
+  assert.deepEqual(snapshot(BASICSWAP_DEFAULT_RELAYS), BASICSWAP_DEFAULT_RELAYS);
+  assert.throws(() => snapshot([...BASICSWAP_DEFAULT_RELAYS, 'wss://extra.invalid/']));
+  assert.throws(() => snapshot([BASICSWAP_DEFAULT_RELAYS[0], BASICSWAP_DEFAULT_RELAYS[0]]));
+});

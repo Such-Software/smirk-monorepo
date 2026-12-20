@@ -1,8 +1,9 @@
 /**
- * Page-context bootstrap. Runs in EVERY page the user visits (via
+ * Chromium page-context bootstrap. Runs on enabled pages (via
  * the content-script-relayed inject), defines `window.smirk`, and
  * wires its transport to `window.postMessage`.
  *
+ * Firefox uses src/content/firefox-provider.ts to keep its UUID private.
  * **Why this file is separate from the content script.** Content
  * scripts run in an isolated world: they share the page's DOM but
  * NOT its `window` object. To expose `window.smirk` to page-side

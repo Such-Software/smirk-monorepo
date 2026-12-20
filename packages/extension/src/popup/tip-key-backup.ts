@@ -382,3 +382,17 @@ export async function getTipKeyBackup(
     throw new TipKeyBackupReadError();
   }
 }
+
+/** Before dedicated voucher proofs, seed scans also found unclaimed tips.
+ * Read only public commitments and fail closed if the backup store is unavailable. */
+export async function grinVoucherCommitments(): Promise<Set<string>> {
+  const records = await chrome.storage.local.get(null);
+  const commitments = new Set<string>();
+  for (const [key, record] of Object.entries(records)) {
+    if (!key.startsWith(STORAGE_PREFIX)) continue;
+    const backup = record as Partial<TipKeyBackup> | null;
+    if (backup?.asset === 'grin' && typeof backup.tipAddress === 'string')
+      commitments.add(backup.tipAddress.toLowerCase());
+  }
+  return commitments;
+}

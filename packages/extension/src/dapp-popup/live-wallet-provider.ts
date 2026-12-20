@@ -26,6 +26,8 @@
  * and approval.
  */
 
+import { ensureWasmInit } from '../popup/wasm-init';
+import { grinKeySource, grinSlatepackAddress } from '../popup/session-signing';
 import { bytesToHex } from '@noble/hashes/utils';
 import { api, deriveNostrIdentity, type UnlockedWallet } from '@smirk/core';
 import {
@@ -77,7 +79,11 @@ export function createLiveWalletProvider(
       const wallet = getWallet();
       if (!wallet) return emptyAddresses();
       const out = emptyAddresses();
-      for (const a of assets) out[a] = wallet.addresses[a];
+      if (assets.includes('grin') && !wallet.sessionSecrets?.grin) {
+        await ensureWasmInit();
+        if (getWallet() !== wallet) return emptyAddresses();
+      }
+      for (const a of assets) out[a] = a === 'grin' ? grinSlatepackAddress(grinKeySource(wallet)) : wallet.addresses[a];
       return out;
     },
 

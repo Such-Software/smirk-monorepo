@@ -18,6 +18,7 @@ export async function grinChainStatus(
   const { kernel_height: height, tip_height: tip } = observation;
   if (height === null) return entry.lastMinedHeight !== undefined
     ? 'Previously mined at block ' + entry.lastMinedHeight + ' · inclusion no longer verified'
+    : observation.search_start_height > 0 ? 'Confirmation unknown · only recent blocks checked'
     : 'No kernel found in blocks ' + observation.search_start_height + '–' + tip;
   if (!Number.isSafeInteger(height) || height < 0 || height > tip || (height < observation.search_start_height && height !== entry.lastMinedHeight) || !Number.isSafeInteger(tip - height + 1))
     return 'Confirmation unavailable';

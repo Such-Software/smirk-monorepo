@@ -735,6 +735,7 @@ async fn fetch(
 mod eigen_backend;
 mod eigen_bitcoin;
 mod eigen_monero;
+mod eigen_monitor;
 mod eigen_runtime;
 mod eigen_chains;
 mod eigen_setup;

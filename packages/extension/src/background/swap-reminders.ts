@@ -107,6 +107,7 @@ export function installSwapReminders():void {
    respond({ok:false,cause:error instanceof Error&&known.has(error.message)?error.message:'Reminder storage or browser operation failed; its status is unknown.'});
   });return true;
  });
- // Restart never labels an old snapshot fresh. It requests explicit reconciliation.
- void owner.poll(true).catch(()=>{});
+ // MV3 creates a new worker for normal alarm delivery. Only an actual
+ // browser restart requires explicit reconciliation of an old snapshot.
+ chrome.runtime.onStartup.addListener(()=>{void owner.poll(true).catch(()=>{});});
 }

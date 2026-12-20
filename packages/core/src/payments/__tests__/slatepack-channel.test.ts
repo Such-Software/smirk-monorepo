@@ -68,7 +68,7 @@ test('nostr channel: deliver → recipient inbox shows a to-sign offer', async (
   assert.equal(inbox[0]!.slatepack, 'S1_ARMORED');
   assert.equal(inbox[0]!.counterpartyRef, alice.pubkeyHex);
   // Alice (the sender) sees nothing pending: the offer isn't addressed to her.
-  assert.equal((await aliceCh.inbox()).length, 0);
+  assert.equal((await aliceCh.inbox(async () => bob.pubkeyHex)).length, 0);
 });
 
 test('nostr channel: respond → original sender inbox shows to-finalize', async () => {
@@ -83,7 +83,7 @@ test('nostr channel: respond → original sender inbox shows to-finalize', async
   // Bob responds to alice (counterpartyRef from his inbox item).
   await bobCh.respond(SLATE, 'S2_ARMORED', bobInbox[0]!.counterpartyRef);
 
-  const aliceInbox = await aliceCh.inbox();
+  const aliceInbox = await aliceCh.inbox(async () => bob.pubkeyHex);
   assert.equal(aliceInbox.length, 1);
   assert.equal(aliceInbox[0]!.stage, 'to-finalize');
   assert.equal(aliceInbox[0]!.slatepack, 'S2_ARMORED');
@@ -101,14 +101,14 @@ test('nostr channel: settle retires the slateId on BOTH the recipient and the se
   await aliceCh.deliver({ slateId: SLATE, slatepack: 'S1', amountNanogrin: 1, recipientPubkeyHex: bob.pubkeyHex });
   const bobInbox = await bobCh.inbox();
   await bobCh.respond(SLATE, 'S2', bobInbox[0]!.counterpartyRef);
-  assert.equal((await aliceCh.inbox()).length, 1, 'alice has a to-finalize before settle');
+  assert.equal((await aliceCh.inbox(async () => bob.pubkeyHex)).length, 1, 'alice has a to-finalize before settle');
 
   // Alice broadcasts and settles (addressed to bob). Without self-addressing,
   // alice's own inbox would still resolve the slateId to to-finalize forever.
   await aliceCh.settle(SLATE, bob.pubkeyHex);
 
   assert.equal((await bobCh.inbox()).length, 0, 'recipient inbox retired');
-  assert.equal((await aliceCh.inbox()).length, 0, 'sender inbox retired via self-addressed finalize');
+  assert.equal((await aliceCh.inbox(async () => bob.pubkeyHex)).length, 0, 'sender inbox retired via self-addressed finalize');
 });
 
 test('nostr channel: cancel retires the slateId from the recipient inbox', async () => {
@@ -286,4 +286,18 @@ test('scoped nostr stalled lookup has a finite deadline', async () => {
   await assert.rejects(channel.settle(SLATE, generateBurnerIdentity().pubkeyHex, undefined,
     { signal: new AbortController().signal, timeoutMs: 10, maxResponseBytes: 1024 }));
   assert.equal(relay.events.length, 0);
+});
+
+test('only the saved peer can supply a response or supersede it', async () => {
+  const relay = fakeRelay();
+  const sender = generateBurnerIdentity();
+  const peer = generateBurnerIdentity();
+  const inbox = new NostrGiftwrapChannel(relay.ioFor(sender));
+  await new NostrGiftwrapChannel(relay.ioFor(peer)).respond(SLATE, 'saved', sender.pubkeyHex);
+  assert.deepEqual(await inbox.inbox(), []);
+  const other = new NostrGiftwrapChannel(relay.ioFor(generateBurnerIdentity()));
+  await other.respond(SLATE, 'other', sender.pubkeyHex);
+  await other.cancel(SLATE, sender.pubkeyHex);
+  const items = await inbox.inbox(async id => id === SLATE ? peer.pubkeyHex : undefined);
+  assert.deepEqual(items.map(item => item.slatepack), ['saved']);
 });

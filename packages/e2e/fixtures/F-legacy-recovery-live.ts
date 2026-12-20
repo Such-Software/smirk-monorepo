@@ -28,6 +28,7 @@
  * txid, and whether an old-server sign-in created a new account (`is_new`).
  */
 
+import { fillImportPages, continueSavedScans } from './import-restore.mjs';
 import { chromium, expect, type BrowserContext, type Locator, type Page, type Response } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -204,8 +205,11 @@ async function importWallet(page: Page, extensionId: string, words: string[], pa
   await page.goto(`chrome-extension://${extensionId}/popup.html`, { timeout: ACTION_TIMEOUT_MS });
   await page.getByTestId('onboarding-import-btn').click();
   await page.getByTestId('onboarding-import-warning-continue').click();
-  for (let i = 0; i < words.length; i++) await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i] ?? '');
+  await fillImportPages(page, words.length, async (i) => {
+    await page.getByTestId(`onboarding-import-word-${i}`).fill(words[i] ?? '');
+  });
   await page.getByTestId('onboarding-import-continue').click();
+  await continueSavedScans(page);
   // The wizard fails closed until the backend's sign-up requirements resolve:
   // the press is refused (the password step stays, with a message), the wizard
   // re-reads the capabilities, and the next press proceeds. Retry only that

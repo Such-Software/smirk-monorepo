@@ -541,10 +541,18 @@ pub(super) fn test_cold_snapshot(
 
 /// Nonserializable, current original-owner prerequisite. Historical data cannot create it.
 #[cfg(feature="basicswap-owned-follower-recovery")]
-pub(super) struct FreshLtcProof { pub(super) target:Target,pub(super) binding:[u8;32],pub(super) anchor:LtcAnchor,pub(super) recovery_supported:bool,pub(super) raw:String,until:u64,pub(super) checked:u64,pair:crate::basicswap::chain_pair::ChainPair }
+pub(super) struct FreshLtcProof { pub(super) target:Target,pub(super) binding:[u8;32],pub(super) anchor:LtcAnchor,pub(super) recovery_supported:bool,pub(super) raw:String,until:u64,tip_mtp:u64,maturity:u64,pub(super) checked:u64,pair:crate::basicswap::chain_pair::ChainPair }
 #[cfg(feature="basicswap-owned-follower-recovery")]
 impl FreshLtcProof {
-    pub(super) fn check(&self,now:u64)->Result<()>{if now<self.checked || now.checked_add(completion_budget_seconds(self.pair)).ok_or(Failure::Clock)?>=self.until{Err(Failure::Clock)}else{Ok(())}}
+    pub(super) fn check(&self, now: u64) -> Result<()> {
+        if now < self.checked || now.checked_add(completion_budget_seconds(self.pair)).ok_or(Failure::Clock)? >= self.until {
+            return Err(Failure::Clock);
+        }
+        // Only a live funding decision consumes the wall clock. Historical proof
+        // validation on restore continues to check the saved chain evidence.
+        remaining_window(self.tip_mtp, now, self.maturity, minimum_funding_csv_seconds(self.pair))?;
+        Ok(())
+    }
 }
 #[cfg(feature="basicswap-owned-follower-recovery")]
 pub(super) fn recheck(state:&state_refund_bundle::State,original:&admission::AdmittedPreBid,raw:&str,now:u64)->Result<FreshLtcProof>{
@@ -558,7 +566,9 @@ pub(super) fn recheck_at_anchor(state:&state_refund_bundle::State,original:&admi
     if prior.source!=saved.source || prior.height<saved.tip_height{return Err(Failure::Identity);}
     let checked=StoredLtcLockEvidence::checked_with_prior(state,original,raw,now,Some(prior))?;
     let (source,_,_)=inspect_ltc_source(raw.as_bytes(),Some(prior))?;let recovery_supported=source.refund_spend.is_some() && source.swipe.is_some();
-    Ok(FreshLtcProof{target:checked.target,binding:checked.binding,anchor:LtcAnchor{height:checked.tip_height,hash:checked.tip_hash,source:checked.source},recovery_supported,raw:raw.to_owned(),until:checked.valid_until,checked:now,pair:original.chain_pair()})
+    let delay = csv_seconds(bitcoin::Sequence::from_consensus(checked.target.sequence))?;
+    let maturity = checked.lock_birth_previous_mtp.checked_add(delay).ok_or(Failure::Clock)?;
+    Ok(FreshLtcProof{tip_mtp:checked.tip_mtp,maturity,target:checked.target,binding:checked.binding,anchor:LtcAnchor{height:checked.tip_height,hash:checked.tip_hash,source:checked.source},recovery_supported,raw:raw.to_owned(),until:checked.valid_until,checked:now,pair:original.chain_pair()})
 }
 #[cfg(feature="basicswap-owned-follower-recovery")]
 pub(super) async fn fresh<S:AsyncFencedStore,C:LiveContext,R:CryptoRngCore>(a:&Authority<S,C,R>,e:&mut Engine<R>,raw:&str)->Result<PublicResult>{
