@@ -13,6 +13,11 @@ const quote = {makerPeer:'maker', priceSatPerXmr:'300000', minSat:'10000', maxSa
 test('setup distinguishes connection, funding and possible input proof disclosure without promising a safe retry', () => {
   assert.match(quoteError('eigen-connect-failed'), /connect.*Tor/);
   assert.match(quoteError('eigen-quote-failed'), /Connected.*no quote/);
+  assert.match(setupError('tor-not-ready'), /Wait for Tor/);
+  assert.match(setupError('eigen-chain-source-unavailable'), /wallet server/);
+  assert.match(setupError('eigen-chain-profile-mismatch'), /network/);
+  assert.match(setupError('eigenswap-setup-id-unavailable'), /swap ID/);
+  assert.match(setupError('eigen-invalid-order'), /No input proofs/);
   for (const reason of ['price', 'fees', 'expired', 'stream', 'validation']) {
     assert.match(setupError('eigen-setup-' + reason), /no input proofs|before input proofs/i);
   }

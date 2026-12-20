@@ -23,6 +23,7 @@ export function installEigenQuoteReader(reader: QuoteReader): void {
 export function hasEigenQuotes() { return !!desktopReader; }
 
 export function quoteError(error: unknown): string {
+  if (error === 'tor-not-ready') return 'Wait for Tor to connect before checking the maker.';
   if (error === 'eigen-connect-failed') return 'Could not connect to the maker over Tor. Check again later.';
   if (error === 'eigen-quote-failed') return 'Connected to the maker, but no quote came back.';
   if (error === 'tor-off' || error === 'eigen-tor-unavailable') return 'Turn on Tor in Settings to check this quote.';
@@ -39,7 +40,15 @@ export function setupError(cause: unknown): string {
     case 'eigen-quote-failed':
     case 'eigen-quote-busy':
     case 'eigen-tor-unavailable':
+    case 'tor-not-ready':
     case 'tor-off': return quoteError(cause);
+    case 'eigen-chain-source-unavailable': return 'Could not verify the wallet server’s chains. Check the server and Tor.';
+    case 'eigen-chain-profile-mismatch': return 'The server’s chains could not be verified for this network.';
+    case 'backend-changed':
+    case 'no-canonical-backend': return 'Check the selected wallet server before starting a swap.';
+    case 'eigen-wallet-auth-required': return 'Unlock your wallet and reconnect to the server.';
+    case 'eigenswap-setup-id-unavailable': return 'Could not save a new swap ID. Check wallet storage.';
+    case 'eigen-invalid-order': return 'The wallet refused the setup terms. No input proofs were sent.';
     case 'eigen-quote-changed': return 'The maker changed the terms. Check the quote again.';
     case 'eigen-setup-price': return 'The offer fell below your quote. No input proofs were sent.';
     case 'eigen-setup-expired': return 'The quote expired before input proofs were sent.';
