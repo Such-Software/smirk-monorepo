@@ -12,7 +12,7 @@ use eigenswap_core::{
     keys::{BitcoinSecretKey, CrossCurveSecret, MoneroViewKey, SecpPublicKey, SwapId},
     machine::SwapRecord,
     setup::{
-        FinalTerms, LockPlan, PriceLimit, SetupTerms, TakerSecrets, VerifiedMessage1,
+        FinalTerms, LockPlan, PriceLimit, SetupRefusal, SetupTerms, TakerSecrets, VerifiedMessage1,
         VerifiedMessage3,
     },
     wire::setup::Decision,
@@ -52,6 +52,7 @@ struct Wallet<'a> {
     minimum_fee: Option<u64>,
     signed: Option<(Transaction, u64)>,
     proofs: Vec<OwnershipProof>,
+    proofs_released: bool,
 }
 impl Wallet<'_> {
     async fn ask(&self, request: Value) -> std::result::Result<Value, HookRefusal> {
@@ -174,6 +175,8 @@ impl SetupHooks for Wallet<'_> {
         if fee > self.cap {
             return Err(invalid());
         }
+        // Message2 may leave the process after this point, even if the stream fails.
+        self.proofs_released = true;
         Ok(std::mem::take(&mut self.proofs))
     }
     async fn decide(
@@ -255,6 +258,30 @@ pub(super) async fn eigen_setup_reply(
         .send(value)
         .map_err(|_| fail("eigen-stale-review"))
 }
+// Only fixed reason codes cross IPC. Stream and maker errors can contain untrusted text.
+fn setup_failure(failure: SetupFailure, minimum_fee: Option<u64>, proofs_released: bool) -> String {
+    match failure {
+        SetupFailure::CommitUnconfirmed(_) => fail("eigen-commit-unconfirmed"),
+        SetupFailure::Aborted(_) => fail("eigen-setup-aborted"),
+        SetupFailure::Stream(_) if proofs_released => fail("eigen-stream-after-proofs"),
+        _ if proofs_released => fail("eigen-refused-after-proofs"),
+        SetupFailure::Wallet(_) => match minimum_fee {
+            Some(minimum) => fail(format!("eigen-lock-minimum-{minimum}")),
+            None => fail("eigen-funding-refused"),
+        },
+        SetupFailure::Stream(_) => fail("eigen-setup-stream"),
+        SetupFailure::Refused(reason) => fail(match reason {
+            SetupRefusal::Fee(_) => "eigen-setup-fees",
+            SetupRefusal::QuoteExpired => "eigen-setup-expired",
+            SetupRefusal::OfferBelowQuote { .. } | SetupRefusal::OfferBeyondLimit { .. } => {
+                "eigen-setup-price"
+            }
+            SetupRefusal::SpotPriceDeclined(_) | SetupRefusal::MakerError(_) => "eigen-maker-declined",
+            _ => "eigen-setup-validation",
+        }),
+    }
+}
+
 #[tauri::command]
 pub(super) async fn eigen_setup(
     webview: tauri::Webview,
@@ -353,16 +380,12 @@ pub(super) async fn eigen_setup(
         minimum_fee: None,
         signed: None,
         proofs: Vec::new(),
+        proofs_released: false,
     };
     let setup = client
         .setup(&terms, &secrets, &mut hooks, &mut OsRng)
         .await
-        .map_err(|failure| match (failure, hooks.minimum_fee) {
-            (SetupFailure::Wallet(_), Some(minimum)) => {
-                fail(format!("eigen-lock-minimum-{minimum}"))
-            }
-            _ => fail("eigen-setup-refused"),
-        })?;
+        .map_err(|failure| setup_failure(failure, hooks.minimum_fee, hooks.proofs_released))?;
     let (signed, fee) = hooks.signed.ok_or_else(bad)?;
     let record = SwapRecord::new(
         &setup,
@@ -464,7 +487,21 @@ pub(super) async fn eigen_resume(
 
 #[cfg(test)]
 mod tests {
-    use super::lock_minimum;
+    use super::{lock_minimum, setup_failure, HookRefusal, SetupFailure, SetupRefusal};
+
+    #[test]
+    fn setup_errors_keep_disclosure_and_commit_boundaries_without_raw_messages() {
+        let wallet = || SetupFailure::Wallet(HookRefusal("private".into()));
+        let expired = || SetupFailure::Refused(SetupRefusal::QuoteExpired);
+        assert_eq!(setup_failure(wallet(), None, false), "eigen-funding-refused");
+        assert_eq!(setup_failure(wallet(), Some(612), false), "eigen-lock-minimum-612");
+        assert_eq!(setup_failure(expired(), None, false), "eigen-setup-expired");
+        assert_eq!(setup_failure(expired(), None, true), "eigen-refused-after-proofs");
+        assert_eq!(
+            setup_failure(SetupFailure::CommitUnconfirmed("private".into()), None, true),
+            "eigen-commit-unconfirmed"
+        );
+    }
 
     #[test]
     fn desktop_lock_minimum_uses_the_rate_and_actual_input_and_change_counts() {

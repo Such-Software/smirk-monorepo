@@ -4,11 +4,28 @@ import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { buttonsByText, byTestId, click, installMiniDom, miniDocument, type MiniElement } from '../../../../ui/src/components/__tests__/mini-dom';
 import type { EigenCheckpointReader, SavedEigenTrade } from '../eigenswap-checkpoint';
-import { depositNotice, eigenEstimate } from '../eigenswap-quote-panel';
+import { depositNotice, eigenEstimate, quoteError, setupError } from '../eigenswap-quote-panel';
 import { EigenProgress, EigenReview } from '../eigenswap-journey';
 import { EigenRecoveryPanel } from '../eigenswap-recovery-panel';
 
 const quote = {makerPeer:'maker', priceSatPerXmr:'300000', minSat:'10000', maxSat:'100000000', depositRatio:'0.01'};
+
+test('setup distinguishes connection, funding and possible input proof disclosure without promising a safe retry', () => {
+  assert.match(quoteError('eigen-connect-failed'), /connect.*Tor/);
+  assert.match(quoteError('eigen-quote-failed'), /Connected.*no quote/);
+  for (const reason of ['price', 'fees', 'expired', 'stream', 'validation']) {
+    assert.match(setupError('eigen-setup-' + reason), /no input proofs|before input proofs/i);
+  }
+  assert.match(setupError('eigen-funding-refused'), /Bitcoin inputs/);
+  for (const reason of ['eigen-refused-after-proofs', 'eigen-stream-after-proofs', 'eigen-setup-aborted']) {
+    assert.match(setupError(reason), /may have received/);
+    assert.doesNotMatch(setupError(reason), /try again|no input proofs/i);
+  }
+  assert.match(setupError('eigen-commit-unconfirmed'), /Do not retry/);
+  assert.match(setupError('eigen-setup-refused'), /Saved EigenSwaps/);
+  assert.doesNotMatch(setupError('untrusted text'), /untrusted text/);
+});
+
 const saved: SavedEigenTrade = {
   version: 1, swap_id: 'ab'.repeat(16), stage:'checking-lock-broadcast', terminal:false, ordinary_execution:true,
   btc_lock_sat:'1000000', xmr_lock_piconero:'2500000000000',

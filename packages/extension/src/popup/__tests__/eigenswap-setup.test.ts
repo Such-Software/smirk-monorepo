@@ -3,6 +3,43 @@ import test from 'node:test';
 import {installEigenSetup,submitEigenSetup} from '../eigenswap-setup';
 import type {EigenCheckpointReader} from '../eigenswap-checkpoint';
 
+for (const afterProofs of [false, true]) {
+  test(`interrupted setup ${afterProofs ? 'after' : 'before'} input proofs never signs or retries`, async () => {
+    const calls: string[] = [];
+    const failure = afterProofs ? 'eigen-stream-after-proofs' : 'eigen-setup-stream';
+    const reader = {
+      async walletSetupTerms() {
+        return { checkpointKey: new Uint8Array(32), assertCurrent() {},
+          async authorizeLock() { calls.push('authorize'); } };
+      },
+      async withReservedBitcoinFunding(_terms: unknown, _payout: unknown, _signal: unknown,
+        work: (funding: unknown) => Promise<void>) {
+        calls.push('reserve');
+        try {
+          await work({ txid: '00'.repeat(32), unsignedTx: 'draft', prevouts: [],
+            ownershipProofs() { calls.push('proofs'); return []; },
+            async commit() { calls.push('sign'); } });
+        } finally { calls.push('release'); }
+      },
+    } as unknown as EigenCheckpointReader;
+    installEigenSetup(async (order, handle) => {
+      calls.push('setup');
+      if (afterProofs) {
+        const draft = Promise.withResolvers<void>();
+        void handle({action: 'fund', id: String(order.id), makerKey: 'm', takerKey: 't',
+          principal: '20000', ratePerKvb: '1011'}, async () => draft.resolve()).catch(draft.reject);
+        await draft.promise;
+      }
+      throw failure;
+    });
+    const quote = {makerPeer:'peer', priceSatPerXmr:'848619', minSat:'10000', maxSat:'7100000', depositRatio:'0'};
+    await assert.rejects(submitEigenSetup(reader, 'maker', 'peer', quote, 20000, 500,
+      new AbortController().signal, async () => { calls.push('review'); return true; },
+      () => calls.push('intent')), reason => reason === failure);
+    assert.deepEqual(calls, afterProofs ? ['setup','reserve','proofs','release'] : ['setup']);
+  });
+}
+
 test('ordinary order waits for native recovery before relay and releases its wallet lease',async()=>{
  const events:string[]=[],txid='12'.repeat(32);
  const quote={makerPeer:'peer',priceSatPerXmr:'10000',minSat:'1000',maxSat:'100000',depositRatio:'0'};

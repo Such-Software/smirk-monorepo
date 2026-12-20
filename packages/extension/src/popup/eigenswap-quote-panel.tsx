@@ -22,12 +22,38 @@ export function installEigenQuoteReader(reader: QuoteReader): void {
 
 export function hasEigenQuotes() { return !!desktopReader; }
 
-function quoteError(error: unknown): string {
+export function quoteError(error: unknown): string {
+  if (error === 'eigen-connect-failed') return 'Could not connect to the maker over Tor. Check again later.';
+  if (error === 'eigen-quote-failed') return 'Connected to the maker, but no quote came back.';
   if (error === 'tor-off' || error === 'eigen-tor-unavailable') return 'Turn on Tor in Settings to check this quote.';
   if (error === 'eigen-invalid-maker') return 'Check the maker address and peer ID.';
   if (error === 'eigen-quote-busy') return 'Another request is running. Wait for it to finish.';
   if (error === 'eigen-no-offer') return 'This maker has no compatible offer right now.';
   return 'Could not read a quote over Tor. Check Tor status and the maker details.';
+}
+
+// Only use these before final approval. A signed or uncertain lock always takes priority.
+export function setupError(cause: unknown): string {
+  switch (cause) {
+    case 'eigen-connect-failed':
+    case 'eigen-quote-failed':
+    case 'eigen-quote-busy':
+    case 'eigen-tor-unavailable':
+    case 'tor-off': return quoteError(cause);
+    case 'eigen-quote-changed': return 'The maker changed the terms. Check the quote again.';
+    case 'eigen-setup-price': return 'The offer fell below your quote. No input proofs were sent.';
+    case 'eigen-setup-expired': return 'The quote expired before input proofs were sent.';
+    case 'eigen-maker-declined': return 'The maker declined setup before input proofs were sent.';
+    case 'eigen-setup-fees': return 'The proposed fees failed the wallet checks. No input proofs were sent.';
+    case 'eigen-setup-validation': return 'The swap failed validation before input proofs were sent.';
+    case 'eigen-setup-stream': return 'Lost contact during setup before input proofs were sent.';
+    case 'eigen-funding-refused': return 'The wallet could not prepare Bitcoin inputs. No input proofs were sent.';
+    case 'eigen-stream-after-proofs': return 'Lost contact with the maker. They may have received your input proofs.';
+    case 'eigen-refused-after-proofs':
+    case 'eigen-setup-aborted': return 'Setup stopped. The maker may have received your input proofs.';
+    case 'eigen-commit-unconfirmed': return 'The maker did not confirm. Do not retry. Check Saved EigenSwaps.';
+    default: return cause instanceof Error ? cause.message : 'Could not prepare the swap. Check Saved EigenSwaps before trying again.';
+  }
 }
 
 // Preserve the maker’s exact decimal, including ratios too small for a rounded percentage.
@@ -166,8 +192,7 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
       else if (signal.aborted) setError('Review timed out before signing. Check the quote again.');
       else if (typeof cause === 'string' && /^eigen-lock-minimum-[1-9][0-9]{0,15}$/.test(cause)) {
         setError('This lock needs at least ' + cause.slice('eigen-lock-minimum-'.length) + ' sat in fees. Your fee is unchanged.');
-      } else if (cause === 'eigen-quote-changed') setError('The maker changed the terms. Check the quote again.');
-      else setError(cause instanceof Error ? cause.message : 'Could not prepare the swap. Check the maker, wallet funding and fee, then request a fresh quote.');
+      } else setError(setupError(cause));
     } finally {
       setSubmitting(false);
       clearTimeout(timeout);
