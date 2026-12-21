@@ -33,8 +33,23 @@ export function quoteError(error: unknown): string {
   return 'Could not read a quote over Tor. Check Tor status and the maker details.';
 }
 
+function satsPerVbyte(value: string): string {
+  const rate = BigInt(value);
+  const fraction = (rate % 1000n).toString().padStart(3, '0').replace(/0+$/, '');
+  return String(rate / 1000n) + (fraction ? '.' + fraction : '');
+}
+
 // Only use these before final approval. A signed or uncertain lock always takes priority.
 export function setupError(cause: unknown): string {
+  if (typeof cause === 'string') {
+    const rate = /^eigen-fee-rate-([0-9]{1,20})-([0-9]{1,20})-([0-9]{1,20})$/.exec(cause);
+    if (rate) {
+      const [offer, min, max] = rate.slice(1).map(satsPerVbyte);
+      return `Maker fee rate ${offer} sat/vB. Wallet accepts ${min}–${max} sat/vB. No input proofs were sent.`;
+    }
+    const path = /^eigen-fee-path-([0-9]{1,20})-([0-9]{1,20})$/.exec(cause);
+    if (path) return `One swap path costs ${path[1]} sat. Wallet limit ${path[2]} sat. No input proofs were sent.`;
+  }
   switch (cause) {
     case 'eigen-connect-failed':
     case 'eigen-quote-failed':
@@ -55,6 +70,11 @@ export function setupError(cause: unknown): string {
     case 'eigen-setup-price': return 'The offer fell below your quote. No input proofs were sent.';
     case 'eigen-setup-expired': return 'The quote expired before input proofs were sent.';
     case 'eigen-maker-declined': return 'The maker declined setup before input proofs were sent.';
+    case 'eigen-fee-multiplier': return 'The maker’s redeem fee multiplier is out of range. No input proofs were sent.';
+    case 'eigen-fee-dust': return 'Fees would leave a Bitcoin output too small to spend. No input proofs were sent.';
+    case 'eigen-fee-deposit': return 'The refund deposit is outside wallet limits. No input proofs were sent.';
+    case 'eigen-fee-amount': return 'The Bitcoin lock amount is invalid. No input proofs were sent.';
+    case 'eigen-fee-overflow': return 'The wallet could not calculate these fees safely. No input proofs were sent.';
     case 'eigen-setup-fees': return 'The proposed fees failed the wallet checks. No input proofs were sent.';
     case 'eigen-setup-validation': return 'The swap failed validation before input proofs were sent.';
     case 'eigen-setup-stream': return 'Lost contact during setup before input proofs were sent.';

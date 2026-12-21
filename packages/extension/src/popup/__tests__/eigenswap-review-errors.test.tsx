@@ -24,6 +24,13 @@ for (const [failure, message] of [
   ['eigen-setup-stream', 'before input proofs'],
   ['eigen-stream-after-proofs', 'may have received'],
   ['eigen-quote-changed', 'changed the terms'],
+  ['eigen-fee-rate-1000-1063-6378', 'Maker fee rate 1 sat/vB. Wallet accepts 1.063–6.378 sat/vB.'],
+  ['eigen-fee-path-7000-6979', 'One swap path costs 7000 sat. Wallet limit 6979 sat.'],
+  ['eigen-fee-multiplier', 'redeem fee multiplier'],
+  ['eigen-fee-deposit', 'refund deposit'],
+  ['eigen-fee-dust', 'too small'],
+  ['eigen-fee-amount', 'lock amount is invalid'],
+  ['eigen-fee-overflow', 'calculate these fees safely'],
   ['eigen-setup-refused', 'Check Saved EigenSwaps'],
 ] as const) {
   test(`Desktop reports ${failure} without repeating review or offering a lock`, async () => {

@@ -8,7 +8,7 @@ use crate::wallet_store::{eigenswap::reserve_setup_id, WalletStore};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use eigenswap_core::{
     bitcoin::{
-        fees::{lock_fee_floor, maker_lock_fee_estimate, LocalFeeLimits},
+        fees::{lock_fee_floor, maker_lock_fee_estimate, FeeRefusal, LocalFeeLimits},
         lock::OwnershipProof,
         tx::{Transaction, TxOut},
     },
@@ -256,7 +256,26 @@ pub(super) async fn eigen_setup_reply(
         .send(value)
         .map_err(|_| fail("eigen-stale-review"))
 }
-// Only fixed reason codes cross IPC. Stream and maker errors can contain untrusted text.
+// Only fixed reason codes and typed, public fee amounts cross IPC.
+// Never forward raw maker messages, addresses, or transaction details.
+fn fee_refusal(reason: FeeRefusal) -> String {
+    match reason {
+        FeeRefusal::FeeRateOutOfRange { rate, min, max } => {
+            format!("eigen-fee-rate-{rate}-{min}-{max}")
+        }
+        FeeRefusal::PathBudgetExceeded { fees, budget } => {
+            format!("eigen-fee-path-{fees}-{budget}")
+        }
+        FeeRefusal::MultiplierOutOfRange(_) => "eigen-fee-multiplier".into(),
+        FeeRefusal::OutputBelowDust { .. } => "eigen-fee-dust".into(),
+        FeeRefusal::DepositTooSmall { .. }
+        | FeeRefusal::DepositRatioTooHigh { .. }
+        | FeeRefusal::DepositAboveLockAmount => "eigen-fee-deposit".into(),
+        FeeRefusal::ZeroLockAmount | FeeRefusal::LockAmountAboveSupply => "eigen-fee-amount".into(),
+        FeeRefusal::FeeOverflow | FeeRefusal::EstimateOverflow => "eigen-fee-overflow".into(),
+    }
+}
+
 fn setup_failure(failure: SetupFailure, minimum_fee: Option<u64>, proofs_released: bool) -> String {
     match failure {
         SetupFailure::CommitUnconfirmed(_) => fail("eigen-commit-unconfirmed"),
@@ -269,7 +288,7 @@ fn setup_failure(failure: SetupFailure, minimum_fee: Option<u64>, proofs_release
         },
         SetupFailure::Stream(_) => fail("eigen-setup-stream"),
         SetupFailure::Refused(reason) => fail(match reason {
-            SetupRefusal::Fee(_) => "eigen-setup-fees",
+            SetupRefusal::Fee(reason) => return fee_refusal(reason),
             SetupRefusal::QuoteExpired => "eigen-setup-expired",
             SetupRefusal::OfferBelowQuote { .. } | SetupRefusal::OfferBeyondLimit { .. } => {
                 "eigen-setup-price"
@@ -784,7 +803,7 @@ pub(super) async fn eigen_resume(
 
 #[cfg(test)]
 mod tests {
-    use super::{lock_minimum, setup_failure, HookRefusal, SetupFailure, SetupRefusal};
+    use super::{lock_minimum, setup_failure, FeeRefusal, HookRefusal, SetupFailure, SetupRefusal};
 
     #[test]
     fn only_one_monitor_per_execution_until_retired() {
@@ -823,6 +842,65 @@ mod tests {
         drop(first);
         assert!(registry.lock().unwrap().is_empty());
         assert!(claim("original").unwrap().is_some());
+    }
+    #[test]
+    fn zero_deposit_fee_window_is_independent_of_lock_fee() {
+        use eigenswap_core::bitcoin::fees::{check_fee_rate, LocalFeeLimits};
+
+        let limits = LocalFeeLimits::from_estimate_per_kvb(2126, 20_937).unwrap();
+        assert_eq!((limits.min_rate, limits.max_rate), (1063, 6378));
+        assert_eq!(limits.max_path_fee, 6979);
+        for rate in [1063, 2126, 6378] {
+            check_fee_rate(rate, &limits).unwrap();
+        }
+        for rate in [1000, 1062, 6379] {
+            let reason = check_fee_rate(rate, &limits).unwrap_err();
+            assert_eq!(
+                setup_failure(
+                    SetupFailure::Refused(SetupRefusal::Fee(reason)),
+                    None,
+                    false
+                ),
+                format!("eigen-fee-rate-{rate}-1063-6378")
+            );
+        }
+    }
+
+    #[test]
+    fn typed_fee_refusals_only_before_proofs() {
+        let cases = [
+            (
+                FeeRefusal::FeeRateOutOfRange {
+                    rate: 1000,
+                    min: 1063,
+                    max: 6378,
+                },
+                "eigen-fee-rate-1000-1063-6378",
+            ),
+            (
+                FeeRefusal::PathBudgetExceeded {
+                    fees: 7000,
+                    budget: 6979,
+                },
+                "eigen-fee-path-7000-6979",
+            ),
+            (
+                FeeRefusal::MultiplierOutOfRange(401),
+                "eigen-fee-multiplier",
+            ),
+            (FeeRefusal::OutputBelowDust { rule: 2 }, "eigen-fee-dust"),
+            (FeeRefusal::DepositAboveLockAmount, "eigen-fee-deposit"),
+            (FeeRefusal::ZeroLockAmount, "eigen-fee-amount"),
+            (FeeRefusal::FeeOverflow, "eigen-fee-overflow"),
+        ];
+        for (reason, expected) in cases {
+            let refusal = || SetupFailure::Refused(SetupRefusal::Fee(reason));
+            assert_eq!(setup_failure(refusal(), None, false), expected);
+            assert_eq!(
+                setup_failure(refusal(), None, true),
+                "eigen-refused-after-proofs"
+            );
+        }
     }
     #[test]
     fn setup_errors_keep_disclosure_and_commit_boundaries_without_raw_messages() {

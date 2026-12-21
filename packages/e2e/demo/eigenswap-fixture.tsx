@@ -18,7 +18,7 @@ const demo = {
   // Public test vector from crates/eigenswap-net/src/address.rs and an invalid onion.
   peer: '12D3KooWGRvf7qVQDrNR5nfYD6rKrbgeTi9x8RrbdxbmsPvxL4mw',
   address: '/onion3/' + 'a'.repeat(56) + ':9939',
-  stages, higherFloor: false, changeFee: false, uncertain: false, savedRequested: false, quotes: 0, setups: 0, commits: 0, polls: 0,
+  stages, higherFloor: false, rateRefused: false, changeFee: false, uncertain: false, savedRequested: false, quotes: 0, setups: 0, commits: 0, polls: 0,
 };
 Object.assign(window, { demo });
 let swapId = '';
@@ -38,6 +38,7 @@ installEigenSetup(async (order, handle) => {
   if (order.address !== demo.address || order.peer !== demo.peer ||
       order.amount !== 1_000_000 || order.minXmr !== 2_500_000_000_000 || order.feeCap !== 500)
     throw Error('Unexpected simulated order.');
+  if (demo.rateRefused) throw 'eigen-fee-rate-1000-1063-6378';
   if (demo.higherFloor) throw 'eigen-lock-minimum-612';
   swapId = String(order.id);
   return new Promise((resolve, reject) => {

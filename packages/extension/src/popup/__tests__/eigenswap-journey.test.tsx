@@ -31,6 +31,15 @@ test('setup distinguishes connection, funding and possible input proof disclosur
   assert.doesNotMatch(setupError('untrusted text'), /untrusted text/);
 });
 
+test('fee notices preserve exact units and reject malformed values', () => {
+  assert.match(setupError('eigen-fee-rate-1-1000-3000'), /0\.001 sat\/vB/);
+  assert.match(setupError('eigen-fee-rate-18446744073709551615-1000-3000'), /18446744073709551\.615 sat\/vB/);
+  for (const bad of ['eigen-fee-rate-1-2-3-private', 'eigen-fee-path-123-secret', 'eigen-fee-rate-0-1-' + '9'.repeat(21)]) {
+    assert.match(setupError(bad), /Saved EigenSwaps/);
+    assert.doesNotMatch(setupError(bad), /private|secret|No input proofs/);
+  }
+});
+
 const saved: SavedEigenTrade = {
   version: 1, swap_id: 'ab'.repeat(16), stage:'checking-lock-broadcast', terminal:false, ordinary_execution:true,
   btc_lock_sat:'1000000', xmr_lock_piconero:'2500000000000',

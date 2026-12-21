@@ -140,7 +140,13 @@ for (const engine of [webkit,chromium]) {
       assert.equal(await el('fee').inputValue(), '500');
       assert.equal(await page.evaluate(() => window.demo.commits), 0);
       await audit(page,'negotiated minimum');
-      await page.evaluate(() => { window.demo.higherFloor = false; });
+      await page.evaluate(() => { window.demo.higherFloor = false; window.demo.rateRefused = true; });
+      await el('review').press('Enter');
+      await page.getByRole('alert').filter({hasText:'Wallet accepts 1.063–6.378 sat/vB'}).waitFor();
+      assert.equal(await el('confirm').count(), 0);
+      assert.equal(await page.evaluate(() => window.demo.commits), 0);
+      await audit(page,'maker fee rate refused');
+      await page.evaluate(() => { window.demo.rateRefused = false; });
       await el('fee').fill('500');
       await audit(page,'quote');
       await el('review').press('Enter');
@@ -171,6 +177,6 @@ for (const engine of [webkit,chromium]) {
       await page.close();
     }
     assert.deepEqual(unexpected, []);
-    console.log(engine.name(), 'passed · 12 themes × 4 viewports × 9 stages');
+    console.log(engine.name(), 'passed · 12 themes × 4 viewports × 10 stages');
   } finally { await browser.close(); }
 }
