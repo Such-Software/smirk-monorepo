@@ -1636,6 +1636,24 @@ mod tests {
         String::from_utf8(canonical(&c).unwrap()).unwrap()
     }
     #[test]
+    fn wow_integrated_recipient_stays_outside_fixed_spend_policy() {
+        let (context, view, spend) = fixture(false);
+        let mut c: Context = serde_json::from_str(&context).unwrap();
+        let mut raw = monero_base58::decode_check(&c.plan.recipient.address).unwrap();
+        raw.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        for (prefix, cause) in [
+            ([0x9A, 0x35], "integrated or featured address refused"),
+            ([0xB4, 0x20], "WOW address invalid"),
+        ] {
+            raw[..2].copy_from_slice(&prefix);
+            c.plan.recipient.address = monero_base58::encode_check(raw.clone());
+            let mut rng = DeniedEntropy { called: false };
+            let result = prepare_using(&recanonical(c.clone()), &view, &spend, &mut rng);
+            assert_eq!(result.err().expect("integrated spend must refuse").0, cause);
+            assert!(!rng.called);
+        }
+    }
+    #[test]
     fn wow_invalid_plans_refuse_before_checked_entropy_and_failure_has_no_recipe() {
         let (context, view, spend) = fixture(false);
         let c: Context = serde_json::from_str(&context).unwrap();

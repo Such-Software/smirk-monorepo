@@ -27,11 +27,12 @@ use monero_oxide::ringct::{RctType, clsag::Decoys};
 use monero_oxide::transaction::Transaction;
 use monero_wallet::{
     OutputWithDecoys,
-    address::{MoneroAddress, AddressType, Network},
+    address::{MoneroAddress, Network},
     interface::FeeRate,
     send::{Change, SignableTransaction},
 };
 
+use crate::address::parse_wownero_address;
 use crate::output::{derive_key_offset, derive_commitment_mask};
 use crate::result::WasmResult;
 
@@ -588,7 +589,7 @@ impl Coin {
 /// Parse a Monero or Wownero address, for the coin being spent.
 ///
 /// Monero addresses use single-byte prefixes (18, 19, 42, etc.) which monero-oxide handles.
-/// Wownero addresses use multi-byte varint prefixes (4146, 4148, 12208) which we parse manually.
+/// Wownero addresses use multi-byte varint prefixes parsed by the shared Wownero codec.
 ///
 /// Only the parser belonging to `coin` may accept. The two prefix sets are
 /// disjoint, so trying both (which is what we used to do) means a Monero
@@ -640,101 +641,6 @@ fn parse_address_encoding(address: &str, network: Network, coin: Coin) -> Result
             parse_wownero_address(address, network)
         }
     }
-}
-
-/// Parse a Wownero address manually.
-///
-/// Wownero prefixes from upstream `cryptonote_config.h`:
-/// - Standard:    4146  (0x1032, varint [0xB2, 0x20])
-/// - Integrated:  4148  (0x1034, varint [0xB4, 0x20])
-/// - Subaddress: 12208  (0x2FB0, varint [0xB0, 0x5F])
-///
-/// Pre-2026-05-12: the integrated arm was 6810, which doesn't match any
-/// real Wownero address: a phantom value from a stale doc. Verified by
-/// round-tripping a Stack-Wallet subaddress (`WW3pXrjga...CCM5ge` →
-/// prefix 12208) and aligning with current upstream constants.
-fn parse_wownero_address(address: &str, network: Network) -> Result<MoneroAddress, String> {
-    use monero_base58::decode_check;
-
-    let raw = decode_check(address).ok_or("Invalid base58 encoding")?;
-    if raw.len() < 65 {
-        return Err("Address too short".to_string());
-    }
-
-    // Read varint prefix
-    let (prefix, prefix_len) = read_varint(&raw)?;
-
-    // Determine address type from prefix
-    let (is_subaddress, has_payment_id) = match prefix {
-        4146 => (false, false),   // Standard
-        4148 => (false, true),    // Integrated
-        12208 => (true, false),   // Subaddress
-        _ => return Err(format!("Unknown Wownero prefix: {}", prefix)),
-    };
-
-    // Expected lengths
-    let expected_len = if has_payment_id {
-        prefix_len + 32 + 32 + 8
-    } else {
-        prefix_len + 32 + 32
-    };
-
-    if raw.len() != expected_len {
-        return Err(format!("Invalid address length: expected {}, got {}", expected_len, raw.len()));
-    }
-
-    // Extract keys
-    let spend_bytes: [u8; 32] = raw[prefix_len..prefix_len + 32]
-        .try_into()
-        .map_err(|_| "Invalid spend key length")?;
-    let view_bytes: [u8; 32] = raw[prefix_len + 32..prefix_len + 64]
-        .try_into()
-        .map_err(|_| "Invalid view key length")?;
-
-    // Decompress to Points
-    let spend = CompressedPoint::from(spend_bytes)
-        .decompress()
-        .ok_or("Invalid spend key - not on curve")?;
-    let view = CompressedPoint::from(view_bytes)
-        .decompress()
-        .ok_or("Invalid view key - not on curve")?;
-
-    // Determine address type
-    let kind = if is_subaddress {
-        AddressType::Subaddress
-    } else if has_payment_id {
-        // Extract payment ID for integrated addresses
-        let payment_id: [u8; 8] = raw[prefix_len + 64..prefix_len + 72]
-            .try_into()
-            .map_err(|_| "Invalid payment ID")?;
-        AddressType::LegacyIntegrated(payment_id)
-    } else {
-        AddressType::Legacy
-    };
-
-    Ok(MoneroAddress::new(network, kind, spend, view))
-}
-
-/// Read a varint from bytes, returning (value, bytes_consumed).
-fn read_varint(data: &[u8]) -> Result<(u64, usize), String> {
-    let mut result: u64 = 0;
-    let mut shift = 0;
-
-    for (i, &byte) in data.iter().enumerate() {
-        if i >= 10 {
-            return Err("Varint too long".to_string());
-        }
-
-        result |= ((byte & 0x7F) as u64) << shift;
-
-        if byte & 0x80 == 0 {
-            return Ok((result, i + 1));
-        }
-
-        shift += 7;
-    }
-
-    Err("Incomplete varint".to_string())
 }
 
 // ============================================================================
@@ -1466,6 +1372,7 @@ mod key_image_guard_tests {
 #[cfg(test)]
 mod recipient_key_tests {
     use super::*;
+    use monero_wallet::address::AddressType;
     use curve25519_dalek::constants::{ED25519_BASEPOINT_POINT, EIGHT_TORSION};
     use curve25519_dalek::traits::Identity;
     use curve25519_dalek::{EdwardsPoint, Scalar as DScalar};
@@ -1501,7 +1408,7 @@ mod recipient_key_tests {
     }
 
     const WOW_STANDARD: &[u8] = &[0xB2, 0x20];
-    const WOW_INTEGRATED: &[u8] = &[0xB4, 0x20];
+    const WOW_INTEGRATED: &[u8] = &[0x9A, 0x35];
     const WOW_SUBADDRESS: &[u8] = &[0xB0, 0x5F];
 
     fn every_address(spend: EdwardsPoint, view: EdwardsPoint) -> Vec<(&'static str, String, Coin)> {
@@ -1513,6 +1420,24 @@ mod recipient_key_tests {
             ("wow integrated", wow_address(WOW_INTEGRATED, spend, view, Some([9; 8])), Coin::Wow),
             ("wow subaddress", wow_address(WOW_SUBADDRESS, spend, view, None), Coin::Wow),
         ]
+    }
+
+    #[test]
+    fn wow_signing_parser_keeps_integrated_id_distinct_from_subaddresses() {
+        let id = [1, 2, 3, 4, 5, 6, 7, 8];
+        for (prefix, payment, sub) in [
+            (WOW_STANDARD, None, false),
+            (WOW_SUBADDRESS, None, true),
+            (WOW_INTEGRATED, Some(id), false),
+        ] {
+            let address = wow_address(prefix, honest_key(3), honest_key(4), payment);
+            let parsed = parse_address(&address, Network::Mainnet, Coin::Wow).unwrap();
+            assert_eq!(parsed.payment_id(), payment);
+            assert_eq!(parsed.is_subaddress(), sub);
+            assert!(parse_address(&address, Network::Mainnet, Coin::Xmr).is_err());
+        }
+        let obsolete = wow_address(&[0xB4, 0x20], honest_key(3), honest_key(4), Some(id));
+        assert!(parse_address(&obsolete, Network::Mainnet, Coin::Wow).is_err());
     }
 
     #[test]

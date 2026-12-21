@@ -16,7 +16,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { bech32, bech32m } from '@scure/base';
+import { base58xmr, bech32, bech32m } from '@scure/base';
+import { keccak_256 } from '@noble/hashes/sha3';
 
 import {
   isValidBtcAddress,
@@ -76,6 +77,27 @@ test('isValidXmrAddress: rejects empty / short / alphabet-violating strings', ()
 test('isValidWowAddress: round-trips a self-encoded address', () => {
   const addr = wowAddress(SPEND, VIEW);
   assert.equal(isValidWowAddress(addr), true, addr);
+});
+
+test('WOW mainnet checks canonical prefixes and the eight-byte integrated payment ID', () => {
+  // Independent encoder, including checksums for every negative fixture.
+  const point = new Uint8Array(32).fill(0x66);
+  point[0] = 0x58;
+  function fixture(prefix: number[], idLength: number): string {
+    const body = Uint8Array.from([...prefix, ...point, ...point, ...new Uint8Array(idLength)]);
+    return base58xmr.encode(Uint8Array.from([...body, ...keccak_256(body).slice(0, 4)]));
+  }
+  const standard = [0xb2, 0x20], subaddress = [0xb0, 0x5f];
+  const integrated = [0x9a, 0x35], obsolete = [0xb4, 0x20];
+  for (const value of [fixture(standard, 0), fixture(subaddress, 0), fixture(integrated, 8)]) {
+    assert(isValidWowAddress(value));
+    assert(!isValidXmrAddress(value));
+  }
+  for (const value of [
+    fixture(obsolete, 8), fixture(obsolete, 0), fixture(integrated, 0),
+    fixture(integrated, 7), fixture(integrated, 9), fixture([0x9a, 0xb5, 0], 8),
+    fixture(standard, 8), fixture(subaddress, 8),
+  ]) assert(!isValidWowAddress(value));
 });
 
 test('isValidWowAddress: rejects an XMR address (wrong prefix)', () => {

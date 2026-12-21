@@ -53,7 +53,9 @@ class PublicReceiveTests(unittest.TestCase):
         body=bytes((18,))+bytes.fromhex('58'+'66'*31)*2
         checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(body)*8,body.hex()),1088,512,256,False))[:4]
         mutations.append(('WOW',lambda x,address=codecs['base58'].encode((body+checksum).hex()):address))
-        for prefix,payment in ((bytes((0xb4,0x20)),b''),(bytes((0xb4,0x20)),bytes(8)),(bytes((0xb1,0x5f)),b'')):
+        # Stock inventory only accepts ordinary or subaddress targets.
+        for prefix,payment in ((bytes((0x9a,0x35)),bytes(8)),(bytes((0xb4,0x20)),b''),
+                               (bytes((0xb4,0x20)),bytes(8)),(bytes((0xb1,0x5f)),b'')):
             body=prefix+bytes.fromhex('58'+'66'*31)*2+payment
             checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(body)*8,body.hex()),1088,512,256,False))[:4]
             address=codecs['base58'].encode((body+checksum).hex())
@@ -159,7 +161,9 @@ if __name__=='__main__':
     if args.wallet_package:
         payload={name:fixture(sub)[1]['WOW']['deposit_address'] for name,sub in (('standard',False),('subaddress',True))}
         codecs,_,_=fixture()
-        for name,prefix,payment in (('integrated',bytes((0xb4,0x20)),bytes(8)),('unknown',bytes((0xb1,0x5f)),b'')):
+        for name,prefix,payment in (('integrated',bytes((0x9a,0x35)),bytes(8)),
+                                    ('obsolete',bytes((0xb4,0x20)),bytes(8)),
+                                    ('unknown',bytes((0xb1,0x5f)),b'')):
             body=prefix+bytes.fromhex('58'+'66'*31)*2+payment
             checksum=bytes.fromhex(codecs['keccak'].Keccak().Keccak((len(body)*8,body.hex()),1088,512,256,False))[:4]
             payload[name]=codecs['base58'].encode((body+checksum).hex())

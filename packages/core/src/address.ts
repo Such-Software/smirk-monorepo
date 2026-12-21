@@ -28,12 +28,11 @@ const NETWORKS = {
   // Cryptonote network prefixes are encoded as varints in the address
   // payload. Values from upstream `cryptonote_config.h`:
   //   XMR mainnet: address=18 (0x12), integrated=19 (0x13), subaddress=42 (0x2A)
-  //   WOW mainnet: address=4146 (0x1032), integrated=4148 (0x1034),
+  //   WOW mainnet: address=4146 (0x1032), integrated=6810 (0x1A9A),
   //                subaddress=12208 (0x2FB0)
-  // The WOW values are confirmed against a real Stack Wallet subaddress
-  // (`WW3pXrjga...CCM5ge`), whose varint prefix decodes to 12208.
+  // Wownero source: wownero/wownero@0447e27d8, src/cryptonote_config.h.
   xmr: { addressPrefix: 18, integratedPrefix: 19, subaddressPrefix: 42 },
-  wow: { addressPrefix: 4146, integratedPrefix: 4148, subaddressPrefix: 12208 },
+  wow: { addressPrefix: 4146, integratedPrefix: 6810, subaddressPrefix: 12208 },
 } as const;
 
 // ============================================================================
@@ -411,11 +410,7 @@ export function isValidLtcAddress(address: string): boolean {
  * 4-byte Keccak-256 checksum over the rest of the payload.
  */
 export function isValidXmrAddress(address: string): boolean {
-  return isValidCryptonoteAddress(address, [
-    NETWORKS.xmr.addressPrefix,
-    NETWORKS.xmr.integratedPrefix,
-    NETWORKS.xmr.subaddressPrefix,
-  ]);
+  return isValidCryptonoteAddress(address, NETWORKS.xmr);
 }
 
 /**
@@ -423,11 +418,7 @@ export function isValidXmrAddress(address: string): boolean {
  * Same construction as Monero with different prefixes.
  */
 export function isValidWowAddress(address: string): boolean {
-  return isValidCryptonoteAddress(address, [
-    NETWORKS.wow.addressPrefix,
-    NETWORKS.wow.integratedPrefix,
-    NETWORKS.wow.subaddressPrefix,
-  ]);
+  return isValidCryptonoteAddress(address, NETWORKS.wow);
 }
 
 /**
@@ -452,9 +443,9 @@ export function isValidGrinSlatepackAddress(address: string): boolean {
  *
  * Steps: base58 decode → split into payload + 4-byte checksum →
  * verify checksum is `keccak_256(payload)[:4]` → decode the leading
- * varint and check it's in `allowedPrefixes`.
+ * varint and check it against the network.
  */
-function isValidCryptonoteAddress(address: string, allowedPrefixes: number[]): boolean {
+function isValidCryptonoteAddress(address: string, network: typeof NETWORKS.wow | typeof NETWORKS.xmr): boolean {
   try {
     const data = cnBase58Decode(address);
     if (data === null) return false;
@@ -470,7 +461,13 @@ function isValidCryptonoteAddress(address: string, allowedPrefixes: number[]): b
 
     const prefix = decodeVarint(payload);
     if (prefix === null) return false;
-    return allowedPrefixes.includes(prefix.value);
+    const integrated = prefix.value === network.integratedPrefix;
+    if (network === NETWORKS.wow) {
+      // All WOW mainnet prefixes use two canonical bytes. Only the
+      // integrated form has a payment ID after the two 32-byte keys.
+      if (prefix.bytesRead !== 2 || payload.length !== (integrated ? 74 : 66)) return false;
+    }
+    return integrated || prefix.value === network.addressPrefix || prefix.value === network.subaddressPrefix;
   } catch {
     return false;
   }
