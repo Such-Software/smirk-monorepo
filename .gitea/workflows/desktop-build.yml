@@ -117,7 +117,11 @@ jobs:
           node --input-type=module <<'JS'
           import { checkChromeUpgradeRecovery, selectedPublicNativeTuple } from './scripts/check-public-native-product.mjs';
           const {RUNNER_TEMP, EXPECTED_BUILD_COMMIT} = process.env;
-          checkChromeUpgradeRecovery(selectedPublicNativeTuple(RUNNER_TEMP + '/native-release-bundle', EXPECTED_BUILD_COMMIT));
+          const product = selectedPublicNativeTuple(RUNNER_TEMP + '/native-release-bundle', EXPECTED_BUILD_COMMIT);
+          // Report only the four public artifact digests before enforcing recovery compatibility.
+          const { sourceManifestSha256, wasmSha256, moduleSha256, walletWasmSha256 } = product;
+          console.log('Chrome recovery digests', JSON.stringify({ sourceManifestSha256, wasmSha256, moduleSha256, walletWasmSha256 }));
+          checkChromeUpgradeRecovery(product);
           JS
       - name: Upload the sealed native bundle
         uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
