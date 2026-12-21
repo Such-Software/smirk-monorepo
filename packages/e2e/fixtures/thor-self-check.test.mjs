@@ -8,6 +8,7 @@ const btc={balance_asset:'10000',balance_rune:'5000',status:'Available'};
 const ltc={...btc,balance_asset:'10000000'};
 test('quote verifies the affiliate and exact self destination',()=>{
   checkQuote(url,quote,'self');
+  checkQuote(url,{...quote,memo:'=:l:self:47530000:suchsoftware:25'},'self');
   checkQuote(url.replace('&destination=self',''),quote);
   for(const bad of [url+'&affiliate=other',url.replace('49500','99500'),url.replace('self','other'),url.replace('25','50')])
     assert.throws(()=>checkQuote(bad,quote,'self'));

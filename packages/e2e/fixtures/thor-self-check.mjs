@@ -34,7 +34,7 @@ export function checkQuote(url, quote, own) {
   requireFact(Number.isSafeInteger(quote.expiry) && quote.expiry>Date.now()/1000+30, 'Quote too close to expiry');
   if (!own) return;
   const parts=quote.memo?.split(':');
-  requireFact(parts?.length===6 && ['=','SWAP','s'].includes(parts[0]) && ['L','LTC.LTC'].includes(parts[1]) &&
+  requireFact(parts?.length===6 && ['=','SWAP','s'].includes(parts[0]) && ['L','l','LTC.LTC'].includes(parts[1]) &&
     parts[2]===own && parts[4]==='suchsoftware' && parts[5]==='25' && Buffer.byteLength(quote.memo)<=80,'Unexpected memo');
   const price=/^([1-9]\d{0,19})(?:e(\d{1,2}))?(?:\/\d+\/\d+)?$/.exec(parts[3]);
   requireFact(price && BigInt(price[1])*10n**BigInt(price[2]??0)>=out*97n/100n,'Missing minimum output');

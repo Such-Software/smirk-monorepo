@@ -52,6 +52,7 @@ if (process.env.E2E_LANE==='live' && process.env.THOR_SELF_MODE) {
     requireFact(r.ok(),'Quote unavailable');
     const q=await r.json();
     checkQuote(r.url(),q,address);
+    ok(address?'binding quote':'preview quote');
     return {url:r.url(),q};
   };
   await quote('swap-pair-get-quote');
