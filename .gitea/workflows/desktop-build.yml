@@ -111,6 +111,7 @@ jobs:
             --admission "$RUNNER_TEMP/native-release-producer/admission.json" --expect-admission "$NATIVE_ADMISSION_SHA256" \
             --out "$RUNNER_TEMP/native-release-bundle" --build-commit "$EXPECTED_BUILD_COMMIT"
       - name: Check Chrome recovery before starting platform builds
+        id: chrome_recovery
         env:
           EXPECTED_BUILD_COMMIT: ${{ needs.admission.outputs.build_commit }}
         run: |
@@ -123,7 +124,18 @@ jobs:
           console.log('Chrome recovery digests', JSON.stringify({ sourceManifestSha256, wasmSha256, moduleSha256, walletWasmSha256 }));
           checkChromeUpgradeRecovery(product);
           JS
+      # A changed product must be tested against synthetic upgrade fixtures first.
+      # Keep refused bytes separate from candidate artifacts. This job stays failed.
+      - name: Retain the refused sealed bundle for internal recovery tests
+        if: failure() && steps.bundle.outcome == 'success' && steps.chrome_recovery.outcome == 'failure'
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: smirk-recovery-review-${{ needs.admission.outputs.build_commit }}
+          path: ${{ runner.temp }}/native-release-bundle/
+          if-no-files-found: error
+          retention-days: 1
       - name: Upload the sealed native bundle
+        if: success() && steps.chrome_recovery.outcome == 'success'
         uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: smirk-native-product-${{ needs.admission.outputs.build_commit }}

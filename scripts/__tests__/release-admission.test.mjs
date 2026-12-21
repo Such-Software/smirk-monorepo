@@ -11,6 +11,24 @@ const buildCommit = 'a'.repeat(40);
 const sourceCommit = 'b'.repeat(40);
 const baseCommit = 'c'.repeat(40);
 const tree = 'd'.repeat(40);
+test('a refused Chrome product is available only for internal recovery tests', () => {
+  const {jobs} = yaml.load(readFileSync(new URL('../../.gitea/workflows/desktop-build.yml', import.meta.url), 'utf8'));
+  const steps = jobs.native_product.steps;
+  const gate = steps.find(step => step.id === 'chrome_recovery');
+  assert.match(gate.run, /checkChromeUpgradeRecovery\(product\)/);
+  assert.equal(gate['continue-on-error'], undefined);
+  const review = steps.find(step => step.with?.name?.startsWith('smirk-recovery-review-'));
+  assert.equal(review.if, "failure() && steps.bundle.outcome == 'success' && steps.chrome_recovery.outcome == 'failure'");
+  assert.equal(review.with['retention-days'], 1);
+  const candidate = steps.find(step => step.with?.name?.startsWith('smirk-native-product-'));
+  assert.equal(candidate.if, "success() && steps.chrome_recovery.outcome == 'success'");
+  for (const job of [jobs.build, jobs.extension]) {
+    assert.ok(job.needs.includes('native_product'));
+    assert.equal(job.if, undefined);
+    const download = job.steps.find(step => step.uses?.includes('download-artifact'));
+    assert.equal(download.with.name, candidate.with.name);
+  }
+});
 const context = { event: 'workflow_dispatch', repository: 'Builds/smirk-monorepo',
   ref: 'refs/heads/main', sha: buildCommit, expectedSha: buildCommit };
 
