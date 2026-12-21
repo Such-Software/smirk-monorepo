@@ -39,6 +39,11 @@ export function equivalent(unit: string, prices: Prices | null | undefined,
   }
   if (!Number.isFinite(total)) return null;
   if (!target) return total > 0 && total < 0.01 ? '<$0.01' : formatUsd(total);
-  const value = total.toLocaleString('en-US', { maximumSignificantDigits: 8 });
+  // Keep XMR estimates compact without turning a small holding into a displayed zero.
+  const value = unit === 'XMR' && total > 0 && total < 0.001
+    ? '<0.001'
+    : total.toLocaleString('en-US', unit === 'XMR'
+      ? { maximumFractionDigits: 3 }
+      : { maximumSignificantDigits: 8 });
   return withUnit ? value + ' ' + unit : value;
 }

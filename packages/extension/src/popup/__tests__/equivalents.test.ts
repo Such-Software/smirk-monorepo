@@ -29,3 +29,18 @@ test('a measured zero is distinct from an unfinished or failed read', () => {
   assert.equal(available({ ...b, stale: true }), false);
   assert.equal(available({ ...b, observedAt: 1 }), false);
 });
+
+test('XMR portfolio and row estimates use at most three decimals', () => {
+  const rates = { ...prices, btc: 80000, ltc: 80, xmr: 380, wow: 0.05, grin: 0.125 };
+  const wallet = [
+    ['btc', 835000n], ['ltc', 55000000n], ['xmr', 250000000000n],
+    ['wow', 42000000000000n], ['grin', 16000000000n],
+  ] as const;
+  assert.equal(equivalent('XMR', rates, wallet, false), '2.184');
+  assert.deepEqual(wallet.map(row => equivalent('XMR', rates, [row])),
+    ['1.758 XMR', '0.116 XMR', '0.25 XMR', '0.055 XMR', '0.005 XMR']);
+  assert.equal(equivalent('XMR', null, [['xmr', 1n]]), '<0.001 XMR');
+  assert.equal(equivalent('XMR', null, [['xmr', 999999999n]], false), '<0.001');
+  assert.equal(equivalent('XMR', null, [['xmr', 1000000000n]]), '0.001 XMR');
+  assert.equal(equivalent('XMR', null, [['xmr', 0n]]), '0 XMR');
+});
