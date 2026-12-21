@@ -192,8 +192,10 @@ export function eigenCheckpointReader(owner: WalletKeystore, wallet: UnlockedWal
       const genesis=network==='Mainnet'?'000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f':'0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206';
       const anchor=await api.getBitcoinHeader(0,options);
       assertCurrent();
-      if(anchor.status!==200 || anchor.data?.height!==0 || !/^[0-9a-f]{160}$/.test(anchor.data.header) ||
-        bytesToHex(sha256(sha256(hexToBytes(anchor.data.header))).reverse())!==genesis)
+      if(anchor.status!==200 || anchor.error || anchor.data?.height!==0 ||
+        typeof anchor.data.header!=='string' || !/^[0-9a-f]{160}$/.test(anchor.data.header))
+        throw Error('Could not verify the Bitcoin network. Check your server connection.');
+      if(bytesToHex(sha256(sha256(hexToBytes(anchor.data.header))).reverse())!==genesis)
         throw Error('The selected Bitcoin backend serves a different chain from this wallet.');
       const [height,monero,fee]=await Promise.all([btc.getHeight(options),xmr.getHeight(options),btc.estimateFee()]);
       assertCurrent();

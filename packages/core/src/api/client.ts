@@ -71,6 +71,15 @@ const ORDINARY_XMR_DECOY_TIMEOUT_MS = 30_000;
 const MAX_ORDINARY_XMR_DECOY_BUCKETS = 65;
 
 function boundedReadTimeoutLimit(endpoint: string, options: RequestInit, style: WalletApiStyle, read: BoundedReadOptions): number {
+  // EigenSwap verifies genesis and tips over Tor. Admit its complete read
+  // budget only for these small, cancellable, uncacheable network checks.
+  if (style === 'namespaced' && read.timeoutMs === 60_000 &&
+      typeof read.assertCurrent === 'function' && read.maxResponseBytes <= 16_384 &&
+      options.redirect === 'error' && options.cache === 'no-store' &&
+      ((endpoint === '/wallet/btc/header' && options.method === 'POST' && options.body === '{"height":0}') ||
+       (endpoint === '/wallet/heights' && options.method === 'GET' && options.body === undefined))) {
+    return 60_000;
+  }
   if (style === 'namespaced' && (endpoint === '/wallet/lws/wow_watch' || endpoint === '/wallet/lws/xmr_watch') &&
       options.method === 'POST' && options.redirect === 'error' && options.cache === 'no-store' &&
       typeof options.body === 'string' && options.body.length <= 512 && read.maxResponseBytes <= 4096 &&

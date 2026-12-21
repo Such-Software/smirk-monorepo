@@ -234,3 +234,32 @@ test('registered settlement watch can cross a light-wallet poll and still abort 
       request!.signal!.addEventListener('abort', () => reject(new Error('cancelled')), {once:true}));
   });
 });
+
+test('Tor preflight budget applies only to guarded genesis and height reads', async () => {
+  const client = new ApiClient('https://public-test.invalid');
+  const controller = new AbortController();
+  const read = options(controller, {timeoutMs:60_000, maxResponseBytes:16_384, assertCurrent() {}});
+  const genesis = {method:'POST', body:'{"height":0}', cache:'no-store', redirect:'error'} as const;
+  const heights = {method:'GET', cache:'no-store', redirect:'error'} as const;
+  let calls = 0;
+  await fakeFetch(async () => {
+    const header = (init:RequestInit, boundedRead = read) =>
+      client.request('/wallet/btc/header', {...init, boundedRead});
+    assert.equal((await header(genesis)).code,'BOUNDED_INVALID_OPTIONS');
+    client.setWalletApiStyle('namespaced');
+    assert.equal((await header(genesis)).status,200);
+    assert.equal((await client.request('/wallet/heights',{...heights,boundedRead:read})).status,200);
+    const blocked = [
+      header({...genesis, body:'{"height":1}'}),
+      header({...genesis, redirect:'follow'}),
+      header({...genesis, cache:'default'}),
+      header(genesis,{...read,timeoutMs:60_001}),
+      header(genesis,{...read,maxResponseBytes:16_385}),
+      header(genesis,options(controller,{timeoutMs:60_000})),
+      client.request('/wallet/heights',{...genesis,boundedRead:read}),
+      client.request('/unrelated',{...heights,boundedRead:read}),
+    ];
+    for (const result of await Promise.all(blocked)) assert.equal(result.code,'BOUNDED_INVALID_OPTIONS');
+    assert.equal(calls,2);
+  }, async () => { calls++; return Response.json({}); });
+});

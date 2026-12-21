@@ -253,8 +253,8 @@ export class SmirkLwsProvider implements LwsChainProvider {
       (d): LwsProvisionResult => ({ provisionedMinorMax: d.provisioned_minor_max }),
     );
   }
-  getHeight() {
-    return heightFromBackend(this.#api, this.asset);
+  getHeight(readOptions?: BoundedReadOptions) {
+    return heightFromBackend(this.#api, this.asset, readOptions);
   }
   // The ring-CT fee comes from per_byte_fee/fee_mask on listOutputs; estimateFee
   // just declares the model so callers know to read it there.
