@@ -22,5 +22,11 @@
     "productWasmDigest32": "bcb197b779a8360c0cdb7a343c5a2f7e95436c3b84fe9f53c0c4f52a2f2b1575",
     "productGlueDigest32": "c6c11f7b8944102190a2a2f3935683feb7c12e0181e9ec985fc2ac033d798602",
     "walletWasmDigest32": "f265009055c5476f68c3e8d5c032d842df0ccc65cdc346d6b0ae10525f417bd3"
+  },
+  {
+    "nativeInputsDigest32": "bfae518ca2d337568fd50d7a2954c287b48b158d394cd01649f37b790ae66c1a",
+    "productWasmDigest32": "573593ccbcda2ce8fa81000acb52813f4b316259aded5ba0477648eaccf47000",
+    "productGlueDigest32": "8457fbe74d179e915858d2c2c5b879102e89d3273a3c62175005ea9fcdc1134a",
+    "walletWasmDigest32": "c904171af5c44559cf06d34a8e408d4284edbd21fa7684a946e8a45e96353377"
   }
 ]

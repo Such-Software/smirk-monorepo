@@ -42,6 +42,17 @@ test('v0.3.4 Chrome retains the funded follower and receipt-only transitions for
    assert.throws(()=>checkChromeReleaseRecovery({...provenance(row),[field]:'0'.repeat(64)}),/no qualified/);
  }
  const current=load('v034-chrome-funded-followers.json');
+ const latest=load('v035-chrome-funded-followers.json');
+ assert.equal(latest.donor.sourceCommit40,'0227e1fc091b646f1a7d73f4b5894cb5ded9a179');
+ assert.ok(latest.successors.length);
+ for(const row of latest.successors){
+  const successor=provenance(row);
+  assert.doesNotThrow(()=>checkChromeUpgradeRecovery(successor));
+  for(const [field,prior] of Object.entries(provenance(latest.donor))){
+   if(successor[field]!==prior)
+    assert.throws(()=>checkChromeUpgradeRecovery({...successor,[field]:prior}),/no qualified/);
+  }
+ }
  assert.ok(current.successors.length);
  assert.doesNotThrow(()=>checkChromeReleaseRecovery(provenance(current.donor)));
  assert.throws(()=>checkChromeUpgradeRecovery(provenance(current.donor)),/v0.3.4 funded/);

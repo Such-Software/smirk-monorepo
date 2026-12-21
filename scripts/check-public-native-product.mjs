@@ -35,6 +35,8 @@ export function checkChromeUpgradeRecovery(value) {
  checkChromeReleaseRecovery(value);
  const funded=JSON.parse(readFileSync(new URL('../packages/core/src/internal/v034-chrome-funded-followers.json',import.meta.url),'utf8'));
  need(funded.successors.some(row=>matchesChromeRecoveryTuple(row,value)),'Chrome binaries have no qualified v0.3.4 funded follower recovery tuple');
+ const latest=JSON.parse(readFileSync(new URL('../packages/core/src/internal/v035-chrome-funded-followers.json',import.meta.url),'utf8'));
+ need([latest.donor,...latest.successors].some(row=>matchesChromeRecoveryTuple(row,value)),'Chrome binaries have no qualified v0.3.5 funded follower recovery tuple');
 }
 export function provenanceNativeTuple(value) {return Object.fromEntries(tupleKeys.map(key=>[key,value[key]]));}
 export function publicNativeTuple(original,walletWasmSha256,walletJavascriptSha256) {

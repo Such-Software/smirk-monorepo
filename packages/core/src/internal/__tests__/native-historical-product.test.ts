@@ -1,10 +1,11 @@
+import fundedV035 from '../v035-chrome-funded-followers.json' with {type:'json'};
 import successors from '../v032-chrome-follower-successors.json' with {type:'json'};
 import fundedV034 from '../v034-chrome-funded-followers.json' with {type:'json'};
 import fundedV033 from '../v033-chrome-funded-followers.json' with {type:'json'};
 import receiptTargets from '../v033-chrome-receipt-successors.json' with {type:'json'};
 import test from 'node:test';import assert from 'node:assert/strict';
 import {currentHistoricalFollowerSupport} from '../native-ordinary-follower-admission';
-import {sameNativeHistoricalTuple,nativeHistoricalTupleMatches,currentNativeHistoricalProduct,assertNativeHistoricalProduct,assertNativeSavedFollowerProduct,matchesV034FundedFollowerProducts,matchesV033FundedFollowerProducts,matchesV033ClaimReceiptProducts,matchesV032FundedFollowerProducts} from '../native-historical-product';
+import {sameNativeHistoricalTuple,nativeHistoricalTupleMatches,currentNativeHistoricalProduct,assertNativeHistoricalProduct,assertNativeSavedFollowerProduct,matchesV035FundedFollowerProducts,matchesV034FundedFollowerProducts,matchesV033FundedFollowerProducts,matchesV033ClaimReceiptProducts,matchesV032FundedFollowerProducts} from '../native-historical-product';
 const policy=currentHistoricalFollowerSupport('browser')!;
 const old=policy.source,fresh={...old,walletWasmDigest32:'f'.repeat(64)};
 test('retained generation supports its exact tuple and surface only, with no source data rewrite',()=>{
@@ -120,6 +121,7 @@ test('21009 BTC receipt admission requires both exact products, original Chrome 
 for(const [version,funded,matches,commit] of [
  ['0.3.3',fundedV033,matchesV033FundedFollowerProducts,'59a2fdd57450b735597577c2a86e96143a95c421'],
  ['0.3.4',fundedV034,matchesV034FundedFollowerProducts,'78d881465fd56884cbc91c988bf3668414bec9b1'],
+ ['0.3.5',fundedV035,matchesV035FundedFollowerProducts,'0227e1fc091b646f1a7d73f4b5894cb5ded9a179'],
 ] as const){
  test(version+' original Chrome follower archives require their exact wrapper, pair and qualified successor',()=>{
  assert.equal(funded.donor.sourceCommit40,commit);
