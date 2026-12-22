@@ -83,9 +83,24 @@ export function trustedSwapReminderSender(sender:chrome.runtime.MessageSender,wa
  try{if(!sender.url)return false;const actual=new URL(sender.url),expected=new URL(walletUrl);
   actual.search='';actual.hash='';return actual.href===expected.href;}catch{return false;}
 }
+/** Check existing permission only. Firefox omits notifications.getPermissionLevel. */
+export async function reminderNotificationPermission():Promise<boolean> {
+ try {
+  const notifications=chrome.notifications;
+  if(typeof notifications?.create!=='function')return false;
+  return await new Promise<boolean>(resolve=>{
+   const checked=(granted:boolean)=>resolve(!chrome.runtime.lastError&&granted===true);
+   if(typeof notifications.getPermissionLevel==='function'){
+    notifications.getPermissionLevel(level=>checked(level==='granted'));
+   }else if(typeof chrome.permissions?.contains==='function'){
+    chrome.permissions.contains({permissions:['notifications']},checked);
+   }else resolve(false);
+  });
+ }catch{return false;}
+}
 export function installSwapReminders():void {
  if(!chrome.alarms||!chrome.notifications||!chrome.storage?.local)return;
- const permission=()=>new Promise<boolean>(resolve=>chrome.notifications.getPermissionLevel(level=>resolve(!chrome.runtime.lastError&&level==='granted')));
+ const permission=reminderNotificationPermission;
  const owner=new SwapReminderOwner({
   async read(){const found=await chrome.storage.local.get(KEY);return Object.hasOwn(found,KEY)?found[KEY]:undefined;},
   async write(rows){await chrome.storage.local.set({[KEY]:rows});},

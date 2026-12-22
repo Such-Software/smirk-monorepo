@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {installSwapReminders,SwapReminderOwner,trustedSwapReminderSender,type SwapReminderPlatform} from '../swap-reminders';
+import {reminderNotificationPermission,installSwapReminders,SwapReminderOwner,trustedSwapReminderSender,type SwapReminderPlatform} from '../swap-reminders';
 const session='44'.repeat(32),observation={schema:1 as const,source32:'11'.repeat(32),anchorHeight:'100',anchorHash32:'22'.repeat(32),chainMedianTime:'100000',observedAt:'100000',refundMaturesAtMtp:'115360',releaseBeforeMtp:'111760',peerRecoveryMaturesAtMtp:null,refundSpendMaturesAtHeight:null,trust:'selected-backend-node' as const,financialAuthority:false as const};
 function fixture(){let data:unknown,wall=100000000,mono=1000,allowed=true,offline=false,armed=false;const notices:string[]=[];
  const platform:SwapReminderPlatform={async read(){return data;},async write(rows){data=structuredClone(rows);},async arm(){armed=true;},async disarm(){armed=false;},async isArmed(){return armed;},async permission(){return allowed;},async notify(_id,state){notices.push(state);},clock(){return{wall,monotonic:mono};},offline(){return offline;}};
@@ -56,4 +56,30 @@ test('a normal alarm wake keeps the opt-in armed until browser startup',async t=
  assert.equal(writes,1);assert.equal(armed,true);
  start();await new Promise(resolve=>setImmediate(resolve));
  assert.equal(armed,false);assert.equal((data as {state:string}[])[0]?.state,'suspended');
+});
+
+test('Firefox reminder permission uses the existing notification grant and fails closed',async t=>{
+ const prior=Object.getOwnPropertyDescriptor(globalThis,'chrome');
+ t.after(()=>{if(prior)Object.defineProperty(globalThis,'chrome',prior);else Reflect.deleteProperty(globalThis,'chrome');});
+ const runtime:{lastError?:{message:string}}={};
+ const notifications={async create(){}};
+ let granted=true, calls=0;
+ const permissions={contains(query:unknown,done:(value:boolean)=>void){
+  assert.deepEqual(query,{permissions:['notifications']});calls++;done(granted);
+ }};
+ const set=(api:unknown)=>Object.defineProperty(globalThis,'chrome',{configurable:true,value:api});
+ set({runtime,notifications,permissions});
+ assert.equal(await reminderNotificationPermission(),true);
+ granted=false;
+ assert.equal(await reminderNotificationPermission(),false);
+ granted=true;runtime.lastError={message:'permission read failed'};
+ assert.equal(await reminderNotificationPermission(),false);
+ delete runtime.lastError;
+ set({runtime,notifications});
+ assert.equal(await reminderNotificationPermission(),false);
+ set({runtime,notifications,permissions:{contains(){throw Error('unavailable');}}});
+ assert.equal(await reminderNotificationPermission(),false);
+ set({runtime,notifications:{...notifications,getPermissionLevel(done:(state:string)=>void){done('denied');}},permissions});
+ assert.equal(await reminderNotificationPermission(),false);
+ assert.equal(calls,3);
 });
