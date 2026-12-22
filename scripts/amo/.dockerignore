@@ -1,0 +1,10 @@
+*
+!Dockerfile
+!compile.sh
+!frontend.py
+!inputs.json
+!outputs.json
+!release.json
+!source-manifest.json
+!source/
+!source/**

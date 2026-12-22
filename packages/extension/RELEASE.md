@@ -1,6 +1,6 @@
 # Extension release process
 
-> Status: stable · Updated 2026-09-27 · Applies to: Chrome and Firefox release candidates
+> Status: stable · Updated 2026-12-22 · Applies to: Chrome and Firefox release candidates
 
 Use [BUILD.md](../../docs/BUILD.md) for the shared candidate, provenance and
 signing procedure. This document owns extension packaging, reproduction and
@@ -29,22 +29,38 @@ It also produces the Chrome zip, Firefox zip and source archive. A candidate is
 not a published release. Follow its exact-source collection and signing checks
 in [BUILD.md](../../docs/BUILD.md).
 
-For a local reproduction, install Node 22 or newer and the toolchain recorded by
-the candidate. `rust-toolchain.toml` pins Rust; the wasm-bindgen CLI must match
-`Cargo.lock`. Match clang as well because the WASM bundle includes C code.
-Run from the source archive root:
+Development builds use `npm ci` followed by `make ext-firefox` or
+`make ext-chrome`. These targets omit the release runner's native product,
+build metadata and Trocador configuration. They share a single dist directory.
+
+### Firefox reviewer source
+
+Run from the client root. Point STAGED at the verified release directory with
+the native bundle and extension provenance. Use an empty output directory.
 
 ```sh
-npm ci
-make ext-firefox
+version=0.3.6
+python3 -B scripts/amo/pack.py "$STAGED" "$version" "$OUT/amo-source.zip"
+unzip -q "$OUT/amo-source.zip" -d "$OUT/review"
+bash "$OUT/review/build.sh" "$STAGED/smirk-wallet-firefox-v$version.zip"
+cmp "$OUT/review/output/firefox.zip" "$STAGED/smirk-wallet-firefox-v$version.zip"
 ```
 
-For Chrome, use `make ext-chrome`. Both targets rebuild WASM, build workspace
-libraries in dependency order and bundle the extension. They share
-`packages/extension/dist`, so package each variant before building the next.
-The submitted source archive must come from the same immutable source commit.
-Build-time public configuration must match the candidate; credential values do
-not belong in the source archive or reviewer notes.
+Submit the matching Firefox extension and `amo-source.zip`. The reviewer
+archive wraps the original public sources with a root README, two-stage
+Docker build, public release metadata and file inventories. The final
+offline step reads one public affiliate setting from the digest-checked
+extension under review. Keep its value out of source, logs and notes.
+Use the [reviewer instructions](../../scripts/amo/README.md) and include the
+tested host architecture and command in the reviewer notes. Keep the signed
+public source ZIP unchanged for distribution.
+
+Test reminder activation and cleanup in a fresh Firefox profile using
+the packaged ZIP and compatible Firefox and geckodriver executables.
+
+```sh
+node scripts/amo/check-reminders.mjs "$STAGED/smirk-wallet-firefox-v$version.zip" "$FIREFOX" "$GECKODRIVER"
+```
 
 ## Verify before signing
 
