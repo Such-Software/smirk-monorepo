@@ -4301,6 +4301,7 @@ function HomeRouter({
     const tipRoute = route.current;
     return (
       <TipMaker
+        renderPaymentRecovery={asset => <WowPaymentRecoveryPanel key={asset} wallet={wallet} asset={asset} tipReview />}
         // Tip composer respects both the per-asset socialTipping
         // capability (future assets can opt out of being tip-able)
         // and the user's hide-list. See SendWizard for the

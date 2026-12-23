@@ -13,7 +13,7 @@ import { assertPrivateCapture, failureSite } from '../capture-policy.mjs';
 assertPrivateCapture();
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 // A separate empty browser profile for each case. Seed the real ledger on an
-// inert extension page. Only the packaged popup can perform a successful release.
+// inert extension page. Exercise both the packaged Send popup and the tip composer.
 const args = process.argv.slice(2);
 const upgrade = args[0] === '--upgrade-from';
 if (upgrade && (!args[1] || args.length > 3)) {
@@ -26,17 +26,24 @@ const previous = join(temp, 'previous');
 const source = join(temp, 'source');
 const ext = upgrade ? join(temp, 'extension') : candidate;
 
+const baselines = new Map([
+  ['5be34861898791bc4a922613d30d3baf16744c340bfdafa4142c2e711feec0fb',
+    {version: '0.3.5', source: '3242ae022d01121d869ec34e3f51a1e8260d04fa'}],
+  ['3ff18b6da77e9571f3a6d9c2f57a77171e4e5273dba1bd81b5e056ec03e22672',
+    {version: '0.3.6', source: 'a450214a9347def8c087000728e30af24c1d2212'}],
+]);
+let baseline;
 // Bind interruption injection to the source and WASM of the public release.
 // Never run an arbitrary archive or patch either popup.
 async function prepareUpgrade() {
   const zip = await readFile(resolve(args[1]));
-  if (createHash('sha256').update(zip).digest('hex') !==
-      '5be34861898791bc4a922613d30d3baf16744c340bfdafa4142c2e711feec0fb') {
-    console.error('Archive digest mismatch. Use the published Smirk 0.3.5 Chrome zip.');
+  baseline = baselines.get(createHash('sha256').update(zip).digest('hex'));
+  if (!baseline) {
+    console.error('Archive digest mismatch. Use the published Smirk 0.3.5 or 0.3.6 Chrome zip.');
     throw Error('Unexpected baseline');
   }
   await mkdir(source);
-  const archive = execFileSync('git', ['archive', '3242ae022d01121d869ec34e3f51a1e8260d04fa',
+  const archive = execFileSync('git', ['archive', baseline.source,
     'packages/core/src', 'packages/assets/src', 'packages/extension/src', 'packages/wasm/src',
     'packages/ui/src', 'packages/swap/src', 'packages/e2e/fixtures/privacy-unsigned.tsx',
     'packages/e2e/fixtures/privacy-payment-fixture.ts', 'tsconfig.base.json'],
@@ -47,7 +54,7 @@ async function prepareUpgrade() {
   const file = join(temp, 'release.zip');
   await writeFile(file, zip);
   execFileSync('unzip', ['-q', file, '-d', previous]);
-  console.log('Verified 0.3.5 Chrome archive for upgrade to 0.3.6');
+  console.log('Verified Chrome recovery baseline', baseline.version);
 }
 
 async function bundle(root, ext) {
@@ -121,7 +128,31 @@ async function bundle(root, ext) {
   assert.equal(interruptions, 1);
   return built.outputFiles[0].text;
 }
-async function exercise(asset, script, phase, reselect, initial = script) {
+async function checkTipBounds(page) {
+  const themes = await page.evaluate(() => window.probe.themes());
+  for (const [width, height] of [[320,568],[380,600],[390,844],[844,390],[1180,820],[1280,720],[1512,982],[1920,1080]]) {
+    await page.setViewportSize({width,height});
+    for (const theme of themes) {
+      const ok = await page.evaluate(async id => {
+        window.probe.theme(id);
+        const panel = document.querySelector('[data-testid="tip-payment-review"]');
+        await document.fonts.ready;
+        return panel.scrollWidth <= panel.clientWidth + 1 &&
+          [...panel.querySelectorAll('button,summary')].every(el => {
+            const rect = el.getBoundingClientRect();
+            return rect.left >= 0 && rect.right <= innerWidth + 1 && rect.height >= 44;
+          });
+      }, theme);
+      if (!ok) console.error('Tip review bounds', width, theme);
+      assert(ok);
+    }
+  }
+  await page.setViewportSize({width:380,height:600});
+  await page.evaluate(() => window.probe.theme('default'));
+  console.log('Tip review bounds passed', themes.length, 'themes at 8 sizes');
+}
+
+async function exercise(asset, script, phase, reselect, initial = script, fromTip = false) {
   if (upgrade) {
     await rm(ext, { recursive: true, force: true });
     await cp(previous, ext, { recursive: true });
@@ -132,7 +163,7 @@ async function exercise(asset, script, phase, reselect, initial = script) {
   const password = randomUUID();
   let ctx;
   async function open(create) {
-    ctx = await chromium.launchPersistentContext(join(temp, asset + phase), {
+    ctx = await chromium.launchPersistentContext(join(temp, asset + phase + (fromTip ? '-tip' : '')), {
       executablePath: chromium.executablePath(),
       headless: true,
       viewport: { width: 380, height: 600 },
@@ -163,7 +194,7 @@ async function exercise(asset, script, phase, reselect, initial = script) {
     originalId ??= id;
     assert.equal(id, originalId);
     if (upgrade) {
-      assert.equal(await worker.evaluate(() => chrome.runtime.getManifest().version), create ? '0.3.5' : '0.3.6');
+      assert.equal(await worker.evaluate(() => chrome.runtime.getManifest().version), create ? baseline.version : '0.3.6');
     }
     await p.evaluate(create ? initial : script);
     await p.evaluate(
@@ -186,10 +217,10 @@ async function exercise(asset, script, phase, reselect, initial = script) {
       assert.equal(pageErrors, 0);
       return;
     }
-    await p.evaluate((phase) => {
+    await p.evaluate(([phase, fromTip]) => {
       window.interrupt = phase;
-      window.pending = window.probe.start();
-    }, phase);
+      window.pending = fromTip ? window.probe.interruptTip() : window.probe.start();
+    }, [phase, fromTip]);
     await p.getByTestId('action-dialog-continue').click();
     assert.equal(await p.evaluate(() => window.pending), 'stopped');
     assert.deepEqual(await p.evaluate(() => window.probe.rows()), [phase]);
@@ -220,6 +251,49 @@ async function exercise(asset, script, phase, reselect, initial = script) {
       await p.evaluate(() => window.probe.reselect(true));
       assert.equal(await p.evaluate(() => window.probe.refused(false)), 'original_operation_route');
       await p.evaluate(() => window.probe.reselect(false));
+    }
+    {
+      await p.evaluate(() => window.probe.tip());
+      await p.getByTestId('tip-amount-input').fill('1');
+      await p.getByTestId('tip-submit-btn').click();
+      await p.locator('[data-testid="tip-error"],[data-testid="tip-payment-review"]').first().waitFor();
+      const drafts = await p.evaluate(() => window.probe.drafts());
+      console.log(asset, phase, 'draft attempts while blocked', drafts);
+      assert.equal(drafts, 0);
+      await p.getByTestId(asset + '-recovery-read').click();
+      if (phase === 'Signed') {
+        await p.getByText(/Review this saved payment in Send/).waitFor();
+        assert.equal(await p.getByTestId(asset + '-recovery-release').count(), 0);
+      } else await p.getByTestId(asset + '-recovery-release').waitFor();
+      for (const unsafe of ['sign', 'broadcast', 'retry'])
+        assert.equal(await p.getByTestId(asset + '-recovery-' + unsafe).count(), 0);
+      if (fromTip) {
+        const css = (await readFile(join(candidate, 'popup.html'), 'utf8')).match(/href="(\/assets\/popup-[^"]+\.css)"/);
+        assert(css);
+        await p.addStyleTag({url: new URL(css[1], p.url()).href});
+        await checkTipBounds(p);
+        const release = p.getByTestId(asset + '-recovery-release');
+        await release.click();
+        await p.getByTestId('action-dialog-cancel').click();
+        assert.deepEqual(await p.evaluate(() => window.probe.rows()), ['Reserved']);
+        await release.click();
+        await p.getByTestId('action-dialog-continue').click();
+        await p.getByText(/payment released. Nothing was sent/).waitFor();
+        assert.equal(await p.evaluate(() => window.probe.drafts()), 0);
+        await p.getByTestId('tip-return').click();
+        assert.equal(await p.getByTestId('tip-amount-input').inputValue(), '1');
+        await p.getByTestId('tip-submit-btn').click();
+        await p.getByTestId('tip-error').waitFor();
+        assert.equal(await p.evaluate(() => window.probe.drafts()), 1);
+        assert.equal(await p.evaluate(() => window.probe.posts()), 0);
+        assert.equal(relays, 0);
+        assert.equal(pageErrors, 0);
+        await ctx.close();
+        p = await open(false);
+        assert.deepEqual(await p.evaluate(() => window.probe.rows()), []);
+        console.log(asset, 'released directly from tip, explicit retry, persisted after restart');
+        return;
+      }
     }
     await p.evaluate(() => window.probe.cache());
     await p.goto(new URL('popup.html?ctx=tab', p.url()).href);
@@ -263,6 +337,13 @@ async function exercise(asset, script, phase, reselect, initial = script) {
       'Unsigned reservation remained after Continue and restart',
     );
     assert(acknowledged && cleared, 'The popup must confirm release and remove the saved row');
+    {
+      await p.evaluate(() => window.probe.tip());
+      await p.getByTestId('tip-amount-input').fill('1');
+      await p.getByTestId('tip-submit-btn').click();
+      await p.getByTestId('tip-error').waitFor();
+      assert.equal(await p.evaluate(() => window.probe.drafts()), 1);
+    }
     await p.evaluate(() => {
       window.pending = window.probe.start();
     });
@@ -282,7 +363,8 @@ try {
   const script = await bundle(root, candidate);
   const initial = upgrade ? await bundle(source, previous) : script;
   if (process.argv.includes('--themes')) await exercise('xmr', script, 'themes', false);
-  else for (const asset of ['xmr', 'wow']) {
+  else for (const asset of ['wow', 'xmr']) {
+    if (!upgrade) await exercise(asset, script, 'Reserved', false, initial, true);
     await exercise(asset, script, 'PreparingStarted', true, initial);
     await exercise(asset, script, 'Reserved', false, initial);
     await exercise(asset, script, 'Signed', false, initial);

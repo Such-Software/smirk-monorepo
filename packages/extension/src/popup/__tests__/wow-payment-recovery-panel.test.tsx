@@ -157,3 +157,25 @@ for (const asset of ['xmr','wow'] as const) {
     assert.equal(byTestId(root,asset+'-recovery-release'),null);
   });
 }
+
+test('tip recovery never signs or relays a saved recipient, even when the transaction is unknown', async () => {
+  const calls: string[] = [];
+  const saved = [
+    { ...row, phase: 'Reserved', transaction32: null },
+    { ...row, operation32: '4'.repeat(64) },
+    { ...row, operation32: '5'.repeat(64), attempt: 'unknown' },
+  ];
+  const Panel = await panel(async () => saved, async (_wallet: unknown, _row: unknown, action: string) => {
+    calls.push(action);
+    return 'unknown';
+  });
+  act(() => render(h(Panel, { wallet: {}, tipReview: true }), root as unknown as Element));
+  await flush();
+  click(byTestId(root, 'wow-recovery-read')!);
+  await flush();
+  for (const action of ['sign', 'broadcast', 'retry']) assert.equal(byTestId(root, 'wow-recovery-' + action), null);
+  assert.ok(byTestId(root, 'wow-recovery-release'));
+  click(byTestId(root, 'wow-recovery-check')!);
+  await flush();
+  assert.deepEqual(calls, ['check']);
+});

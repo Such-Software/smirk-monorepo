@@ -364,7 +364,11 @@ test(closedFixture ? 'new ordinary producers stay closed before plan getters, cu
         const [held] = gate.listOrdinaryRecovery(admission);
         assert.equal(held?.phase, 'Reserved');
         assert.equal(held?.operation32, ref.operation32);
+        await assert.rejects(gate.checkOrdinaryAvailability(admission),
+          error => error instanceof WowLedgerRefusal && error.cause === 'ordinary_operation_unresolved');
+        assert.deepEqual(gate.listOrdinaryRecovery(admission), [held], 'preflight must preserve the reservation');
         await gate.releaseUnsignedOrdinary(admission, held!);
+        await gate.checkOrdinaryAvailability(admission);
         assert.deepEqual(gate.listOrdinaryRecovery(admission), []);
         return;
       }

@@ -1253,6 +1253,14 @@ export class WalletWowSpendGate {
       }));
     });
   }
+  /** Check before creating an external draft. No reservation, signing or funding authority.
+   * reserveOrdinaryWalletSend independently checks again under its own admission. */
+  async checkOrdinaryAvailability(admission: WowSpendAdmission): Promise<void> {
+    const session = this.operationSession(admission);
+    if (session.busy) return fail('ordinary_operation_unresolved');
+    await refreshObservedOrdinary(session);
+    assertNoUnresolvedOrdinary(session);
+  }
   /** The fixed wallet producer reads the pinned WOW source and reserves its exact inputs. */
   async reserveOrdinaryWalletSend(admission: WowSpendAdmission, request: Readonly<{ recipient: string; amountAtomic: string; sweep: boolean; excludedKeyImages: ReadonlySet<string>; authorizeFee?: (planJson: string) => Promise<void | (() => void)> }>, controlled?: AdmittedSend): Promise<Readonly<{ admission: WowSpendAdmission; reference: WowSpendOperationRef; summary: WowSpendOperationSummary; amountAtomic: string }>> {
     let session = this.operationSession(admission), renewed: WowSpendAdmission | undefined;

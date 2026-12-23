@@ -1,3 +1,7 @@
+import { render } from 'preact';
+import { applyTheme, listThemes, TipMaker } from '@smirk/ui';
+import { dispatchSocialTip } from '../../extension/src/popup/tip-handler';
+import { WowPaymentRecoveryPanel } from '../../extension/src/popup/wow-payment-recovery-panel';
 import { openAssetPayment } from '../../extension/src/popup/send-handoff';
 import { api, generateMnemonicPhrase, WalletKeystore, type NativePrivacyAsset } from '@smirk/core';
 import { ensureWasmInit } from '../../extension/src/popup/wasm-init';
@@ -30,6 +34,22 @@ async function open(password: string, asset: NativePrivacyAsset, create: boolean
   }
   const model = chain(wallet, undefined, asset);
   let posts = 0;
+  let drafts = 0;
+  // Only the initial interruption can create a synthetic server draft.
+  let initialTip = false;
+  let draftOpen = false;
+  api.createSocialTip = async () => {
+    drafts++;
+    if (!initialTip) return { status: 503, error: 'synthetic draft stop' };
+    draftOpen = true;
+    return { status: 200, data: { tip_id: 'fixture', status: 'draft', share_url: null } };
+  };
+  api.cancelSocialTip = async id => {
+    if (!draftOpen || id !== 'fixture') throw Error('Unexpected cancellation');
+    draftOpen = false;
+    return { status: 200, data: { ok: true } };
+  };
+  api.registerLws = async () => ({status: 200, data: {success: true, message: 'fixture'}});
   globalThis.fetch = async (input, init) => {
     if (typeof input !== 'string' || !input.startsWith(base + '/wallet/lws/') || init?.method !== 'POST')
       throw Error('Unexpected transport');
@@ -83,6 +103,27 @@ async function open(password: string, asset: NativePrivacyAsset, create: boolean
         }
       },
       rows,
+      drafts: () => drafts,
+      interruptTip: async () => {
+        initialTip = true;
+        const result = await dispatchSocialTip({ wallet, senderUserId: 'fixture',
+          fields: { assetId: asset, amountAtomic: 1000000n, isPublic: true, username: '',
+                    platform: 'smirk', senderAnonymous: false } });
+        initialTip = false;
+        if (result.ok || !draftOpen || drafts !== 1) throw Error('Expected one unfunded draft');
+        await api.cancelSocialTip('fixture');
+        return draftOpen ? 'open' : 'stopped';
+      },
+      themes: () => listThemes().map(theme => theme.id),
+      theme: (id: string) => applyTheme(listThemes().find(theme => theme.id === id)!),
+      tip: () => {
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        render(<TipMaker assetIds={[asset]} resolveBalance={() => 1000000000000n}
+          parseAmount={(_, text) => text === '1' ? 1000000n : null} onExit={() => {}}
+          renderPaymentRecovery={coin => <WowPaymentRecoveryPanel wallet={wallet} asset={coin} tipReview />}
+          onSubmit={fields => dispatchSocialTip({ wallet, fields, senderUserId: 'fixture' })} />, container);
+      },
       posts: () => posts,
       start: async () => {
         const result = await send(wallet, {

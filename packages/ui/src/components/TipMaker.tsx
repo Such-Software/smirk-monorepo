@@ -85,7 +85,7 @@ export type TipSubmitOutcome =
        *  uncertain; the UI then offers the share link as a fallback. */
       deliveryWarning?: string;
     }
-  | { ok: false; error: string; recoveryTipId?: string };
+  | { ok: false; error: string; recoveryTipId?: string; reviewPayment?: 'wow' | 'xmr' };
 
 export interface TipMakerProps {
   /** Asset ids the user can tip with. */
@@ -101,6 +101,7 @@ export interface TipMakerProps {
   formatUsd?: (assetId: string, amountAtomic: bigint) => string | null;
   /** Submit the tip. The shell funds it and, for a person tip, delivers it. */
   onSubmit: (fields: TipSubmitFields) => Promise<TipSubmitOutcome>;
+  renderPaymentRecovery?: (asset: 'wow' | 'xmr') => preact.ComponentChildren;
   onExit: () => void;
   resolveIcon?: (iconKey: string) => string | undefined;
   hideAssetIds?: string[];
@@ -167,6 +168,7 @@ export function TipMaker(props: TipMakerProps) {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
+  const [blocked, setBlocked] = useState<{ asset: 'wow' | 'xmr'; message: string } | null>(null);
   const [recovery, setRecovery] = useState<{ id?: string; message: string } | null>(null);
   const [result, setResult] = useState<null | {
     outcome: Extract<TipSubmitOutcome, { ok: true }>;
@@ -230,7 +232,7 @@ export function TipMaker(props: TipMakerProps) {
     memo.length <= MEMO_MAX;
 
   const submit = async () => {
-    if (inFlight.current || recovery || result) return;
+    if (inFlight.current || blocked || recovery || result) return;
     setError(null);
     if (!parsedAmount || !assetId) return;
     const recipient = recipientState.kind === 'ok' ? recipientState.recipient : null;
@@ -250,6 +252,9 @@ export function TipMaker(props: TipMakerProps) {
         expiresAt: Math.floor(Date.now() / 1000) + expirySeconds,
       });
       if (outcome.ok) setResult({ outcome, recipient });
+      else if (outcome.reviewPayment && props.renderPaymentRecovery) {
+        setBlocked({ asset: outcome.reviewPayment, message: outcome.error });
+      }
       else if (outcome.recoveryTipId) setRecovery({ id: outcome.recoveryTipId, message: outcome.error });
       else {
         inFlight.current = false;
@@ -261,6 +266,14 @@ export function TipMaker(props: TipMakerProps) {
       setSubmitting(false);
     }
   };
+
+  if (blocked) return <section data-testid="tip-payment-review" style={{minWidth:0, overflowWrap:'anywhere'}}>
+    <h2>Tip paused</h2>
+    <p role="status">{blocked.message}</p>
+    {props.renderPaymentRecovery?.(blocked.asset)}
+    <button type="button" data-testid="tip-return" style={{...navBtn, fontSize:16, minHeight:44}}
+      onClick={() => { inFlight.current = false; setBlocked(null); }}>Back to tip</button>
+  </section>;
 
   if (recovery) return <section role="status">
     <h2>Review tip funding</h2>

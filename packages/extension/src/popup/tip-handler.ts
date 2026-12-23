@@ -56,6 +56,7 @@ import {
   randomBytes,
   resolveFeeRateOrFallback,
   smirkBackendBinding,
+  WalletKeystore,
 } from '@smirk/core';
 import type { TipPlatform, TipSubmitFields, TipSubmitOutcome } from '@smirk/ui';
 import { grin as wasmGrin } from '@smirk/wasm';
@@ -71,6 +72,7 @@ import {
 } from '@smirk/core';
 import { captureSendFeeScope } from './send-fee-consent';
 import { send } from './send-handler';
+import { WowLedgerRefusal } from '@smirk/core/internal/wallet-authority';
 import type { RestoreContext } from '@smirk/core';
 import { recordGrinTx } from './grin-tx-journal';
 import { annotateTipKeyBackup, recordTipFundingCandidate, storeTipKeyBackup } from './tip-key-backup';
@@ -555,6 +557,29 @@ async function createXmrWowTip(
     return { ok: false, error: 'Select the wallet backend for tip address scanning before sending.' };
   }
   const backendUrl = api.getBaseUrl();
+  // A server draft and a wallet reservation have independent lifetimes. Check the
+  // current wallet before creating another draft. Never hold the gate across tip I/O.
+  const blocked = (): TipSubmitOutcome => ({
+    ok: false, reviewPayment: asset,
+    error: `Review the saved ${asset.toUpperCase()} payment in this wallet. Canceling a tip draft does not release it.`,
+  });
+  const gate = WalletKeystore.privacySpendGateFor(wallet, asset);
+  try {
+    const admission = await gate.enter(wallet, signal).catch(error => {
+      // First use has no ledger. Normal send enrollment and admission still apply.
+      if (error instanceof WowLedgerRefusal && error.cause === 'ledger_enrollment_required') return null;
+      throw error;
+    });
+    if (admission) {
+      try {
+        if (admission.mode === 'ledger') await gate.checkOrdinaryAvailability(admission);
+      } finally { await admission.close(); }
+    }
+  } catch (error) {
+    if (error instanceof WowLedgerRefusal && error.cause === 'ordinary_operation_unresolved') return blocked();
+    return { ok: false, error: 'Could not check saved payments. Unlock the same wallet and check its server.' };
+  }
+  scope.current();
   // 1. Resolve recipient BTC pubkey for targeted-tip ECIES.
   let recipientTipKeyHex: string | undefined;
   if (!fields.isPublic) {
@@ -646,6 +671,7 @@ async function createXmrWowTip(
   }
   if (!sendResult.ok || !candidateTxid || sendResult.txid !== candidateTxid) {
     if (candidateTxid || sendResult.ok) return uncertain();
+    if (sendResult.refusalCode === 'ordinary_operation_unresolved') return blocked();
     return { ok: false, error: sendResult.error };
   }
 
