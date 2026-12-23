@@ -1,3 +1,4 @@
+import { waitForReview } from './review.js';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { deriveAllKeys } from '../../core/src/hd.js';
@@ -53,7 +54,7 @@ async function balance(wallet: LiveWallet, asset: Asset, before: boolean) {
   return current;
 }
 
-async function review(sender: LiveWallet, asset: Asset, address: string) {
+async function review(sender: LiveWallet, asset: Asset, address: string, progress: LiveLane['progress']) {
   const page = sender.page;
   const id = (name: string) => page.getByTestId(name);
   await page.getByRole('button', {name:/^↗\s*Send$/}).click();
@@ -69,13 +70,13 @@ async function review(sender: LiveWallet, asset: Asset, address: string) {
   await expect(page.getByText(address, {exact:true})).toBeVisible();
   await id('send-review-submit').click({timeout:90_000});
   const dialog = id('action-dialog');
-  await dialog.or(id('operation-password')).first().waitFor({timeout:120_000});
+  await waitForReview(page, asset, true, progress);
   if (await id('operation-password').isVisible()) {
     check(await page.locator('form[role=dialog] p').first().textContent() === 'Send ' + asset.toUpperCase() + ' to ' + address,
       'Unexpected password purpose');
     check(await sender.answerPasswordPrompt(), 'Unable to verify sender');
+    await waitForReview(page, asset, false, progress);
   }
-  await dialog.waitFor({timeout:120_000});
   await expect(dialog.locator('#action-dialog-title')).toHaveText('Review payment fee');
   await expect(id('action-dialog-continue')).toHaveText('Send payment');
   const message = await dialog.locator('#action-dialog-message').textContent();
@@ -168,7 +169,7 @@ test('one controlled payment from Alice with verified primary destination', asyn
   const debit = await balance(alice, asset, true);
   check(debit.confirmed >= amountAtomic + toAtomic(asset, feeCap), 'Insufficient available funds');
   live.progress(legId + ': entering exact amount for fee review');
-  const { fee, message, dialog } = await review(alice, asset, destination);
+  const { fee, message, dialog } = await review(alice, asset, destination, live.progress);
   gate.verify(0);
   live.progress(legId + ': exact destination, amount, network fee ' + fromAtomic(asset,fee) + ' and total verified');
   if (!send) {
