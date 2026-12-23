@@ -548,7 +548,7 @@ export function SwapTab(props: SwapTabProps) {
                   } : {}),
                   ...(scoped ? { evidence: orderEvidence(trade) } : {}),
                   pay: scoped ? swapAmount(trade.fromAmountAtomic, trade.fromAsset) : 'unknown',
-                  receive: scoped ? swapAmount(trade.state.state === 'completed' ? trade.state.toAmount : trade.toAmountEstimateAtomic, trade.toAsset) : 'unknown',
+                  receive: scoped ? swapAmount(trade.state.state === 'completed' ? payoutAmount(trade.state.toAmount) : trade.toAmountEstimateAtomic, trade.toAsset) : 'unknown',
                   status: scoped ? statusLabel(trade) : expired ? 'Expired' : 'Older saved swap',
                   ...(!scoped ? { detail: 'This record does not identify the wallet or server it came from.' } : {}),
                   actionLabel: scoped && retainedSwapStep(view.step, trade) === 2 ? 'Review deposit' : 'View status',
@@ -1965,6 +1965,12 @@ function safeAtomicBigInt(raw: string | undefined | null, label: string): bigint
   }
 }
 
+// Older receipts use '0' for a missing final payout. Never present that
+// sentinel as a measured transfer, or substitute the earlier quote for it.
+function payoutAmount(atomic: string): string {
+  return /^0+$/.test(atomic) ? '' : atomic;
+}
+
 function statusLabel(swap: SwapInFlight): string {
   const { state, toAsset: toAssetId } = swap;
   switch (state.state) {
@@ -1987,6 +1993,7 @@ function statusLabel(swap: SwapInFlight): string {
       // "139900946". Defensive parse: a decimal-string here used
       // to white-screen the wizard before the 2026-06-13 backend
       // decimal→atomic conversion fix.
+      if (!payoutAmount(state.toAmount)) return 'Completed · Payout amount unavailable';
       const parsed = safeAtomicBigInt(state.toAmount, 'completed.toAmount');
       const formatted = parsed !== null
         ? formatAmountWithTicker(parsed, toAssetId)

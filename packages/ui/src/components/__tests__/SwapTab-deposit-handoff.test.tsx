@@ -625,3 +625,13 @@ for (const [index,[provider, wizardId, deposit]] of PROVIDERS.entries()) {
     assert.deepEqual(m.handedOff,[]);
   });
 }
+
+test('a saved completion without a payout does not claim zero was sent', async () => {
+  const trade: SwapInFlight = {...TROCADOR_DEPOSIT, ownerScope:'same wallet and backend',
+    state:{state:'completed',outboundTxId:'',toAmount:'0'}};
+  const m = await mountOnDepositStep(PROVIDERS[0]![1],trade,notInThisTest);
+  click(byTestId(m.root,'swap-wizard-cancel')!);
+  await settle();
+  assert.match(m.root.textContent ?? '', /Payout amount unavailable/);
+  assert.doesNotMatch(m.root.textContent ?? '', /0 LTC sent/);
+});
