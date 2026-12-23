@@ -629,7 +629,7 @@ async function sendXmrWow(
     // can take more time than the ledger grants for approving a payment.
     const walletSignal = walletKeystore.captureSessionSignal(wallet);
     const signal = feeScope.signal ? AbortSignal.any([walletSignal, feeScope.signal]) : walletSignal;
-    if (!await prefetchPublicXmrDecoys(api, signal, feeScope.current)) {
+    if (!await prefetchPublicXmrDecoys(api, signal, feeScope.current, undefined, walletSignal)) {
       return { ok: false, error: 'No XMR was sent. Your wallet server couldn’t load the payment data. Wait a moment and try again.' };
     }
   }

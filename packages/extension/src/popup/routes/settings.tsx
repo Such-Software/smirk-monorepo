@@ -1,3 +1,4 @@
+import { DeskControls } from '../desk-controls';
 import { IS_DESKTOP, DESKTOP_AUTO_LOCK_MINUTES } from '../singletons';
 import { useEffect, useState, useRef } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
@@ -1404,6 +1405,7 @@ function SettingsStub({ wallet, onLock, onForgetComplete, sessionState, navigate
           onClick={() => void navigate('connections')}>Connections</button>}
       </div>
       {!IS_DESKTOP && <ExtensionConnectionOptions />}
+      {IS_DESKTOP && <DeskControls wallet={wallet} />}
       {IS_DESKTOP && (
           <DesktopAutoLockChoices
             value={autoLockMinutes}

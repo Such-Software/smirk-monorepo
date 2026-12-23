@@ -1,15 +1,30 @@
 import type {api} from '@smirk/core';
 
+// An ordinary retry can skip a redundant warm-up on the same route. Store
+// only a success timestamp. Spend plans always draw their own fresh outputs.
+const warmed = new WeakMap<AbortSignal, {client: object; generation: number; at: number}>();
+
 /** One public RingCT bucket. Its contents must never enter a spend plan. */
-export async function prefetchPublicXmrDecoys(client: Pick<typeof api,'getRandomOuts'>, signal: AbortSignal, assertCurrent: () => void, trackTerminal?: (terminal: Promise<void>) => void): Promise<boolean> {
+export async function prefetchPublicXmrDecoys(client: Pick<typeof api,'getRandomOuts'> & Partial<Pick<typeof api,'getBackendGeneration'>>,
+  signal: AbortSignal, assertCurrent: () => void, trackTerminal?: (terminal: Promise<void>) => void,
+  ordinarySession?: AbortSignal): Promise<boolean> {
   assertCurrent();
   signal.throwIfAborted();
+  ordinarySession?.throwIfAborted();
+  const generation = client.getBackendGeneration?.();
+  const previous = ordinarySession && warmed.get(ordinarySession);
+  if (previous && previous.client === client && previous.generation === generation &&
+      performance.now() - previous.at < 45_000) return true;
   const result = await client.getRandomOuts('xmr', 15, {
     signal, timeoutMs: 60_000, maxResponseBytes: 1024 * 1024, assertCurrent, ...(trackTerminal ? {trackTerminal} : {}),
   });
   assertCurrent();
   signal.throwIfAborted();
-  return !result.error && Boolean(result.data?.outputs.length);
+  ordinarySession?.throwIfAborted();
+  const ready = !result.error && Boolean(result.data?.outputs.length);
+  if (ready && ordinarySession && generation !== undefined && generation === client.getBackendGeneration?.())
+    warmed.set(ordinarySession, {client,generation,at:performance.now()});
+  return ready;
 }
 
 export async function prepareSwapXmrDecoys(client: Pick<typeof api,'getRandomOuts'>, ownerSignal: AbortSignal, assertCurrent: () => void): Promise<void> {

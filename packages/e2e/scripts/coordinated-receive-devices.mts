@@ -139,7 +139,7 @@ async function launch(profile?: string, recover = false): Promise<Device> {
   await page.getByTestId('onboarding-import-warning-continue').click();
   for (const [i, word] of phrase.split(' ').entries()) await page.getByTestId('onboarding-import-word-' + i).fill(word);
   await page.getByTestId('onboarding-import-continue').click();
-  for (const asset of ['xmr','wow']) await page.getByTestId('restore-mode-' + asset).selectOption('skip');
+  for (const asset of ['xmr','wow']) await page.getByTestId('restore-mode-' + asset).selectOption('resume');
   await page.getByTestId('import-restore-continue').click();
   await page.getByTestId('onboarding-password-input').fill(password);
   await page.getByTestId('onboarding-password-confirm-input').fill(password);
@@ -221,6 +221,14 @@ try {
    await issue(restored).click();
    await expect(restored.page.getByTestId('receive-address')).toHaveText(address(asset,40));
    console.log(asset.toUpperCase(),'clean profile discovered funded leaf 39 beyond a spent leaf and safely issued leaf 40');
+ }
+ for(const asset of ['xmr','wow'] as const) {
+   const before=allocations.get(asset)!.size;
+   await receive(restored,asset);
+   await issue(restored).click();
+   await expect(restored.page.getByTestId('receive-address')).toHaveText(address(asset,before+1));
+   assert.equal(allocations.get(asset)!.size,before+1);
+   console.log(asset.toUpperCase(),'seed restore resumed the scanner and issued the next unused subaddress');
  }
  const priorDisplayed=new Map<Asset,string>();
  for(const asset of assets) priorDisplayed.set(asset,await(await receive(right,asset)).innerText());

@@ -5,6 +5,7 @@ pub mod eigenswap;
 mod execution_backup;
 mod portable;
 pub mod backup_folder;
+pub mod desk_status;
 use rand_core::{OsRng, RngCore};
 use serde::{
     de::{self, MapAccess, Visitor},

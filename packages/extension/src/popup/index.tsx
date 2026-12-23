@@ -207,6 +207,7 @@ import { receiveAllocationPolicy } from './receive-coordination';
 import { currentUtxoReceiveAddress, issueUtxoReceiveAddress, readUtxoScan, utxoReceiveLimit } from './receive-utxo';
 import { readPendingUtxoHistory } from './pending-utxo-history';
 import { send } from './send-handler';
+import { DeskPublisher, WalletReview } from './wallet-review';
 import { WowPaymentRecoveryPanel } from './wow-payment-recovery-panel';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 import { confirmAction, showMessage, useActionDialogScope } from './action-dialog';
@@ -3019,6 +3020,8 @@ function App() {
   </div>;
   return (
     <StateProvider store={store} router={router}>
+      {IS_DESKTOP && <DeskPublisher wallet={walletState.wallet} session={session}
+        swap={!!(activeSwapLink || nativeManager || restoreReview)} />}
       <AppShell
         layout={ACTION_POPUP ? 'popup' : 'auto'}
         onPopOut={() => openPopOut(walletState?.kind === 'unlocked' ? walletState.wallet : undefined)}
@@ -3047,7 +3050,7 @@ function App() {
         }
         routes={{
           home: (
-            <>{activeSwapLink}<HomeRouter
+            <><HomeRouter basicSwap={activeSwapLink}
               onLock={lockHandler}
               wallet={walletState.wallet}
               session={session}
@@ -3248,6 +3251,7 @@ function App() {
 // ----- Home & its drill-downs -----
 
 function HomeRouter({
+  basicSwap,
   wallet,
   session,
   caps,
@@ -3262,6 +3266,7 @@ function HomeRouter({
   declineNostrLink,
   smirkHandle,
 }: {
+  basicSwap: preact.ComponentChildren;
   wallet: UnlockedWallet;
   session: WalletSession | null;
   restoreContext: RestoreContext | null;
@@ -4653,6 +4658,14 @@ function HomeRouter({
               </div>
             );
           })()}
+          <WalletReview wallet={wallet} basic={basicSwap}
+            hasTips={readyToShareCount > 0 || tips.some(t => !t.confirming && t.fundingConfirmations >= t.confirmationsRequired)}
+            open={asset => void store.update(state => {
+              assertDialogCurrent();
+              state.route = {current: `home/asset/${asset}`, params:{checkPayment:true}};
+            })}
+            swaps={() => void navigate('swap/native/saved')}
+            tips={<>
           {(() => {
             const claimable = tips.filter(
               (t) => !t.confirming && t.fundingConfirmations >= t.confirmationsRequired,
@@ -4678,6 +4691,7 @@ function HomeRouter({
             count={readyToShareCount}
             onView={() => void navigate('settings/sent-tips')}
           />
+            </>} />
           <LegacyFundsBanner
             count={legacyFundsCount}
             onView={() => void navigate('settings/old-addresses')}

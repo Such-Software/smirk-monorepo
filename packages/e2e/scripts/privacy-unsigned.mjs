@@ -300,6 +300,16 @@ async function exercise(asset, script, phase, reselect, initial = script, fromTi
     await p.getByTestId('lockscreen-password-input').fill(password);
     await p.getByRole('button', { name: 'Unlock', exact: true }).click();
     await p.getByTestId('lockscreen-password-input').waitFor({ state: 'hidden' });
+    if (!upgrade && phase === 'Reserved') {
+      await p.getByTestId('nav-tab-home').click();
+      await p.getByTestId('nav-tab-home').click();
+      const panel = p.getByTestId('wallet-review');
+      await panel.locator('summary').click();
+      const entry = panel.getByTestId('review-' + asset);
+      await entry.getByText('Unsigned payment', {exact:false}).waitFor();
+      await entry.click();
+      console.log(asset, 'found unsigned reservation on Home after restart');
+    }
     await p
       .getByTestId(asset + '-payment-recovery')
       .locator('summary')

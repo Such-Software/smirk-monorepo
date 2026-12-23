@@ -686,3 +686,34 @@ html .smirk-inbox .inbox-tabs button[aria-selected="true"], html .smirk-inbox bu
   .inbox-tabs { max-width: 28rem; margin-bottom: 24px; }
   .inbox-heading h2 { font-size: 1.5rem; }
 }
+
+.wallet-review {
+  background: var(--smirk-bg-sunken);
+  border: 1px solid var(--smirk-border);
+  border-radius: var(--smirk-radius, 10px);
+  margin-bottom: 8px;
+  padding: 0 10px;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+.wallet-review > summary {
+  cursor: pointer;
+  padding: 10px 0;
+  min-height: 44px;
+  box-sizing: border-box;
+}
+.wallet-review > button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  border-top: 1px solid var(--smirk-border);
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  white-space: normal;
+}

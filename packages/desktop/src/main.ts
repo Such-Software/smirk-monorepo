@@ -45,6 +45,7 @@ import { getIdentifier } from '@tauri-apps/api/app';
 import { installEigenResume } from '../../extension/src/popup/eigenswap-checkpoint';
 import { installEigenSetup } from '../../extension/src/popup/eigenswap-setup';
 import { installEigenQuoteReader, type EigenQuote } from '../../extension/src/popup/eigenswap-quote-panel';
+import { installDeskWriter } from '../../extension/src/popup/desk-status';
 import { installEigenCheckpointReader } from '../../extension/src/popup/eigenswap-checkpoint';
 import { api } from '@smirk/core';
 import { createDesktopEgress } from './private-egress';
@@ -128,6 +129,7 @@ async function boot(): Promise<void> {
       allowRead: allow => invoke('plugin:browser-status|allow_read', { allow }),
       customRegistration: !/Win/i.test(navigator.platform),
     };
+    installDeskWriter(snapshot => invoke<void>('smirk_publish_desk_status', { snapshot }));
     installEigenCheckpointReader(async request => {
       try { return await invoke('smirk_eigenswap_checkpoint', request); }
       catch (e) {

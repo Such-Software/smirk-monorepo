@@ -474,6 +474,7 @@ export function AssetDetailScreen({
               <TxRow
                 key={activityRowId(row)}
                 row={row}
+                tipHeight={tipHeight}
                 assetId={assetId}
                 {...(hidden ? { hidden } : {})}
                 {...(!hidden ? { onClick: () => setSelection({ asset: assetId, id: activityRowId(row) }) } : {})}
@@ -802,8 +803,17 @@ function ActionPill({
 // TxRow: discriminated by row kind. Common chrome: amount + arrow + meta.
 // ============================================================================
 
+function historyStatus(height: number | 'pending', tip: number | undefined) {
+  if (height === 'pending') return 'pending';
+  if (tip === undefined || !Number.isSafeInteger(tip) || tip < height || !Number.isSafeInteger(height) || height < 1)
+    return '#' + height;
+  const count = tip - height + 1;
+  return count + (count === 1 ? ' confirmation' : ' confirmations');
+}
+
 function TxRow({
   row,
+  tipHeight,
   assetId,
   hidden,
   onClick,
@@ -813,6 +823,7 @@ function TxRow({
   onTipActionDone,
 }: {
   row: AssetDetailTxRow;
+  tipHeight: number | undefined;
   assetId: string;
   hidden?: boolean;
   onClick?: () => void;
@@ -849,8 +860,7 @@ function TxRow({
   switch (row.kind) {
     case 'utxo': {
       incoming = row.direction === 'in';
-      const status =
-        row.heightOrPending === 'pending' ? 'pending' : `#${row.heightOrPending}`;
+      const status = historyStatus(row.heightOrPending, tipHeight);
       // The fee was already being carried on the row and then thrown away. It
       // is the difference between "you sent 0.01" and "0.01 left your wallet",
       // so show it where we have it.
@@ -866,8 +876,7 @@ function TxRow({
     }
     case 'cryptonote': {
       incoming = row.direction === 'in';
-      const status =
-        row.heightOrPending === 'pending' ? 'pending' : `#${row.heightOrPending}`;
+      const status = historyStatus(row.heightOrPending, tipHeight);
       const purpose = contextLabel(row.context);
       meta = purpose ? `${status} · ${purpose}` : status;
       copyableId = row.txid;
@@ -1075,12 +1084,11 @@ function TxRow({
           </div>
           <div
             style={{
-              fontSize: 10,
+              fontSize: 13,
               color: 'var(--smirk-fg-muted)',
-              whiteSpace: 'nowrap',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              marginTop: 1,
+              overflowWrap: 'anywhere',
+              lineHeight: 1.35,
+              marginTop: 2,
             }}
           >
             {meta}

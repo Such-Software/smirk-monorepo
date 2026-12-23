@@ -883,13 +883,30 @@ async function makeOrdinaryHistorySpace(session: OperationSession): Promise<void
   if (next.operations.length >= WOW_LEDGER_MAX_OPERATIONS) return fail('operation_capacity');
   await persistOperationSnapshot(session, next);
 }
-async function refreshObservedOrdinary(session:OperationSession):Promise<void>{
-  session.current();session.confirmedOrdinary.clear();
-  for(const row of session.snapshot.operations){
-    if(row.kind===privacySpendKind(row.plan.asset,'Follower')||row.phase!=='Signed'||!row.observation)continue;
-    const evidence=row.observation.kind==='confirmed-own'?await observeOrdinaryInclusion(session,row):await observeOrdinaryConflict(session,row,row.observation.transaction32);session.current();
-    if(evidence)session.confirmedOrdinary.add(row.id32);
+async function refreshObservedOrdinary(session: OperationSession): Promise<void> {
+  session.current();
+  session.confirmedOrdinary.clear();
+  const rows = session.snapshot.operations.filter(row =>
+    row.kind !== privacySpendKind(row.plan.asset, 'Follower') && row.phase === 'Signed' && row.observation);
+  // Independent evidence reads only. Bound response memory, drain both owners
+  // on failure and never reuse observations across admissions.
+  const verified: string[] = [];
+  for (let i = 0; i < rows.length; i += 2) {
+    session.current();
+    const batch = await Promise.allSettled(rows.slice(i, i + 2).map(async row => {
+      const observation = row.observation!;
+      const evidence = observation.kind === 'confirmed-own'
+        ? await observeOrdinaryInclusion(session, row)
+        : await observeOrdinaryConflict(session, row, observation.transaction32);
+      return evidence ? row.id32 : null;
+    }));
+    session.current();
+    for (const result of batch) {
+      if (result.status === 'rejected') throw result.reason;
+      if (result.value) verified.push(result.value);
+    }
   }
+  for (const id of verified) session.confirmedOrdinary.add(id);
 }
 async function broadcastCachedSigned(session: OperationSession, reference: WowSpendOperationRef): Promise<WowSignedBroadcastSummary> {
   let row = operationRow(session, reference); const follower = followerRow(session, row, 'broadcast'); validateCachedSigned(session, row);

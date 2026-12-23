@@ -119,6 +119,13 @@ const noticeText: Record<string,string> = {
   'lock-expired':'The Bitcoin lock expired. Do not submit it.',
 };
 
+const settlementSteps = [
+  ['ready-to-lock', 'checking-lock-broadcast'],
+  ['awaiting-maker-payment', 'checking-maker-payment'],
+  ['awaiting-maker-redemption'],
+  ['preparing-sweep', 'sweep-sent', 'complete'],
+];
+
 export function EigenProgress({trade, preview = false, reader}: {
   trade: SavedEigenTrade; preview?: boolean; reader?: EigenCheckpointReader | undefined;
 }) {
@@ -135,10 +142,16 @@ export function EigenProgress({trade, preview = false, reader}: {
     } catch {setFeedback('Could not verify the payout. Check the latest swap status.');}
     finally {approving.current=false;}
   }
+  const step = settlementSteps.findIndex(group => group.includes(trade.stage));
   const label = Object.hasOwn(stages, trade.stage) ? stages[trade.stage] : 'Unknown swap stage';
   return <section class="eigen-stack" data-testid="eigen-progress" data-stage={trade.stage}>
     <div role="status" class="eigen-status" data-settled={trade.stage === 'complete' && trade.terminal && !preview}>
-      <span>{preview ? 'Backup preview' : trade.terminal ? 'Saved outcome' : 'Last saved stage'}</span>
+      <span>{preview ? 'Backup preview' : trade.terminal ? 'Saved outcome' : step < 0 ? 'Last saved stage' : 'Step ' + (step + 1) + ' of 4'}
+      {!preview && !trade.terminal && step >= 0 && <div aria-hidden="true"
+        style={{display:'flex', gap:4, marginBlock:6}}>
+        {settlementSteps.map((group, i) => <span key={group[0]} style={{height:5, flex:1,
+          borderRadius:4, background:'currentColor', opacity:i <= step ? 1 : 0.18}} />)}
+      </div>}</span>
       <h2 {...(trade.terminal && !preview ? {'data-testid':'eigen-receipt'} : {})}>{label}</h2>
     </div>
     <Locks btc={trade.btc_lock_sat} xmr={trade.xmr_lock_piconero}/>

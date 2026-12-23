@@ -75,3 +75,14 @@ test('the swap status and the explorer reach their own handlers', async () => {
   mount(null, root as never);
   await settle();
 });
+
+test('activity uses known chain height and retains the fee and swap context', () => {
+  const history = [{...DEPOSIT,heightOrPending:100}];
+  const confirmed = render(screen({history,tipHeight:102}));
+  assert.match(confirmed,/3 confirmations/);
+  assert.match(confirmed,/fee 0\.00000154/);
+  assert.match(confirmed,/swap → XMR/);
+  assert.match(render(screen({history,tipHeight:100})),/1 confirmation ·/);
+  assert.match(render(screen({history,tipHeight:99})),/#100/);
+  assert.doesNotMatch(render(screen({history,tipHeight:102,hidden:true})),/0\.00000154/);
+});

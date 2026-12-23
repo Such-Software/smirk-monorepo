@@ -1456,3 +1456,33 @@ test('independent owners serialize privacy admission and reopen ordinary and swa
     }
   }
 });
+
+test('prior payment evidence reads in pairs, drains failures, and publishes no partial clearance', async () => {
+  let active = 0, peak = 0, calls = 0, failing = false;
+  const refresh = await c1Private('refreshObservedOrdinary', {
+    observeOrdinaryInclusion: async () => {
+      const index = ++calls;
+      active++;
+      peak = Math.max(peak, active);
+      try {
+        if (failing && index === 3) throw Error('retirement failed');
+        await new Promise(resolve => setImmediate(resolve));
+        return {};
+      } finally {active--;}
+    },
+  });
+  const operations = Array.from({length:5}, (_,i) => ({
+    ...record(),id32:h('paid' + i),phase:'Signed',observation:{kind:'confirmed-own'},
+  }));
+  const session = {current(){},confirmedOrdinary:new Set<string>(),snapshot:{operations}};
+  await refresh(session);
+  assert.equal(peak,2);
+  assert.equal(calls,5);
+  assert.equal(session.confirmedOrdinary.size,5);
+  failing=true;
+  calls=0;
+  await assert.rejects(refresh(session) as Promise<void>,/retirement failed/);
+  assert.equal(calls,4);
+  assert.equal(active,0);
+  assert.equal(session.confirmedOrdinary.size,0);
+});

@@ -5,10 +5,12 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import type {UnlockedWallet} from '@smirk/core';
 const {api,chainProviders,decodeUrlFragmentKey,decryptPublicTipPayload,generateMnemonicPhrase} = await import('@smirk/core');
-const {monero} = await import('@smirk/wasm');
+import {readFile} from 'node:fs/promises';
+const {monero, initialize} = await import('@smirk/wasm');
+await initialize(await readFile(new URL('../../../../../crates/smirk-wasm/pkg/smirk_wasm_bg.wasm', import.meta.url)));
 const {dispatchSocialTip} = await import('../tip-handler');
 const {walletKeystore} = await import('../singletons');
-const {prepareSyntheticWowSpendFixture} = await import('./_wow-spend-fixture');
+const {prepareSyntheticPrivacySpendFixture} = await import('./_wow-spend-fixture');
 import type {TipKeyBackup} from '../tip-key-backup';
 const {decryptTipKeyBackup,decryptTipKeyBackupFragment,storeTipKeyBackup} = await import('../tip-key-backup');
 
@@ -139,8 +141,8 @@ test('reordered serialized fields preserve the exact encrypted recovery material
   assert.deepEqual(storage.events, ['write', 'read']);
 });
 
-async function wowDispatcher(t: TestContext, fault: StorageFault = {}) {
-  await prepareSyntheticWowSpendFixture(t);
+async function wowDispatcher(t: TestContext, fault: StorageFault = {}, coin: 'wow' | 'xmr' = 'wow') {
+  await prepareSyntheticPrivacySpendFixture(t, [coin]);
   await walletKeystore.destroy();
   const wallet = await walletKeystore.createWallet({ mnemonic: generateMnemonicPhrase(), password: crypto.randomUUID(), iterations: 1_000 });
   const storage = memoryStorage(t, fault);
@@ -171,7 +173,7 @@ async function wowDispatcher(t: TestContext, fault: StorageFault = {}) {
     effects.signatures += 1;
     return JSON.stringify({ success: true, data: { tx_hex: '00', tx_hash: 'a'.repeat(64), fee: 1_000_000 } });
   });
-  const lws = chainProviders.lws('wow');
+  const lws = chainProviders.lws(coin);
   t.mock.method(lws, 'registerAccount', async () => ({data:{success:true,message:'registered'}}));
   t.mock.method(lws, 'listOutputs', async () => {
       effects.inputReads += 1;
@@ -189,12 +191,12 @@ async function wowDispatcher(t: TestContext, fault: StorageFault = {}) {
       effects.broadcasts += 1;
       return { status: 200, data: { success: true, status: 'ok' } };
     });
-  wallet.addresses.wow = 'synthetic-sender-address';
+  wallet.addresses[coin] = 'synthetic-sender-address';
   return {
     storage, effects, wallet, btcPrivateKey: wallet.keys.btc.privateKey, ciphertext: () => backendCiphertext,
     dispatch: (notify?: () => void) => dispatchSocialTip({
       wallet, senderUserId: 'synthetic-sender',
-      fields: { assetId: 'wow', amountAtomic: 300_000_000_000n, isPublic: true,
+      fields: { assetId: coin, amountAtomic: 300_000_000_000n, isPublic: true,
         platform: 'smirk', username: '', senderAnonymous: false },
       onBroadcast: () => { effects.notifications += 1; notify?.(); },
     }),
@@ -218,16 +220,17 @@ for (const [label, fault] of [
   });
 }
 
-test('WOW funding waits for matching readback, then retains decryptable recovery material', async (t) => {
+for (const coin of ['wow','xmr'] as const)
+test(coin + ' funding waits for matching readback, then retains decryptable recovery material', async (t) => {
   const feeUi = installFeeConsentDom(); t.after(() => feeUi.close());
   let approvals = 0;
   let release!: () => void;
   let reached!: () => void;
   const pending = new Promise<void>((resolve) => { release = resolve; });
   const readStarted = new Promise<void>((resolve) => { reached = resolve; });
-  const f = await wowDispatcher(t, { waitForRead: async () => { reached(); await pending; } });
+  const f = await wowDispatcher(t, { waitForRead: async () => { reached(); await pending; } }, coin);
   const dispatch = f.dispatch();
-  await readStarted;
+  await Promise.race([readStarted, dispatch.then(r => assert.fail(r.ok ? "funded before readback" : r.error))]);
   assert.deepEqual(f.effects, { drafts: 1, signatures: 0, broadcasts: 0, funded: 0, canceled: 0, notifications: 0, inputReads: 0 });
   feeUi.beforeContinue(() => { approvals++; assert.equal(f.effects.signatures, 0); assert.equal(f.effects.broadcasts, 0); assert.ok(f.storage.records.has(`${PREFIX}synthetic-tip`)); assert.match(document.body.textContent ?? '', /Maximum network fee/); });
   release();

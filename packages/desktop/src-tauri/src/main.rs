@@ -195,6 +195,7 @@ fn main() {
             smirk_desktop::wallet_store::eigenswap::smirk_eigenswap_checkpoint,
             smirk_desktop::wallet_store::backup_folder::smirk_eigenswap_backup_folder,
             smirk_desktop::wallet_store::smirk_wallet_store_read,
+            smirk_desktop::wallet_store::desk_status::smirk_publish_desk_status,
             smirk_desktop::wallet_store::smirk_wallet_store_mutate,
             browser_plugin::smirk_browser_open,
             browser_plugin::smirk_browser_close,

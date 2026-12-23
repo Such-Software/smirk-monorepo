@@ -64,3 +64,25 @@ test('cancel, changing wallet/backend, losing focus or a cold backend cannot pro
   }finally{wait.resolve();ui.cleanup();}
  }
 });
+
+test('ordinary warmup remembers only success in the same wallet and backend, never a swap', async () => {
+  const {prefetchPublicXmrDecoys} = await import('../xmr-decoy-prefetch');
+  const owner = new AbortController();
+  let generation = 1, calls = 0;
+  const client = {
+    getBackendGeneration: () => generation,
+    getRandomOuts: async () => ({data:{outputs:++calls > 1 ? [{}] : []}}),
+  } as unknown as Parameters<typeof prefetchPublicXmrDecoys>[0];
+  const attempt = () => prefetchPublicXmrDecoys(client, new AbortController().signal, ()=>{}, undefined, owner.signal);
+  assert.equal(await attempt(),false);
+  assert.equal(await attempt(),true);
+  assert.equal(await attempt(),true);
+  assert.equal(calls,2);
+  await prefetchPublicXmrDecoys(client,owner.signal,()=>{});
+  assert.equal(calls,3);
+  generation++;
+  assert.equal(await attempt(),true);
+  assert.equal(calls,4);
+  owner.abort();
+  await assert.rejects(attempt);
+});
