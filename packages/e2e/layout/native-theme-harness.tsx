@@ -6,6 +6,7 @@ import { StateProvider } from '../../ui/src/state/hooks';
 import { AppShell } from '../../ui/src/components/shell/AppShell';
 import { registry } from '@smirk/assets';
 import { EthereumRow } from '../../extension/src/popup/routes/ethereum-row';
+import { SendProgress } from '../../ui/src/components/SendProgress';
 import { HomeTab } from '../../ui/src/components/HomeTab';
 // @ts-expect-error Test-only virtual module embeds the extension's real local SVGs.
 import { layoutCoinIcons } from 'layout-local-coin-icons';
@@ -43,6 +44,10 @@ const metadata: NativeSwapSettlementMetadata = {
 function Surface() {
   const [candidate, setCandidate] = useState('');
   const view = query.get('view');
+  if (view === 'send-progress') return <>
+    <SendProgress phase="preparing" amount="0.4" ticker="XMR" />
+    <SendProgress phase="submitting" amount="12345678.12345678901" ticker="WOW" />
+  </>;
   if (view === 'home' || view === 'six') return <HomeTab balance={{totalDisplay:'$123.45',denominationLabel:'USD',hidden:false,onToggleHidden:prohibited,
       ...(view === 'six' ? { freshness: { refreshing: true, lastSuccessAt: null, lastAttemptFailed: false } } : {})}}
     actions={{onTip:prohibited,onSend:prohibited,onReceive:prohibited,onSwap:prohibited}}

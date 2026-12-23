@@ -753,8 +753,10 @@ test('a pending XMR send names the amount and coin and rejects repeated clicks',
   click(button); click(button); await settle();
   assert.equal(m.submits.length, 1);
   assert.ok(isDisabled(sendButton(m)));
+  assert.ok(shown(m.root, 'send-progress'));
   assert.match(m.root.textContent, /Preparing 0.013 XMR/);
   pending.resolve({ ok: false, error: 'No XMR was sent.' }); await settle();
+  assert.equal(shown(m.root, 'send-progress'), false);
   assert.match(m.root.textContent, /No XMR was sent/);
 });
 
@@ -861,6 +863,7 @@ test('closing during a broadcast leaves an unverified checkpoint before its repl
     return reply.promise;
   });
   click(sendButton(m)); await settle();
+  assert.ok(shown(m.root, 'send-progress'));
   assert.match(m.root.textContent, /Submitting 0\.0001 BTC/);
   assert.deepEqual(m.submits, [applyRelayFloor(TIERS.normal!)]);
   const saved = (await m.store.load()).wizards.send!;

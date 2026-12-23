@@ -121,6 +121,63 @@ code {
   border-radius: 3px;
 }
 
+/* The send cannot be pressed again, but its status must stay legible. */
+.smirk-send-status {
+  margin-top: 16px;
+  text-align: center;
+  color: var(--smirk-fg);
+  font-weight: 600;
+}
+.smirk-send-status > button:disabled {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 14px;
+  border: 0;
+  border-radius: var(--smirk-radius, 10px);
+  background: var(--smirk-accent);
+  color: var(--smirk-accent-fg);
+  opacity: 1;
+  cursor: progress;
+}
+.smirk-send-progress {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.smirk-send-ring {
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-bottom-color: color-mix(in srgb, currentColor 35%, transparent);
+}
+.smirk-send-status[data-phase="submitting"] {
+  padding: 24px 12px;
+}
+.smirk-send-status[data-phase="submitting"] .smirk-send-ring {
+  width: 24px;
+  height: 24px;
+  color: var(--smirk-accent);
+}
+.smirk-send-progress .smirk-send-ring {
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .smirk-send-ring { animation: smirk-spin 900ms linear infinite; }
+}
+
 @keyframes smirk-spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }

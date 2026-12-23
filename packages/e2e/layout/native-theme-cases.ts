@@ -97,6 +97,37 @@ atViewport({width:380,height:600}, 'six assets fit the popup without scrolling',
   }
 });
 
+for (const viewport of viewports) {
+  atViewport(viewport, `send progress remains visible at ${viewport.width}px`, async ({page}) => {
+    await page.goto(pathToFileURL(pageFile).href + '?view=send-progress' + (viewport.width === 380 ? '&popup=1' : ''));
+    const rings = page.locator('.smirk-send-ring');
+    await expect(rings).toHaveCount(2);
+    await expect(page.getByTestId('send-review-submit')).toBeDisabled();
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    for (const theme of listThemes()) {
+      await page.evaluate(id => window.__layoutApplyTheme(id), theme.id);
+      await expectBundledFontsReady(page);
+      await expectNoHorizontalOverflow(page);
+      const visible = await rings.evaluateAll(nodes => nodes.every(node => {
+        const box = node.getBoundingClientRect();
+        const status = node.closest('.smirk-send-status')!;
+        const label = node.nextElementSibling!;
+        const motion = matchMedia('(prefers-reduced-motion: no-preference)').matches;
+        return box.width >= 18 && box.height >= 18 && box.bottom <= innerHeight
+          && label.scrollWidth <= label.clientWidth + 1 && status.scrollHeight <= status.clientHeight + 1
+          && (!motion || getComputedStyle(node).animationName === 'smirk-spin');
+      }));
+      expect.soft(visible, theme.id).toBe(true);
+    }
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    // Firefox RFP can mask the OS preference. Test what the page actually sees.
+    const reduced = await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
+    if (test.info().project.name !== 'firefox-rfp') expect(reduced).toBe(true);
+    await expect(rings.first()).toHaveCSS('animation-name', reduced ? 'none' : 'smirk-spin');
+    await expect(page.getByText('Preparing 0.4 XMR…')).toBeVisible();
+  });
+}
+
 for (const theme of listThemes()) for (const viewport of viewports) {
   atViewport(viewport, `registered theme ${theme.id}: native forms, consent and saved recovery at ${viewport.width}px`, async ({page}) => {
     const contacts: string[] = [];

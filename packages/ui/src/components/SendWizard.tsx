@@ -34,6 +34,7 @@ import { canonicalJson, applyRelayFloor, RELAY_FLOOR_SAT_PER_VB, utxoRecipientOu
 import { useWizard } from '../state/hooks';
 import { AssetIcon } from './AssetIcon';
 import { Button } from './Button';
+import { SendProgress } from './SendProgress';
 import { formatAmount, formatAmountWithAsset } from '../format';
 import { copyText } from '../clipboard';
 import { prepareSendDraft, sendSubmissionUnverified, SEND_RECEIPT_STEP, SEND_WIZARD_ID } from './send-draft';
@@ -414,8 +415,7 @@ export function SendWizard(props: SendWizardProps) {
     const assetId = fields.fromAssetId;
     const { startedAt } = wizard;
     if (unverified && submitting && assetId) {
-      const amount = fields.sweep ? 'up to your available balance in' : fields.amountText ?? '';
-      return <FullPageStatus>Submitting {amount} {assetId.toUpperCase()}…</FullPageStatus>;
+      return <SendProgress phase="submitting" amount={fields.sweep ? 'Max' : fields.amountText ?? ''} ticker={assetId.toUpperCase()} />;
     }
     return (
       <DoneStep
@@ -1796,9 +1796,11 @@ function Review({
         <PrimaryButton testid="send-review-unlock" onClick={onUnlockAgain}>Lock and unlock again</PrimaryButton>
       ) : error?.refusalCode === 'backend_selection_required' && onOpenBackend ? (
         <PrimaryButton testid="send-review-open-backend" onClick={onOpenBackend}>Choose wallet server</PrimaryButton>
+      ) : submitting ? (
+        <SendProgress phase="preparing" amount={sweep ? 'Max' : amountText} ticker={asset.ticker} />
       ) : (
-        <PrimaryButton testid="send-review-submit" disabled={submitting || !canSend} onClick={handleSubmit}>
-          {submitting ? `Preparing ${sweep ? 'your available balance in' : amountText} ${asset.ticker}…` : sweep ? 'Send Max 🔓' : 'Send 🔓'}
+        <PrimaryButton testid="send-review-submit" disabled={!canSend} onClick={handleSubmit}>
+          {sweep ? 'Send Max 🔓' : 'Send 🔓'}
         </PrimaryButton>
       )}
     </div>
