@@ -144,7 +144,7 @@ test('Send → BTC → fee tiers resolve (namespaced) → reach Review (no broad
   // The regression signal: a real sat/vB fee rate resolved and is shown on Review
   // (the estimateFee dialect fix). The Review label is "Fee tier <name> (N sat/vB)".
   await expect(root).toContainText(/sat\/vB/i);
-  await expect(reviewSubmit).toContainText(/Send/i);
+  await expect(reviewSubmit).toHaveText('Review final fee');
   footage.mark('btc-fee-review', 'BTC fee tier resolved, Review step reached');
 
   // Guard: we must NOT have advanced past Review (nothing broadcast).
@@ -248,7 +248,7 @@ test('Max on BTC shows the approximate-sweep note and reaches Review, never sent
   await page.getByTestId('send-compose-continue').click();
   await expect(page.locator('#root')).toContainText('Max (sweeps balance)');
   await expect(page.locator('#root')).toContainText('Max estimate; the final network fee may change.');
-  await expect(page.getByTestId('send-review-submit')).toHaveText(/Send Max/);
+  await expect(page.getByTestId('send-review-submit')).toHaveText('Review fee for Max');
   await expect(page.getByTestId('send-done-txid')).toHaveCount(0);
   expect(trip.count(), 'nothing was broadcast').toBe(0);
 });

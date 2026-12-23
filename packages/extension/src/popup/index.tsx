@@ -4584,57 +4584,15 @@ function HomeRouter({
       topNotice={
         <>
           {nostrLinkPrompt && (
-            <div
-              data-testid="nostr-link-consent"
-              style={{
-                fontSize: 12,
-                lineHeight: 1.4,
-                padding: '10px 12px',
-                borderRadius: 8,
-                marginBottom: 8,
-                background: 'var(--smirk-bg-sunken)',
-                border: '1px solid var(--smirk-border)',
-                color: 'var(--smirk-fg-muted)',
-              }}
-            >
+            <details data-testid="nostr-link-consent" class="smirk-handle-invite">
+              <summary>Let people find you on Nostr</summary>
               <div>
-                Link your Nostr identity to <b>@{nostrLinkPrompt}</b>? This publishes{' '}
-                <b>
-                  {nostrLinkPrompt}@{instanceHomeDomain()}
-                </b>{' '}
-                so people can find and message you. Your npub is public; your keys stay
-                on your device.
+                <p>Publish <b>{nostrLinkPrompt}@{instanceHomeDomain()}</b> with your public key so
+                  people can find and message you. Your private keys stay on this device.</p>
+                <Button variant="secondary" onClick={declineNostrLink}>Not now</Button>
+                <Button onClick={() => void confirmNostrLink()}>Link handle</Button>
               </div>
-              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                <button
-                  onClick={() => void confirmNostrLink()}
-                  style={{
-                    padding: '6px 14px',
-                    borderRadius: 8,
-                    border: 'none',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                    background: 'var(--smirk-accent)',
-                    color: 'var(--smirk-accent-fg, #1a1a1a)',
-                  }}
-                >
-                  Link
-                </button>
-                <button
-                  onClick={declineNostrLink}
-                  style={{
-                    padding: '6px 14px',
-                    borderRadius: 8,
-                    cursor: 'pointer',
-                    background: 'transparent',
-                    color: 'var(--smirk-fg-muted)',
-                    border: '1px solid var(--smirk-border)',
-                  }}
-                >
-                  Not now
-                </button>
-              </div>
-            </div>
+            </details>
           )}
           {(() => {
             // Sustained-failure warning: balances stayed stale past the threshold,

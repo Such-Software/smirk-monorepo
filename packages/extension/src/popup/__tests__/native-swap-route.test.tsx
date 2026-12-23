@@ -685,6 +685,15 @@ test('checking available funds is explicit and cannot start or reserve an offer'
  assert.match(info,/network fee/);
 });
 
+test('the offer check explains a balance below the peer minimum without requiring an amount',async()=>{
+ const props=base();
+ show({...props,availability:{state:'ready'},draft:{...props.draft,pair:'btc-xmr',sendLtc:''},
+   checkFunding:async()=>12345n});
+ await flush();
+ click(byTestId(root,'native-funding-check')!);await flush();
+ assert.match(byTestId(root,'native-funding-preview')!.textContent,/more than 0\.001 BTC plus the network fee/);
+});
+
 test('changing the pair cancels the old availability preview',async()=>{
  let signal:AbortSignal|undefined;
  const props={...base(),availability:{state:'ready' as const},
@@ -697,5 +706,5 @@ test('changing the pair cancels the old availability preview',async()=>{
  assert.ok(signal && !signal.aborted);
  show({...props,draft:{...props.draft,pair:'btc-xmr'}});await flush();
  assert.ok(signal.aborted);
- assert.doesNotMatch(root.textContent,/available before fees/);
+ assert.doesNotMatch(root.textContent,/Includes unconfirmed funds/);
 });

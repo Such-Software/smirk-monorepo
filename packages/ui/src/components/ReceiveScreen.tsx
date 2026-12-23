@@ -117,8 +117,8 @@ export function ReceiveScreen(props: ReceiveScreenProps) {
 
   const handleCopy = useCopyFeedback(props.handle, props.onCopy);
   return (
-    <div class={props.class} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <header style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+    <div class={props.class} style={{ display: 'flex', flexDirection: 'column', gap: 12, width:'100%', maxWidth:520, marginInline:'auto' }}>
+      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems:'center', fontSize: 14 }}>
         <button
           onClick={pickedAssetId && !props.initialAssetId ? () => setPickedAssetId(null) : props.onExit}
           aria-label={pickedAssetId && !props.initialAssetId ? 'Back' : 'Cancel'}
@@ -129,30 +129,6 @@ export function ReceiveScreen(props: ReceiveScreenProps) {
         <span style={{ opacity: 0.5 }}>{pickedAssetId ? 'Receive' : 'Choose asset'}</span>
         <span style={{ width: 60 }} />
       </header>
-
-      {props.handle && (
-        <button
-          data-testid="receive-handle"
-          onClick={props.onCopy ? handleCopy.copy : undefined}
-          style={{
-            textAlign: 'left',
-            padding: '10px 12px',
-            borderRadius: 10,
-            background: 'rgba(245,197,66,0.10)',
-            border: '1px solid rgba(245,197,66,0.35)',
-            color: 'inherit',
-            cursor: props.onCopy ? 'pointer' : 'default',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 2,
-          }}
-        >
-          <span style={{ fontSize: 11, opacity: 0.6 }}>Your Smirk handle{props.onCopy ? ' (tap to copy)' : ''}</span>
-          <span style={{ fontSize: 15, fontWeight: 700, wordBreak: 'break-all' }}>{props.handle}</span>
-        </button>
-      )}
-
-      {props.handle && handleCopy.ok !== null && <span role="status">{handleCopy.ok === false ? 'Copy failed. Select and copy the handle manually.' : handleCopy.ok ? 'Handle copied.' : ''}</span>}
 
       {!pickedAssetId ? (
         <PickAsset
@@ -184,6 +160,30 @@ export function ReceiveScreen(props: ReceiveScreenProps) {
             : {})}
         />
       )}
+
+      {props.handle && (
+        <button
+          data-testid="receive-handle"
+          onClick={props.onCopy ? handleCopy.copy : undefined}
+          style={{
+            textAlign: 'left',
+            padding: '10px 12px',
+            borderRadius: 10,
+            background: 'var(--smirk-bg-elevated)',
+            border: '1px solid var(--smirk-border)',
+            color: 'inherit',
+            cursor: props.onCopy ? 'pointer' : 'default',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2,
+          }}
+        >
+          <span style={{ fontSize: 13, opacity: 0.85 }}>Your Smirk handle{props.onCopy ? ' (tap to copy)' : ''}</span>
+          <span style={{ fontSize: 15, fontWeight: 700, wordBreak: 'break-all' }}>{props.handle}</span>
+        </button>
+      )}
+
+      {props.handle && handleCopy.ok !== null && <span role="status">{handleCopy.ok === false ? 'Copy failed. Select and copy the handle manually.' : handleCopy.ok ? 'Handle copied.' : ''}</span>}
     </div>
   );
 }
@@ -327,17 +327,16 @@ function ShowAddress({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 12 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div style={{ display:'flex', alignItems:'center', gap:8, width:'100%', flexWrap:'wrap', justifyContent:'center' }}>
         <AssetIcon assetId={assetId} size={28} {...(resolveIcon ? { resolveIcon } : {})} />
         <span style={{ fontWeight: 600, fontSize: 16 }}>{asset.displayName}</span>
-      </div>
-
       {history && <button type="button" data-testid="receive-history-toggle" disabled={issuing}
-        style={{ ...iconButtonStyle, minHeight:44, fontSize:14, width:'100%', overflowWrap:'anywhere',
+        style={{ ...iconButtonStyle, minHeight:44, fontSize:14, marginInlineStart:'auto', maxWidth:'100%', overflowWrap:'anywhere',
           background:'var(--smirk-bg-elevated)', borderRadius:8 }}
         onClick={() => setShowHistory(!showHistory)}>
         {showHistory ? '‹ Back to Receive' : 'Address history →'}
       </button>}
+      </div>
       {showHistory && history ? history : error ? (
         <div style={{ color: '#ff6b6b', padding: '12px 0' }}>{error}</div>
       ) : !address ? (
@@ -483,7 +482,8 @@ const iconButtonStyle = {
   border: 'none',
   color: 'inherit',
   cursor: 'pointer',
-  fontSize: 12,
+  fontSize: 14,
+  minHeight: 44,
   padding: '4px 8px',
 } as const;
 

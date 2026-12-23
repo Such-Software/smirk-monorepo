@@ -149,7 +149,7 @@ test('Send → XMR → address + amount → reach Review (no broadcast)', async 
   await composeContinue.click();
 
   // --- Step 3: Review reached (read-only). Assert, do NOT submit. -------
-  // The presence of the Send button is the definitive "we're on Review"
+  // The presence of the fee review button is the definitive "we're on Review"
   // signal; the ReviewRows echo back what we entered. All assertions here
   // are pure UI (no offscreen network); the meaningful outcome is the
   // review screen rendering fee/amount/confirm affordances.
@@ -167,9 +167,8 @@ test('Send → XMR → address + amount → reach Review (no broadcast)', async 
   await expect(root).toContainText(/Network fee/i);
   // Recipient address echoed in full on Review (mono row, not truncated).
   await expect(root).toContainText(XMR_RECIPIENT);
-  // Submit button label confirms the read-only commit affordance exists
-  // (either "Send 🔓" for a normal send or "Send Max 🔓" for sweep).
-  await expect(reviewSubmit).toContainText(/Send/i);
+  // This opens a final fee confirmation before signing.
+  await expect(reviewSubmit).toHaveText('Review final fee');
   footage.mark('send-review-reached', 'XMR send composed, Review step with fee + recipient');
 
   // Guard: we must NOT have advanced past Review (no Done screen / txid).
@@ -248,7 +247,7 @@ test('Max on XMR reaches Review as a sweep, never sent', async ({ context, exten
   await expect(page.getByTestId('send-amount-input')).toHaveValue(/^\d+(\.\d+)?$/, { timeout: 30_000 });
   await page.getByTestId('send-compose-continue').click();
   await expect(page.locator('#root')).toContainText('Max (sweeps balance)');
-  await expect(page.getByTestId('send-review-submit')).toHaveText(/Send Max/);
+  await expect(page.getByTestId('send-review-submit')).toHaveText('Review fee for Max');
   await expect(page.getByTestId('send-done-txid')).toHaveCount(0);
   expect(trip.count(), 'nothing was broadcast').toBe(0);
 });

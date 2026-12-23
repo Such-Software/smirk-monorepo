@@ -735,3 +735,13 @@ html .smirk-inbox .inbox-tabs button[aria-selected="true"], html .smirk-inbox bu
   white-space: normal;
   cursor: pointer;
 }
+
+.smirk-home { max-width: 760px; width: 100%; margin-inline: auto; }
+.smirk-handle-invite {
+  font-size: 14px; line-height: 1.45; overflow-wrap: anywhere;
+  border-block-end: 1px solid var(--smirk-border);
+}
+.smirk-handle-invite summary { padding: 12px 4px; min-height: 44px; cursor: pointer; }
+.smirk-handle-invite > div { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 4px 12px; }
+.smirk-handle-invite p { flex-basis: 100%; margin: 0 0 4px; }
+.smirk-handle-invite button { flex: 1 1 120px; min-width: 0; height: auto !important; min-height: 44px; }

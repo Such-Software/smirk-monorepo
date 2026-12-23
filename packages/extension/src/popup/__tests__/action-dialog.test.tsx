@@ -2,12 +2,29 @@ import { test } from 'node:test';
 import { readdir, readFile } from 'node:fs/promises';
 import ts from 'typescript';
 import assert from 'node:assert/strict';
-import { confirmAction, showMessage, useActionDialogScope } from '../action-dialog';
+import { confirmAction, confirmPaymentFee, showMessage, useActionDialogScope } from '../action-dialog';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
-import { miniDocument, buttonsByText, click } from '../../../../ui/src/components/__tests__/mini-dom';
+import { miniDocument, buttonsByText, byTestId, click } from '../../../../ui/src/components/__tests__/mini-dom';
 
 import {actionDialogFixture as fixture} from './action-dialog-fixture';
+
+test('payment consent preserves every character and keeps Cancel focused by default', async () => {
+ const f = fixture();
+ try {
+  const message = 'Send 0.00007 BTC to syntheticRecipient\nMaximum network fee: 0.00000282 BTC\nTotal debit: 0.00007282 BTC';
+  const pending = confirmPaymentFee(message);
+  const cancel = byTestId(f.body, 'action-dialog-cancel')!;
+  const send = byTestId(f.body, 'action-dialog-continue')!;
+  assert.equal(document.activeElement, cancel);
+  assert.equal(send.textContent, 'Send payment');
+  assert.ok(f.body.textContent.includes(message));
+  for (const button of [cancel, send]) assert.ok(parseFloat(button.style.minHeight) >= 44);
+  click(cancel);
+  assert.equal(await pending, false);
+  assert.equal(document.activeElement, f.prior);
+ } finally { f.close(); }
+});
 
 test('self-mounted consent requires explicit Continue and restores focus',async()=>{
  const f=fixture();try{

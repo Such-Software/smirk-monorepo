@@ -425,6 +425,8 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
       props.onDraftPatch(props.draftScope, {field:'pay', value:pays === 'utxo' ? 'privacy' : 'utxo'});
      }}>⇄</button>}
      <label class="native-trade-leg"><span>{side === 'pay' ? 'You pay' : 'You receive'}</span>
+      <div class="native-trade-asset">
+      <b aria-hidden="true">{utxoSide ? utxoSymbol : privacySymbol}</b>
       <select aria-label={side === 'pay' ? 'You pay' : 'You receive'} data-testid={utxoSide ? 'native-pair-utxo' : 'native-pair-privacy'} disabled={locked} value={utxoSide ? pair.utxo : pair.privacy} onChange={event => {
        const asset = event.currentTarget.value;
        if (locked || !['btc', 'ltc', 'xmr', 'wow'].includes(asset)) return;
@@ -438,6 +440,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
        <option value="btc">Bitcoin (BTC)</option><option value="ltc">Litecoin (LTC)</option>
        <option value="xmr">Monero (XMR)</option><option value="wow">Wownero (WOW)</option>
       </select>
+      </div>
      </label>
     </Fragment>;
    })}
@@ -448,7 +451,7 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   {section!=='saved' && pays==='utxo' && !tradeFixed && !unlocking && pairQualified &&
     props.checkFunding && props.draftScope && props.availability.state==='ready' &&
     <NativeFundingCheck key={JSON.stringify([route.current,pair.id,props.draftScope.fingerprint,props.draftScope.apiEpoch])}
-      asset={pair.utxo} check={props.checkFunding} amount={section==='my-offers' ? ltcAmount : null}/>}
+      asset={pair.utxo} authoring={section==='my-offers'} check={props.checkFunding} amount={section==='my-offers' ? ltcAmount : null}/>}
   {section==='my-offers' && pair.id==='btc-xmr' && pays==='privacy' && !tradeFixed && !unlocking && props.eigenRecovery &&
     <Fragment key={props.eigenRecovery.walletId}><EigenMakerInventory read={props.eigenRecovery.availableMoneroFunding} /><EigenPrivateMakerPanel recovery={props.eigenRecovery} /></Fragment>}
   {showEigen && !eigenPair && <Button variant="secondary" testid="eigen-choose-pair"

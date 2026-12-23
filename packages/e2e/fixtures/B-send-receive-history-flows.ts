@@ -740,7 +740,7 @@ async function review(
   if ((await pricedAssets(lane)).has(asset)) {
     await expect(page.getByTestId('send-review-usd'), 'USD on Review').toHaveText(USD_TEXT);
   }
-  await expect(page.getByTestId('send-review-submit')).toHaveText(/^Send 🔓$/);
+  await expect(page.getByTestId('send-review-submit')).toHaveText('Review final fee');
   await w.footage.result('Review before sending');
 }
 
@@ -1182,7 +1182,7 @@ export async function maxReviewOnly(lane: LiveLane, w: LiveWallet, asset: Exclud
     await w.footage.tap(page.getByTestId('send-compose-continue'), 'Continue to review');
     const rows = await readReviewRows(page);
     expect(rows.Amount, 'Review calls it a sweep').toBe('Max (sweeps balance)');
-    await expect(page.getByTestId('send-review-submit')).toHaveText(/Send Max/);
+    await expect(page.getByTestId('send-review-submit')).toHaveText('Review fee for Max');
     await expect(page.locator('#root')).toContainText('Max estimate; the final network fee may change.');
     await w.footage.result('Max on Review, never sent');
     await exitSendWizard(w);

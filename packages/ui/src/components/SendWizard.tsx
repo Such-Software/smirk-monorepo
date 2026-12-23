@@ -1800,7 +1800,7 @@ function Review({
         <SendProgress phase="preparing" amount={sweep ? 'Max' : amountText} ticker={asset.ticker} />
       ) : (
         <PrimaryButton testid="send-review-submit" disabled={!canSend} onClick={handleSubmit}>
-          {sweep ? 'Send Max 🔓' : 'Send 🔓'}
+          {sweep ? 'Review fee for Max' : 'Review final fee'}
         </PrimaryButton>
       )}
     </div>

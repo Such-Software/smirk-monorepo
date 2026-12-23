@@ -55,6 +55,11 @@ export const nativeSwapLayoutCss = `
 .native-swap-page .native-trade-nav button[aria-current="page"] { color:var(--smirk-fg); font-weight:700; border-bottom-color:var(--smirk-accent); }
 .native-trade-picker { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:8px; }
 .native-trade-leg { min-width:0; padding:10px 12px; background:var(--smirk-bg-elevated,var(--smirk-bg)); border:1px solid var(--smirk-border); border-radius:var(--smirk-radius, 8px); }
+.native-trade-asset { position:relative; min-width:0; }
+.native-trade-asset b { display:none; }
+.native-funding { min-width:0; font-size:14px; }
+.native-funding [role="status"]:not(:empty) { padding:10px 4px 0; overflow-wrap:anywhere; }
+.native-funding-shortfall { margin-top:6px; border-inline-start:3px solid var(--smirk-accent); padding-inline-start:10px; }
 .native-trade-leg span { font-size:12px; color:var(--smirk-fg-muted,inherit); }
 .native-swap-page .native-trade-leg select { width:100%; min-width:0; min-height:44px; padding:2px 0; font:inherit; font-weight:600; color:inherit; border:0; background:var(--smirk-bg-elevated,var(--smirk-bg)); }
 .native-swap-page button.native-flip { width:44px; border:1px solid var(--smirk-border); border-radius:50%; padding:0 !important; font-size:20px; background:transparent; color:inherit; }
@@ -65,6 +70,17 @@ export const nativeSwapLayoutCss = `
 .native-swap-page .native-offer-amounts dt { font-size:14px; }
 .native-swap-page .native-offer-amounts dd { font:inherit; font-size:18px; font-weight:650; }
 .native-swap-page .native-offer summary { min-height:44px; line-height:44px; }
+/* Keep the full native list and keyboard focus. Long names get clipped
+   in a narrow closed select, so display the ticker in that space. */
+@media(max-width:520px) and (forced-colors: none) {
+  .native-trade-asset b { display:flex; gap:4px; align-items:center; justify-content:space-between;
+    pointer-events:none; position:absolute; inset:0; font-size:16px; }
+  .native-trade-asset b::after { content:""; width:7px; height:7px; border:solid currentColor;
+    border-width:0 2px 2px 0; transform:rotate(45deg); margin:0 5px 4px; }
+  .native-swap-page .native-trade-leg select { opacity:0; }
+  .native-trade-leg:focus-within { outline:2px solid var(--smirk-accent); outline-offset:2px; }
+  .native-trade-leg:has(select:disabled) b { opacity:.65; }
+}
 @media(max-width:420px){
   .native-swap-page .native-trade-nav button { flex:1 1 0; min-width:0; font-size:12px; padding:8px !important; white-space:normal; }
   .native-trade-picker{gap:4px}.native-trade-leg{padding:8px}.native-swap-page .native-trade-leg select{font-size:14px}}
