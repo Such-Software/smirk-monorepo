@@ -40,6 +40,7 @@ import {
   bip84MasterPath,
   buildUtxoScanRefs,
   discoverUtxoAddresses,
+  nextRestorableChange,
   utxoAddressAt,
   parseBip84MasterPath,
   recordUtxoActivity,
@@ -178,8 +179,13 @@ test('BTC and LTC keep a fresh display address after payment and restart', async
 
 test('reserveChange is monotonic and collision-free under concurrency (mutex)', async () => {
   const book = freshBook();
-  const N = 50;
-  const results = await Promise.all(Array.from({ length: N }, () => book.reserveChange()));
+  const N = GAP_LIMIT;
+  const attempts = await Promise.allSettled(Array.from({length: 50}, () => book.reserveChange()));
+  const results: number[] = [];
+  for (const attempt of attempts) {
+    if (attempt.status === 'fulfilled') results.push(attempt.value);
+    else assert.match(attempt.reason.message, /gap is full/);
+  }
   results.sort((a, b) => a - b);
   // Every index 0..N-1 handed out exactly once: no duplicates, no gaps.
   assert.deepEqual(results, Array.from({ length: N }, (_, i) => i));
@@ -430,4 +436,77 @@ test('allocator reservations must fit independent BIP84 history and do not auto-
   assert.equal(await book.recordAllocatedReceive(GAP_LIMIT, () => undefined), false);
   assert.equal(await book.recordAllocatedReceive(GAP_LIMIT - 1, () => undefined), false);
   assert.equal(await book.currentReceiveIndex(), GAP_LIMIT);
+});
+
+test('a change quote and both commit paths stop at the same recovery boundary', async () => {
+  assert.throws(() => nextRestorableChange({changeNext:7,changeUsedHigh:7}), /invalid/);
+  assert.throws(() => nextRestorableChange({changeNext:NaN,changeUsedHigh:-1}), /invalid/);
+  for (const asset of ['btc','ltc'] as const) {
+    const book = new UtxoAddressBook(new InMemoryStorage(),'gap',asset);
+    for (let i = 0; i < GAP_LIMIT; i++) {
+      assert.equal(nextRestorableChange(await book.read()),i);
+      await book.commitChange(i,()=>{});
+    }
+    const full = await book.read();
+    assert.throws(() => nextRestorableChange(full), /gap is full/);
+    await assert.rejects(book.commitChange(GAP_LIMIT,()=>{}), /gap is full/);
+    await assert.rejects(book.reserveChange(), /gap is full/);
+    assert.deepEqual(await book.read(),full);
+    await book.markChangeUsed(0);
+    assert.equal(await book.reserveChange(),GAP_LIMIT);
+    await book.markChangeUsed(4094);
+    assert.equal(await book.reserveChange(),4095);
+    await book.markChangeUsed(4095);
+    await assert.rejects(book.reserveChange(),/recovery limit/);
+    await assert.rejects(book.commitChange(4096,()=>{}),/recovery limit/);
+  }
+});
+
+for (const asset of ['btc','ltc'] as const) {
+  for (const density of ['continuous','gap-edge']) test(asset + ' clean restore reaches receive 999 and change 1039 with ' + density + ' activity', async () => {
+    const store = new InMemoryStorage();
+    const book = new UtxoAddressBook(store,'restored',asset);
+    const xpub = deriveAllKeys(ABANDON,'',3)[asset].accountXpub!;
+    const seen = new Set<string>();
+    let round = 0;
+    const refs = await discoverUtxoAddresses(book,asset,xpub,async addresses => {
+      // Every active page ends with use. Receive goes quiet after 999,
+      // change continues two more windows, then it too ends with a full gap.
+      const first = round++ * GAP_LIMIT;
+      const receive = first <= 1000;
+      assert.equal(addresses.length,(receive ? 2 : 1) * GAP_LIMIT);
+      return {data:{addresses:addresses.map((address,i) => {
+        assert.ok(!seen.has(address));
+        seen.add(address);
+        const branch = receive && i < GAP_LIMIT ? 0 : 1;
+        const index = first + i % GAP_LIMIT;
+        const last = branch === 0 ? 999 : 1039;
+        const used = index <= last && (density === 'continuous' || (index+1) % GAP_LIMIT === 0);
+        if (index === last) assert.equal(address,utxoAddressAt(asset,xpub,branch,index));
+        return {address,used,confirmed:index === last ? 123 : 0,unconfirmed:0};
+      })}};
+    },()=>{},true,{advanceReceiveDisplay:false});
+    assert.equal(round,53);
+    assert.equal(refs.length,2080);
+    assert.equal(refs[999]?.masterPath,bip84MasterPath(asset,0,999));
+    assert.equal(refs[1020 + 1039]?.masterPath,bip84MasterPath(asset,1,1039));
+    const state = await new UtxoAddressBook(store,'restored',asset).read();
+    assert.equal(state.usedReceiveHigh,999);
+    assert.equal(state.changeUsedHigh,1039);
+    assert.equal(nextRestorableChange(state),1040);
+  });
+}
+
+test('discovery refuses excessive saved state before derivation, and missing history never advances the book', async () => {
+  const book = freshBook();
+  const xpub = deriveAllKeys(ABANDON,'',3).btc.accountXpub!;
+  const initial = await book.read();
+  let pages = 0;
+  await assert.rejects(discoverUtxoAddresses(book,'btc',xpub,async addresses => {
+    if (pages++) return {data:{addresses:[]}};
+    return {data:{addresses:addresses.map(address=>({address,used:true,confirmed:0,unconfirmed:0}))}};
+  },()=>{},true),/incomplete address activity/);
+  assert.deepEqual(await book.read(),initial);
+  await book.markChangeUsed(4096);
+  await assert.rejects(discoverUtxoAddresses(book,'btc',xpub,async()=>assert.fail('over budget'),()=>{}),/balance is unknown/);
 });

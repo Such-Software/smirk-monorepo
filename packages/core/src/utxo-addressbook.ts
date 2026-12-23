@@ -54,6 +54,30 @@ import { btcAddressAt, ltcAddressAt } from './address';
  */
 export const GAP_LIMIT = 20;
 
+// Bound actual derivations on each branch. Count the empty gap separately
+// so a clean install can still find and verify the final supported leaf.
+// This covers every negotiated receive index (0..999) plus older change
+// chains, which are independent of the server's receive limit.
+const DISCOVERY_LEAVES = 4096;
+const SCAN_LIMIT = DISCOVERY_LEAVES + GAP_LIMIT;
+function scanLimitError(): Error {
+  return new Error('Address discovery exceeded its scan limit. The balance is unknown.');
+}
+
+/** Check both when quoting and under the book lock at commit. Never
+ * recycle an abandoned change address or strand a payment beyond the gap. */
+export function nextRestorableChange(state: Pick<UtxoAddressBookState, 'changeNext' | 'changeUsedHigh'>): number {
+  const { changeNext, changeUsedHigh } = state;
+  if (!Number.isSafeInteger(changeNext) || !Number.isSafeInteger(changeUsedHigh) ||
+      changeUsedHigh < -1 || changeNext <= changeUsedHigh)
+    throw new Error('The saved change index is invalid. Check wallet activity.');
+  if (changeNext >= DISCOVERY_LEAVES)
+    throw new Error('This wallet has reached its change recovery limit. No new change address can be issued.');
+  if (changeNext > changeUsedHigh + GAP_LIMIT)
+    throw new Error('The change address gap is full. Wait for a payment to appear in Activity.');
+  return changeNext;
+}
+
 /** Default state of the `ENABLE_BTCLTC_FRESH_ADDRS` client flag: OFF. */
 export const ENABLE_BTCLTC_FRESH_ADDRS_DEFAULT = false;
 
@@ -326,7 +350,7 @@ export class UtxoAddressBook {
    */
   async reserveChange(): Promise<number> {
     return this.runExclusive((s) => {
-      const j = s.changeNext;
+      const j = nextRestorableChange(s);
       return { next: { ...s, changeNext: j + 1 }, result: j };
     });
   }
@@ -336,7 +360,7 @@ export class UtxoAddressBook {
     await this.runExclusive((s) => {
       assertCurrent();
       if (index !== s.changeNext) throw new Error('The change address was reserved by another payment. Review a new quote.');
-      if (index > s.changeUsedHigh + GAP_LIMIT) throw new Error('The change address gap is full. Wait for a payment to appear in Activity.');
+      nextRestorableChange(s);
       return { next: { ...s, changeNext: index + 1 }, result: undefined };
     });
   }
@@ -409,6 +433,7 @@ export class UtxoAddressBook {
 /** `[0, 1, ..., top]` (empty guard for a negative `top`). */
 function range0(top: number): number[] {
   if (top < 0) return [];
+  if (top > SCAN_LIMIT) throw scanLimitError();
   const out: number[] = [];
   for (let i = 0; i <= top; i++) out.push(i);
   return out;
@@ -539,10 +564,15 @@ export async function discoverUtxoAddresses(
   const receive: UtxoAddressRef[] = [];
   const change: UtxoAddressRef[] = [];
   const active = new Set<string>();
-  for (let round = 0; round < 32; round++) {
+  // Each nonempty pass consumes at least one new index. A round count
+  // penalizes wallets where activity sits at the edge of each gap window.
+  while (true) {
+    assertCurrent();
     const page: UtxoAddressRef[] = [];
     const append = (branch: 0 | 1, refs: UtxoAddressRef[], end: number) => {
-      for (let index = refs.length; index <= Math.min(end, 0x7fffffff); index++) {
+      if (end >= SCAN_LIMIT) throw scanLimitError();
+      for (let index = refs.length; index <= end; index++) {
+        if (index % GAP_LIMIT === 0) assertCurrent();
         const ref = { address: utxoAddressAt(asset, accountXpub, branch, index), masterPath: bip84MasterPath(asset, branch, index) };
         refs.push(ref);
         page.push(ref);
@@ -563,8 +593,8 @@ export async function discoverUtxoAddresses(
     const response = await readActivity(page.map((ref) => ref.address));
     assertCurrent();
     const rows = response.data?.addresses;
-    if (response.error || !rows || rows.length !== page.length ||
-        !rows.every((row, i) => row.address === page[i]?.address && typeof row.used === 'boolean'))
+    if (response.error || !Array.isArray(rows) || rows.length !== page.length ||
+        !page.every((ref, i) => rows[i]?.address === ref.address && typeof rows[i]?.used === 'boolean'))
       throw new Error(response.error ?? 'The backend returned incomplete address activity.');
     for (let i = 0; i < page.length; i++) {
       if (!rows[i]!.used) continue;
@@ -575,5 +605,4 @@ export async function discoverUtxoAddresses(
       else changeUsed = Math.max(changeUsed, position.index);
     }
   }
-  throw new Error('Address discovery exceeded its scan limit. The balance is unknown.');
 }

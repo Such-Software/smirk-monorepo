@@ -54,7 +54,7 @@ test('local and server Trocador records have one action; a same-id THORChain ord
     assert.equal(reads, 1);
     assert.ok(root.textContent.includes('BasicSwap'));
     assert.ok(root.textContent.includes('1 LTC'));
-    assert.ok(root.textContent.includes('Receive 2 WOW'));
+    assert.ok(root.textContent.includes('Est. receive 2 WOW'));
     assert.ok(root.textContent.includes('Saved status: waiting'));
     assert.equal(root.textContent.includes('Swap history'), false);
     assert.ok(byTestId(root, 'thor'));

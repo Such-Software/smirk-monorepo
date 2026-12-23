@@ -136,10 +136,10 @@ export class SmirkUtxoProvider implements UtxoChainProvider {
       }),
     );
   }
-  async listOutputsMulti(refs: UtxoAddressRef[]) {
+  async listOutputsMulti(refs: UtxoAddressRef[], readOptions?: BoundedReadOptions) {
     const asset = this.asset;
     return mapData(
-      await this.#api.getUtxosMulti(asset, refs),
+      await this.#api.getUtxosMulti(asset, refs, readOptions),
       (d): UtxoListing => ({
         asset: d.asset,
         address: '',

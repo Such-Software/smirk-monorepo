@@ -65,10 +65,11 @@ test('actual funding action initializes zero-cache unlock custody before Watch a
   await writeSessionCache(wallet,0);assert(wallet.sessionSecrets===undefined);assert(wallet.seed);
   const ownerScript=bytesToHex(OutScript.encode(Address(LTC).decode(wallet.addresses.ltc)));
   const plan={schema:1,version:2,lockTime:0,inputs:[{txid:'01'.repeat(32),vout:0,valueAtoms:'400000',ownerScript,sequence:0xfffffffd}],outputs:[{script:'0020'+'02'.repeat(32),valueAtoms:'110000'},{script:ownerScript,valueAtoms:'289000'}],amountAtoms:'110000',feeAtoms:'1000',feeRate:1};
-  let denied=false;try{sign(wallet,plan);}catch(error){denied=error instanceof Error&&error.message==='Account signing keys are unavailable. Unlock the wallet again.';}
+  const ownership={coins:[{...plan.inputs[0],value:400000,masterPath:"m/84'/2'/0'/0/0",address:wallet.addresses.ltc}],changeAddress:wallet.addresses.ltc};
+  let denied=false;try{sign(wallet,plan,ownership);}catch(error){denied=error instanceof Error&&error.message==='Account signing keys are unavailable. Unlock the wallet again.';}
   assert(denied,'actual signer refuses a freshly unlocked wallet when no grace cache initializes its account');
   const prefix=await actualFundingPrefix(owner,wallet);
-  const wire=await prefix.run(false,async()=>sign(wallet,plan),()=>assert.fail('no synthetic denial'));
+  const wire=await prefix.run(false,async()=>sign(wallet,plan,ownership),()=>assert.fail('no synthetic denial'));
   assert.deepEqual(prefix.events,['prior-read','confirmation','password','prior-read','watch','lease','reserve']);assert.equal(wallet.sessionExpiresAtMs,undefined);
   const signed=Transaction.fromRaw(hexToBytes(wire)),unsigned=new Transaction({version:2,lockTime:0,allowUnknownOutputs:true});
   for(const row of plan.inputs)unsigned.addInput({txid:row.txid,index:row.vout,sequence:row.sequence});

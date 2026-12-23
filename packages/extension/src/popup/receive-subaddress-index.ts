@@ -89,7 +89,7 @@ export class ReceiveSubaddressIndex {
 }
 
 let storage: PlatformStorage | undefined;
-function receiveIndexes(fingerprint: string, asset: SubaddrAsset) {
+export function receiveIndexes(fingerprint: string, asset: SubaddrAsset) {
   storage ??= new ChromeLocalStorage();
   return {
     legacy: new ReceiveSubaddressIndex(storage, fingerprint, asset, readOldCounters),
@@ -120,6 +120,7 @@ export async function issueNewReceiveAddress(
   const caps = await loadCapabilities(api, { force: true });
   assertSelected();
   const policy = receiveAllocationPolicy(caps, asset);
+  if (!caps) throw new Error('Could not verify address support. Check your connection and try again.');
   if (!policy || !privacyReceiveEnabled(caps, asset))
     throw new Error('The selected server does not coordinate fresh addresses for this asset.');
   const { coordinated, legacy } = receiveIndexes(wallet.fingerprint, asset);
@@ -134,7 +135,7 @@ export async function issueNewReceiveAddress(
   return subaddressAt(wallet, asset, issued);
 }
 
-function subaddressAt(wallet: UnlockedWallet, asset: SubaddrAsset, issued: number): string {
+export function subaddressAt(wallet: UnlockedWallet, asset: SubaddrAsset, issued: number): string {
   const keys = wallet.keys[asset];
   return asset === 'xmr'
     ? xmrSubaddress(keys.publicSpendKey, keys.privateViewKey, 0, issued)

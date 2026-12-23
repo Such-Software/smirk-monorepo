@@ -112,3 +112,17 @@ test('a grant overtaken by local history retires its request so the next press c
   assert.equal(await issuer.allocate(options), 4);
   assert.notEqual(requests[0], requests[1]);
 });
+
+test('both deployed allocation versions use scoped grants, unknown versions stay unavailable', () => {
+  for (const asset of assets) {
+    const max = asset === 'btc' || asset === 'ltc' ? 999 : 199;
+    for (const version of [1, 2, 3, 0, undefined]) {
+      const caps = {
+        chains: { [asset]: { enabled: true } },
+        receive: { [asset]: { allocation_version: version, allocation_scope: scope, allocation_max_index: max } },
+      } as unknown as BackendCapabilities;
+      assert.deepEqual(receiveAllocationPolicy(caps, asset),
+        version === 1 || version === 2 ? { max, scope } : undefined);
+    }
+  }
+});

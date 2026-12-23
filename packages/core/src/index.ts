@@ -75,7 +75,7 @@ export { estimateP2wpkhVsize } from './payments/utxo-size';
 export * from './hd';
 
 // BTC/LTC BIP84 gap-limit address book
-export { GAP_LIMIT, ENABLE_BTCLTC_FRESH_ADDRS_DEFAULT, btcLtcFreshAddrsEnabled, GapLimitError, UtxoAddressBook, bip84MasterPath, utxoAddressAt, buildUtxoScanRefs, discoverUtxoAddresses, parseBip84MasterPath, recordUtxoActivity } from './utxo-addressbook';
+export { GAP_LIMIT, nextRestorableChange, ENABLE_BTCLTC_FRESH_ADDRS_DEFAULT, btcLtcFreshAddrsEnabled, GapLimitError, UtxoAddressBook, bip84MasterPath, utxoAddressAt, buildUtxoScanRefs, discoverUtxoAddresses, parseBip84MasterPath, recordUtxoActivity } from './utxo-addressbook';
 export type { UtxoAddressBookState, UtxoBookAsset } from './utxo-addressbook';
 
 // Wallet keystore: encrypted-at-rest seed + unlock state machine

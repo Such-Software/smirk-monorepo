@@ -71,6 +71,8 @@ import { SettlementStore, validateSettlementPolicy, createSettlementActionCapabi
   type SettlementAction, type SettlementActionCapability, type SettlementActionGrant, type NativeSettlementHost, type SettlementRecoverySummaryResult,
 } from '@smirk/core/internal/wallet-authority';
 import {utxoLedgerNetwork,utxoLedgerNamespace} from '../../../core/dist/payments/utxo-spend-ledger.js';
+import {utxoAddressAt} from '@smirk/core';
+import {leaderOwnership, readLeaderFunding, type LeaderOwnership} from './native-leader-funding';
 import { signUtxoSessionTransaction } from './utxo-session-signing';
 import { backendScope } from './backend-generation';
 import { authorizeOperation, authorizeSwapSettlement } from './operation-auth';
@@ -1460,14 +1462,19 @@ function messagingMethods(actor:Actor,s:Session,p:OwnedJournalProposal,desc:Jour
         const selection=await selectLeaderTemplate(s,p,lease);current();lease.assertCurrent();
         await confirmLeaderTemplate(selection.template,p,s);current();lease.assertCurrent();
         try{await authorizeOperation('send',s.wallet,'Prepare the approved local swap graph. No transaction will be signed or sent.',s.foregroundEpoch.capture().signal);}catch{return fail('password');}
-        await checkFirstMakerCase(s);current();lease.assertCurrent();creationBinding=templateCommitment(desc.approvalCommitment32,selection.template);if(s.trade)s.beginStage('create-v3',creationBinding);leaderUsed=true;
-        const state:LeaderPending={session:s,actor,descriptor:desc,session32,parent,lease,template:selection.template,commitment:templateCommitment(desc.approvalCommitment32,selection.template),claimed:false,address:selection.address,feeRate:selection.feeRate,amount:p.amount_from};
+        await checkFirstMakerCase(s);current();lease.assertCurrent();
+        creationBinding=templateCommitment(desc.approvalCommitment32,selection.template);if(s.trade)s.beginStage('create-v3',creationBinding);leaderUsed=true;
+        const state:LeaderPending={session:s,actor,descriptor:desc,session32,parent,lease,template:selection.template,commitment:templateCommitment(desc.approvalCommitment32,selection.template),claimed:false,ownership:selection.ownership,feeRate:selection.feeRate,amount:p.amount_from};
         leaderPreparations.set(capability,state);
         await checkFirstMakerCase(s);current();lease.assertCurrent();const raw=await actor.prepareLeaderOnce!(capability,ownedBid,ownedSplits);await checkFirstMakerCase(s);current();lease.assertCurrent();
         let createdBinding:CreatedLeaderBinding|undefined;
         let projected=raw;
         if(s.trade){const value=raw as Record<string,unknown>;createdBinding=value.createdBinding as CreatedLeaderBinding;const {createdBinding:_,...publicPart}=value;projected=publicPart;}
-        const preview=leaderPreview(projected,state),plan=completeLeaderPlan(preview,selection.template,selection.address,uint(p.amount_from),selection.feeRate,s.pair.utxo);
+        const preview=leaderPreview(projected,state),plan=completeLeaderPlan(preview,selection.template,selection.ownership,uint(p.amount_from),selection.feeRate,s.pair.utxo);
+        // An invalid bid must never consume a change leaf. The verified graph
+        // remains private until this exact index has been committed.
+        await selection.commitChange(()=>{current();lease!.assertCurrent();});
+        leaderWallets.set(s,selection.ownership);
         let operation:Pick<LtcSpendOperation,'id'|'planDigest'>;
         if(s.trade){
           const reservation=lease.reserveProtocolUnsigned(createdBinding!);
@@ -1736,8 +1743,11 @@ interface LeaderTemplate {
 }
 interface LeaderPending {
   session:Session; actor:Actor; descriptor:JournalDescriptor; session32:string; parent:ProtocolBridgeHost;
-  lease:LtcSpendLease; template:LeaderTemplate; commitment:string; claimed:boolean; sibling?:ProtocolBridgeHost; address:string;feeRate:number;amount:string;
+  lease:LtcSpendLease; template:LeaderTemplate; commitment:string; claimed:boolean; sibling?:ProtocolBridgeHost; ownership:LeaderOwnership;feeRate:number;amount:string;
 }
+// Only the live owner can sign the initial lock. Recovery reuses the exact
+// signed transaction, so derivation paths stay out of the public graph and backups.
+const leaderWallets = new WeakMap<Session,LeaderOwnership>();
 const leaderPreparations=new WeakMap<object,LeaderPending>();
 const utxoMaximum=(asset:NativeUtxoAsset)=>asset==='btc'?2100000000000000n:8400000000000000n;
 function u32(value:number):Uint8Array { const bytes=new Uint8Array(4);new DataView(bytes.buffer).setUint32(0,value,false);return bytes; }
@@ -1780,8 +1790,8 @@ export function claimLeaderSibling(capability:unknown,session:string,namespace:s
       assertBackupAction:(action,capsule32,metadataDigest32,sourceDigest32)=>assertOriginalBackupAction(original,action,capsule32,metadataDigest32,sourceDigest32),
     }:{}),
     ...(original.catalog?{recoveryCatalog:original.catalog,assertRecoveryAction:(binding:string)=>original.assertStage('prepare-v5',binding)}:{}),
-    inputs:state.template.inputs.map(input=>({txid:input.txid,vout:input.vout,sequence:input.sequence,valueAtoms:input.value,
-      ownerScript:bytesToHex(OutScript.encode(Address(utxoLedgerNetwork(state.session.pair.utxo)).decode(state.address)))})),
+    inputs:state.template.inputs.map((input,index)=>({txid:input.txid,vout:input.vout,sequence:input.sequence,valueAtoms:input.value,
+      ownerScript:state.ownership.coins[index]!.ownerScript})),
     amountAtoms:state.amount,
     change:state.template.change?{script:state.template.change.script,valueAtoms:state.template.change.value}:null,
     maxFeeAtoms:state.template.maxFee,feeRate:state.feeRate,
@@ -1817,7 +1827,7 @@ function leaderPreview(value:unknown,state:Pick<LeaderPending,'session'|'templat
   if(![2,3].includes(kal[0]!)||lockOutputScript[0]!==0||lockOutputScript[1]!==32||bytesToHex(sha256(lockScript))!==bytesToHex(lockOutputScript.subarray(2)))return fail('storage');
   return Object.freeze({...v,unsignedLock,lockOutputScript,lockScript,kal}) as unknown as NativeLeaderPreview;
 }
-function completeLeaderPlan(preview:NativeLeaderPreview,template:LeaderTemplate,address:string,amount:bigint,feeRate:number,asset:NativeUtxoAsset):LtcSpendPlan {
+function completeLeaderPlan(preview:NativeLeaderPreview,template:LeaderTemplate,ownership:LeaderOwnership,amount:bigint,feeRate:number,asset:NativeUtxoAsset):LtcSpendPlan {
   let tx:Transaction;
   try{tx=Transaction.fromRaw(preview.unsignedLock);}catch{return fail('storage');}
   const unsigned=tx.unsignedTx;
@@ -1831,26 +1841,18 @@ function completeLeaderPlan(preview:NativeLeaderPreview,template:LeaderTemplate,
   if(output.amount!==amount||!output.script||bytesToHex(output.script)!==bytesToHex(preview.lockOutputScript))return fail('storage');
   if(template.change){const change=tx.getOutput(1);if(change.amount!==uint(template.change.value)||!change.script||bytesToHex(change.script)!==template.change.script)return fail('storage');}
   const destination=Address(utxoLedgerNetwork(asset)).encode(OutScript.decode(preview.lockOutputScript));
-  return createUtxoSpendPlan(asset,{inputs:template.inputs.map(input=>({txid:input.txid,vout:input.vout,value:Number(uint(input.value)),ownerAddress:address,sequence:input.sequence})),destination,amount:Number(amount),
-    ...(template.change?{changeAddress:address,change:Number(uint(template.change.value))}:{}),fee:Number(uint(template.maxFee)),feeRate});
+  return createUtxoSpendPlan(asset,{inputs:template.inputs.map((input,index)=>({txid:input.txid,vout:input.vout,value:Number(uint(input.value)),ownerAddress:ownership.coins[index]!.address,sequence:input.sequence})),destination,amount:Number(amount),
+    ...(template.change?{changeAddress:ownership.changeAddress,change:Number(uint(template.change.value))}:{}),fee:Number(uint(template.maxFee)),feeRate});
 }
-async function selectLeaderTemplate(s:Session,p:OwnedJournalProposal,lease:LtcSpendLease):Promise<{template:LeaderTemplate;feeRate:number;address:string}> {
+async function selectLeaderTemplate(s:Session,p:OwnedJournalProposal,lease:LtcSpendLease) {
   return selectLtcLeaderTemplate(s,p.amount_from,p.fee_from,lease);
 }
-async function selectLtcLeaderTemplate(s:Session,amountAtoms:string,feeRateAtoms:string,lease:LtcSpendLease):Promise<{template:LeaderTemplate;feeRate:number;address:string}> {
+async function selectLtcLeaderTemplate(s:Session,amountAtoms:string,feeRateAtoms:string,lease:LtcSpendLease) {
   s.check();lease.assertCurrent();
   if(lease.asset!==s.pair.utxo)return fail('wallet');
   const address=s.wallet.addresses[s.pair.utxo],script=OutScript.encode(Address(utxoLedgerNetwork(s.pair.utxo)).decode(address)),maximum=utxoMaximum(s.pair.utxo);
   if(script.length!==22||script[0]!==0||script[1]!==20)return fail('arguments');
-  const listing=await lease.provider.listOutputs(address,{signal:s.controller.signal,timeoutMs:Math.min(10000,s.remainingMs()),maxResponseBytes:256*1024});
-  s.check();lease.assertCurrent();
-  if(listing.error||!listing.data||listing.data.asset!==s.pair.utxo||listing.data.address!==address||!Array.isArray(listing.data.utxos)||listing.data.utxos.length>256)return fail('storage');
-  const seen=new Set<string>(),held=lease.excludedInputs();
-  const candidates=listing.data.utxos.map(input=>{
-    if(typeof input.txid!=='string'||! /^[0-9a-f]{64}$/.test(input.txid)||!input.txid.split('').some(c=>c!=='0')||!Number.isSafeInteger(input.vout)||input.vout<0||input.vout>0xffffffff||!Number.isSafeInteger(input.value)||input.value<=0||BigInt(input.value)>maximum||!Number.isSafeInteger(input.height)||input.height<0)return fail('storage');
-    const id=`${input.txid}:${input.vout}`;if(seen.has(id))return fail('storage');seen.add(id);
-    return {txid:input.txid,vout:input.vout,value:input.value,id};
-  }).filter(input=>!held.has(input.id)).sort((a,b)=>a.value===b.value?a.id.localeCompare(b.id):a.value>b.value?-1:1);
+  const {coins:candidates,scan}=await readLeaderFunding(s.wallet,lease,s.controller.signal,()=>s.check(),()=>s.remainingMs());
   const amount=uint(amountAtoms),rate=uint(feeRateAtoms);
   if(rate===0n||rate>BigInt(Number.MAX_SAFE_INTEGER))return fail('arguments');
   const selected:LeaderInput[]=[];let total=0n,fee=0n,change=0n;
@@ -1863,8 +1865,11 @@ async function selectLtcLeaderTemplate(s:Session,amountAtoms:string,feeRateAtoms
   if(selected.length===0||total<amount+fee)return fail('arguments');
   const first=firstMakerCases.get(s);if(first)assertFirstMakerFundingCaps(assertFirstMakerCase(s).policy,amount.toString(),fee.toString());
   const id=crypto.getRandomValues(new Uint8Array(32));if(!id.some(Boolean))return fail('entropy');
-  const template=Object.freeze({approvalId32:bytesToHex(id),destination20:bytesToHex(script.subarray(2)),inputs:Object.freeze(selected),change:change>0n?Object.freeze({value:String(change),script:bytesToHex(script)}):null,maxFee:String(fee),deadline:String(s.deadline)});
-  return {template,feeRate:Number(rate)/1000,address};
+  const {ownership,commitChange}=await leaderOwnership(s.pair.utxo,address,candidates.slice(0,selected.length),scan,change>0n);
+  s.check();lease.assertCurrent();
+  const changeScript=OutScript.encode(Address(utxoLedgerNetwork(s.pair.utxo)).decode(ownership.changeAddress));
+  const template=Object.freeze({approvalId32:bytesToHex(id),destination20:bytesToHex(script.subarray(2)),inputs:Object.freeze(selected),change:change>0n?Object.freeze({value:String(change),script:bytesToHex(changeScript)}):null,maxFee:String(fee),deadline:String(s.deadline)});
+  return {template,feeRate:Number(rate)/1000,ownership,commitChange};
 }
 function confirmLeaderTemplate(template:LeaderTemplate,p:OwnedJournalProposal,s:Session):Promise<void> {
   return confirmLtcLeaderTemplate(template,p.amount_from,p.fee_from,s);
@@ -1882,7 +1887,8 @@ function confirmLtcLeaderTemplate(template:LeaderTemplate,amountAtoms:string,fee
       <section role="dialog" aria-modal="true" aria-label="Prepare local swap graph" style={{boxSizing:'border-box',width:'100%',maxWidth:560,maxHeight:'100%',overflowY:'auto',padding:20,borderRadius:12,background:'var(--smirk-bg-elevated, var(--smirk-bg))',color:'var(--smirk-fg)',border:'1px solid var(--smirk-border-strong, var(--smirk-border))',overflowWrap:'anywhere'}}>
       <h2>Prepare local swap graph</h2><p>Reserve these wallet inputs and prepare the public swap graph. No transaction will be signed or sent.</p>
       <dl><dt>Swap amount</dt><dd>{amount(amountAtoms,s.pair.utxoDecimals)} {s.pair.utxo.toUpperCase()}</dd><dt>Maximum funding fee</dt><dd>{amount(template.maxFee,s.pair.utxoDecimals)} {s.pair.utxo.toUpperCase()}</dd>
-        <dt>Wallet change</dt><dd>{template.change?amount(template.change.value,s.pair.utxoDecimals):'0'} {s.pair.utxo.toUpperCase()}</dd><dt>Refund and change address</dt><dd>{s.wallet.addresses[s.pair.utxo]}</dd><dt>Funding fee rate</dt><dd>{Number(uint(feeRateAtoms))/1000} sat/vB</dd><dt>Deadline</dt><dd>{new Date(Number(template.deadline)*1000).toISOString()}</dd></dl>
+        <dt>Wallet change</dt><dd>{template.change?amount(template.change.value,s.pair.utxoDecimals):'0'} {s.pair.utxo.toUpperCase()}</dd><dt>Refund address</dt><dd>{s.wallet.addresses[s.pair.utxo]}</dd>
+        {template.change&&<><dt>Change address</dt><dd>{Address(utxoLedgerNetwork(s.pair.utxo)).encode(OutScript.decode(hexToBytes(template.change.script)))}</dd></>}<dt>Funding fee rate</dt><dd>{Number(uint(feeRateAtoms))/1000} sat/vB</dd><dt>Deadline</dt><dd>{new Date(Number(template.deadline)*1000).toISOString()}</dd></dl>
       <details><summary>Selected inputs</summary><ol>{template.inputs.map(input=><li>{input.txid}:{input.vout}, {amount(input.value,s.pair.utxoDecimals)} {s.pair.utxo.toUpperCase()}</li>)}</ol></details>
       <div style={{display:'flex',flexWrap:'wrap',gap:8}}><button type="button" data-testid="protocol-leader-cancel" style={{minHeight:44,padding:'10px 16px',borderRadius:10,border:'1px solid var(--smirk-border-strong, var(--smirk-border))',background:'transparent',color:'var(--smirk-fg)',font:'inherit',fontWeight:600,cursor:'pointer'}} onClick={()=>finish(false)}>Cancel</button>
       <button type="button" data-testid="protocol-leader-confirm" style={{minHeight:44,padding:'10px 16px',borderRadius:10,border:'1px solid var(--smirk-accent)',background:'var(--smirk-accent)',color:'var(--smirk-accent-fg)',font:'inherit',fontWeight:600,cursor:'pointer'}} onClick={()=>finish(true)}>Prepare graph</button></div>
@@ -2591,7 +2597,7 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
         const funding=previewLeaderFunding(host),limits=owner.source.initial.limits;
         if(BigInt(funding.amountAtoms)>BigInt(limits.ltcPrincipalAtoms)||BigInt(funding.feeAtoms)>BigInt(limits.ltcFundingFeeAtoms))return fail('capability');
       }}
-      return withInitialFunding(false,operation=>operation.signAndSubmit(plan=>{native.assertFundingWindow();return signSettlementFundingPlan(original.wallet,plan);}),()=>fail('capability'));
+      return withInitialFunding(false,operation=>operation.signAndSubmit(plan=>{native.assertFundingWindow();return signSettlementFundingPlan(original.wallet,plan,leaderWallets.get(original)??fail('wallet'));}),()=>fail('capability'));
     }),
     retryFundingIntent:()=>own(async()=>{
       if(historicalRecipient)return fail('capability');
@@ -2673,16 +2679,25 @@ function ownedSettlement(native:NativeSettlement,host:NativeSettlementHost,origi
   }});
   return handle;
 }
-function signSettlementFundingPlan(wallet:UnlockedWallet,plan:LtcSpendPlan):string {
+function signSettlementFundingPlan(wallet:UnlockedWallet,plan:LtcSpendPlan,ownership:LeaderOwnership):string {
   const asset=plan.asset??'ltc',network=utxoLedgerNetwork(asset),address=wallet.addresses[asset];
   const lock=plan.outputs[0];if(!lock||plan.outputs.length>2||plan.version!==2||plan.lockTime!==0)return fail('arguments');
-  const owner=bytesToHex(OutScript.encode(Address(network).decode(address)));
-  if(plan.inputs.some(input=>input.ownerScript!==owner||input.sequence!==0xfffffffd))return fail('arguments');
-  const change=plan.outputs[1];if(change&&change.script!==owner)return fail('arguments');
+  const scriptOf=(owner:string)=>bytesToHex(OutScript.encode(Address(network).decode(owner)));
+  if(ownership.coins.length!==plan.inputs.length)return fail('arguments');
+  const inputs=plan.inputs.map((input,index)=>{
+    const coin=ownership.coins[index];
+    if(!coin || coin.txid!==input.txid || coin.vout!==input.vout || String(coin.value)!==input.valueAtoms ||
+        coin.ownerScript!==input.ownerScript || input.ownerScript!==scriptOf(coin.address) ||
+        input.sequence!==0xfffffffd)return fail('arguments');
+    return {txid:coin.txid,vout:coin.vout,value:coin.value,masterPath:coin.masterPath,ownerAddress:coin.address};
+  });
+  const change=plan.outputs[1],index=ownership.changeIndex;
+  const changeAddress=index===undefined ? address : utxoAddressAt(asset,wallet.keys[asset].accountXpub!,1,index);
+  if(ownership.changeAddress!==changeAddress||(!change && index!==undefined)||
+      (change && change.script!==scriptOf(changeAddress)))return fail('arguments');
   const recipient=Address(network).encode(OutScript.decode(hexToBytes(lock.script)));
   return signUtxoSessionTransaction({wallet,asset,
-    inputs:plan.inputs.map(input=>({txid:input.txid,vout:input.vout,value:Number(input.valueAtoms),masterPath:`m/84'/${asset==='btc'?0:2}'/0'/0/0`,ownerAddress:address})),
-    recipientAddress:recipient,recipientSat:Number(lock.valueAtoms),changeAddress:address,
+    inputs,recipientAddress:recipient,recipientSat:Number(lock.valueAtoms),changeAddress,
     changeSat:change?Number(change.valueAtoms):0,feeSat:Number(plan.feeAtoms)});
 }
 
@@ -4355,7 +4370,7 @@ export interface OwnedReverseRequesterHandle {
 }
 interface ReverseLeaderPending {
  readonly session:Session;readonly descriptor:ReverseLeaderDescriptor;readonly template:LeaderTemplate;readonly commitment:string;
- readonly lease:LtcSpendLease;readonly address:string;readonly feeRate:number;readonly amount:string;readonly claim:string;readonly stageBinding:string;
+ readonly lease:LtcSpendLease;readonly ownership:LeaderOwnership;readonly feeRate:number;readonly amount:string;readonly claim:string;readonly stageBinding:string;
  readonly capability:object;claimed:boolean;actor?:import('@smirk/internal/protocol-owner-wasm').PlatformReverseLeader;
 }
 /** A normal requester keeps the verified WOW-first offer and gives LTC through its distinct native origin. */
@@ -4401,7 +4416,7 @@ export async function createNativeReverseRequester(input:Uint8Array,relayUrls:re
    claimLeaderPreparation(inner){const state=pending;if(!state||state.claimed||inner!==state.capability||!busy)return fail('capability');initialCurrent();state.lease.assertCurrent();state.claimed=true;return state.claim;},
    leaderTerms(actor,template32,deadline){const state=pending;if(!state||!state.claimed||!busy||state.actor||state.commitment!==template32||uint(deadline)>BigInt(s.deadline)||uint(deadline)<=BigInt(s.checkOwner()))return fail('capability');
     initialCurrent();state.lease.assertCurrent();state.actor=actor as import('@smirk/internal/protocol-owner-wasm').PlatformReverseLeader;childNative=state.actor;
-    const terms:CreatedLeaderTerms={wallet,lease:state.lease,inputs:state.template.inputs.map(input=>({txid:input.txid,vout:input.vout,sequence:input.sequence,valueAtoms:input.value,ownerScript:bytesToHex(OutScript.encode(Address(utxoLedgerNetwork(state.session.pair.utxo)).decode(state.address)))})),
+    const terms:CreatedLeaderTerms={wallet,lease:state.lease,inputs:state.template.inputs.map((input,index)=>({txid:input.txid,vout:input.vout,sequence:input.sequence,valueAtoms:input.value,ownerScript:state.ownership.coins[index]!.ownerScript})),
      amountAtoms:p.amount_to,change:state.template.change?{script:state.template.change.script,valueAtoms:state.template.change.value}:null,maxFeeAtoms:state.template.maxFee,feeRate:state.feeRate,
      assertOwner:current,assertAction:()=>s.requireStage(),assertInitialAction:()=>s.assertStage('create-v3',state.stageBinding),
      recoveryCatalog:s.catalog??fail('capability'),assertRecoveryAction:binding=>s.assertStage('prepare-v5',binding),
@@ -4449,12 +4464,14 @@ export async function createNativeReverseRequester(input:Uint8Array,relayUrls:re
      await authorizeOperation('send',wallet,`Reserve only these exact ${s.pair.utxo.toUpperCase()} inputs and prepare the reverse swap graph. No transaction is signed or sent.`,scope.signal);scope.assertCurrent();initialCurrent();lease.assertCurrent();
      const commitment=templateCommitment(desc.approvalCommitment32,selection.template),text=JSON.stringify({schema:1,session:identity.session32,generation:String(s.generation),descriptor:JSON.stringify(desc),templateCommitment32:commitment,template:selection.template});
      const stageBinding=bytesToHex(sha256(encoder.encode(text))),inner=Object.freeze({type:'reverse-leader-preparation'});
-     pending={session:s,descriptor:desc,template:selection.template,commitment,lease,address:selection.address,feeRate:selection.feeRate,amount:p.amount_to,claim:text,stageBinding,capability:inner,claimed:false};
+     pending={session:s,descriptor:desc,template:selection.template,commitment,lease,ownership:selection.ownership,feeRate:selection.feeRate,amount:p.amount_to,claim:text,stageBinding,capability:inner,claimed:false};
      s.beginStage('create-v3',stageBinding);entered=true;const scoped=createReverseLeaderPreparationCapability(ownerCap,inner);
      const result=plain(await actor.acceptReverseOnce(scoped,parts[0]!,parts.slice(1)),['actor','preview']);scope.assertCurrent();initialCurrent();lease.assertCurrent();
      if(!pending.claimed||!pending.actor||result.actor!==pending.actor)return fail('capability');childNative=pending.actor;reverseOwnerChild(ownerCap);
      const raw=plain(result.preview,[...previewKeys,'createdBinding']),{createdBinding,...publicPart}=raw;
-     const preview=leaderPreview(publicPart,pending);completeLeaderPlan(preview,selection.template,selection.address,uint(p.amount_to),selection.feeRate,s.pair.utxo);
+     const preview=leaderPreview(publicPart,pending);completeLeaderPlan(preview,selection.template,selection.ownership,uint(p.amount_to),selection.feeRate,s.pair.utxo);
+     await selection.commitChange(()=>{scope.assertCurrent();initialCurrent();lease.assertCurrent();});
+     leaderWallets.set(s,selection.ownership);
      const reservation=lease.reserveProtocolUnsigned(createdBinding as CreatedLeaderBinding);initialReference=reservation.reference;s.unsignedHolds.add(initialReference);const committed=await reservation.committed;
      scope.assertCurrent();initialCurrent();lease.assertCurrent();const readback=leaderPreview(await childNative.preview(),pending);
      if(canonicalJson({...preview,unsignedLock:[...preview.unsignedLock],lockOutputScript:[...preview.lockOutputScript],lockScript:[...preview.lockScript],kal:[...preview.kal]})!==canonicalJson({...readback,unsignedLock:[...readback.unsignedLock],lockOutputScript:[...readback.lockOutputScript],lockScript:[...readback.lockScript],kal:[...readback.kal]}))return fail('storage');

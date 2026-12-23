@@ -515,6 +515,15 @@ export function SwapTab(props: SwapTabProps) {
               const expired = providerIndex === 0 && trocadorExpired(trade);
               const canHide = providerIndex === 0 && trade.state.state === 'failed' && !trade.depositTxid;
               const scope = props.ownerScope;
+              // Only the direction and amount may seed a new quote. Leave the
+              // original addresses, memo, order and transaction in history.
+              const source = providerIndex === 0 ? props : providerIndex === 1 && thor?.offered !== false ? thor : undefined;
+              const discovery = providerIndex === 1 ? thor?.discovery : undefined;
+              const canRepeat = !!scope && !!source && trade.ownerScope === scope && trade.state.state === 'completed' &&
+                trade.provider === (providerIndex === 1 ? 'thorchain' : 'trocador') &&
+                !!getAsset(trade.fromAsset) && !!getAsset(trade.toAsset) && trade.fromAsset !== trade.toAsset &&
+                /^[1-9][0-9]{0,39}$/.test(trade.fromAmountAtomic) &&
+                (!!discovery || (source.fromAssets.includes(trade.fromAsset) && source.toAssets.includes(trade.toAsset)));
               const sameView = (item: Partial<TrocadorFields>) => !!item.inFlight &&
                 orderEvidence(item.inFlight) === orderEvidence(trade) &&
                 item.inFlight.ownerScope === trade.ownerScope && item.trackedAt === view.trackedAt;
@@ -539,12 +548,25 @@ export function SwapTab(props: SwapTabProps) {
                   } : {}),
                   ...(scoped ? { evidence: orderEvidence(trade) } : {}),
                   pay: scoped ? swapAmount(trade.fromAmountAtomic, trade.fromAsset) : 'unknown',
-                  receive: scoped ? swapAmount(trade.toAmountEstimateAtomic, trade.toAsset) : 'unknown',
+                  receive: scoped ? swapAmount(trade.state.state === 'completed' ? trade.state.toAmount : trade.toAmountEstimateAtomic, trade.toAsset) : 'unknown',
                   status: scoped ? statusLabel(trade) : expired ? 'Expired' : 'Older saved swap',
                   ...(!scoped ? { detail: 'This record does not identify the wallet or server it came from.' } : {}),
                   actionLabel: scoped && retainedSwapStep(view.step, trade) === 2 ? 'Review deposit' : 'View status',
                   ...(scoped && retainedSwapStep(view.step, trade) === 2 && trade.depositBeforeMs ? { deadline: trade.depositBeforeMs } : {}),
                   testId: 'swap-retained-' + providerIndex + '-' + index,
+                  ...(canRepeat ? {
+                    ...(discovery ? {disclosure:discovery.disclosure} : {}),
+                    repeat: () => saved.start(current => {
+                      const fields = current.fields as Partial<TrocadorFields>;
+                      if (current.startedAt !== saved.startedAt || !fields.viewDismissed) return current;
+                      const previous = [...(fields.retainedViews ?? []), ...(fields.inFlight ? [fields] : [])];
+                      if (!previous.some(item => sameView(item) && item.inFlight?.state.state === 'completed'
+                          && item.inFlight.provider === trade.provider)) return current;
+                      const fresh = freshSwapView(current);
+                      return {...fresh, fields:{...fresh.fields, fromAsset:trade.fromAsset, toAsset:trade.toAsset,
+                        amountText:formatAmount(BigInt(trade.fromAmountAtomic),trade.fromAsset)}};
+                    }),
+                  } : {}),
                   resume: () =>
                     saved.start((current) => {
                       const fields = current.fields as Partial<TrocadorFields>;
@@ -1008,7 +1030,15 @@ function ThorchainPairStep({ check, ...props }: Parameters<typeof PairStep>[0] &
           ))}
         </ul>
       )}
-      {live && result ? (
+      {live && result && ((savedFrom && !fromAsset) || (savedTo && !toAsset)) ? (
+        <div>
+          <p role="status">Your previous pair is unavailable.</p>
+          <button type="button" onClick={() => props.onPatch({fromAsset:result.fromAssets[0] ?? '',
+            toAsset:result.toAssets.find(a=>a!==result.fromAssets[0]) ?? '',amountText:''})}>
+            Choose another pair
+          </button>
+        </div>
+      ) : live && result ? (
         <PairStep {...props} fromAssets={result.fromAssets} toAssets={result.toAssets} fields={{
           ...fields,
           ...(fromAsset ? { fromAsset } : {}),

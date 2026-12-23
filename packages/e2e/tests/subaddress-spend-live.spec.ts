@@ -76,7 +76,7 @@ test('funds received on an issued subaddress can be spent again', async ({
   };
   test.skip(!caps.chains.wow?.enabled, 'wow disabled on this backend');
   test.skip(
-    caps.receive?.['wow']?.allocation_version !== 1 || !caps.receive?.['wow']?.allocation_scope,
+    !([1, 2].includes(caps.receive?.['wow']?.allocation_version ?? 0)) || !caps.receive?.['wow']?.allocation_scope,
     'backend does not advertise coordinated receive for this asset',
   );
 

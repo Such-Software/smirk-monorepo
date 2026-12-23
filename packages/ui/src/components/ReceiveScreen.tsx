@@ -2,9 +2,7 @@
  * ReceiveScreen: pick asset, show address + QR.
  *
  * Mirrors SendWizard's first step (asset picker), then drops directly
- * into the receive surface. No persistence needed: receive is
- * stateless from the wallet's POV (the address is whatever the registry
- * says about this asset's current receive address).
+ * into the receive surface. The wallet owns address allocation and history.
  *
  * QR rendering is injected: `@smirk/ui` doesn't bundle a QR library,
  * so consumers wire in their own (qrcode-svg, qrcode.react, etc.) via
@@ -31,6 +29,8 @@ import { mustGetAsset } from '@smirk/assets';
 import { ActionButton } from './ActionButton';
 import { AssetIcon } from './AssetIcon';
 
+type ReceiveDisplay = string | {address: string; warning: string; blockIssuance: boolean};
+
 export interface ReceiveScreenProps {
   /** Asset ids the user can receive into, in display order. */
   assetIds: string[];
@@ -38,7 +38,8 @@ export interface ReceiveScreenProps {
    * Resolve the receive address for an asset. Async to allow
    * key-derivation work or fresh-subaddress generation.
    */
-  resolveAddress: (assetId: string) => Promise<string> | string;
+  resolveAddress: (assetId: string) => Promise<ReceiveDisplay> | ReceiveDisplay;
+  renderHistory?: (assetId: string) => ComponentChildren;
   /** Optional: how to render a QR code for the given payload string. */
   renderQr?: (data: string) => ComponentChildren;
   /** Copy-to-clipboard handler: platform-specific (extension vs mobile). */
@@ -164,6 +165,7 @@ export function ReceiveScreen(props: ReceiveScreenProps) {
           key={pickedAssetId}
           assetId={pickedAssetId}
           resolveAddress={props.resolveAddress}
+          history={props.renderHistory?.(pickedAssetId)}
           {...(props.renderQr ? { renderQr: props.renderQr } : {})}
           {...(props.onCopy ? { onCopy: props.onCopy } : {})}
           {...(props.resolveIcon ? { resolveIcon: props.resolveIcon } : {})}
@@ -222,6 +224,7 @@ function PickAsset({
 function ShowAddress({
   assetId,
   resolveAddress,
+  history,
   renderQr,
   onCopy,
   resolveIcon,
@@ -232,7 +235,8 @@ function ShowAddress({
   resolvePrimaryAddress,
 }: {
   assetId: string;
-  resolveAddress: (assetId: string) => Promise<string> | string;
+  resolveAddress: ReceiveScreenProps['resolveAddress'];
+  history?: ComponentChildren;
   onRequestInvoice?: (assetId: string) => void;
   renderQr?: (data: string) => ComponentChildren;
   onCopy?: (text: string) => void | Promise<void>;
@@ -243,11 +247,13 @@ function ShowAddress({
   resolvePrimaryAddress?: (assetId: string) => Promise<string | null> | string | null;
 }) {
   const asset = mustGetAsset(assetId);
-  const [resolvedAddress, setResolvedAddress] = useState<string | null>(null);
+  const [resolvedAddress, setResolvedAddress] = useState<ReceiveDisplay | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
   // Keep the address this window published even if another window reserves
   // a later index while this screen is open.
   const [issuedAddress, setIssuedAddress] = useState<string | null>(null);
-  const address = issuedAddress ?? resolvedAddress;
+  const fallback = typeof resolvedAddress === 'object' && !issuedAddress ? resolvedAddress : null;
+  const address = issuedAddress ?? (typeof resolvedAddress === 'string' ? resolvedAddress : resolvedAddress?.address);
   const [error, setError] = useState<string | null>(null);
   const [issuing, setIssuing] = useState(false);
   const addressCopy = useCopyFeedback(address, onCopy);
@@ -270,7 +276,7 @@ function ShowAddress({
     let cancelled = false;
     setResolvedAddress(null);
     setError(null);
-    Promise.resolve(resolveAddress(assetId))
+    Promise.resolve().then(() => resolveAddress(assetId))
       .then((addr) => {
         if (!cancelled) setResolvedAddress(addr);
       })
@@ -288,7 +294,7 @@ function ShowAddress({
   useEffect(() => {
     if (!resolvePrimaryAddress) return undefined;
     let cancelled = false;
-    Promise.resolve(resolvePrimaryAddress(assetId))
+    Promise.resolve().then(() => resolvePrimaryAddress(assetId))
       .then((addr) => {
         if (!cancelled && addr) setPrimaryFor({ assetId, address: addr });
       })
@@ -298,7 +304,7 @@ function ShowAddress({
     };
   }, [assetId, resolvePrimaryAddress]);
 
-  const canIssue = !!onNewAddress && !!canIssueNewAddress?.(assetId);
+  const canIssue = !fallback?.blockIssuance && !!onNewAddress && !!canIssueNewAddress?.(assetId);
 
   const handleNewAddress = () => {
     if (!onNewAddress || issuing) return;
@@ -326,12 +332,20 @@ function ShowAddress({
         <span style={{ fontWeight: 600, fontSize: 16 }}>{asset.displayName}</span>
       </div>
 
-      {error ? (
+      {history && <button type="button" data-testid="receive-history-toggle" disabled={issuing}
+        style={{ ...iconButtonStyle, minHeight:44, fontSize:14, width:'100%', overflowWrap:'anywhere',
+          background:'var(--smirk-bg-elevated)', borderRadius:8 }}
+        onClick={() => setShowHistory(!showHistory)}>
+        {showHistory ? '‹ Back to Receive' : 'Address history →'}
+      </button>}
+      {showHistory && history ? history : error ? (
         <div style={{ color: '#ff6b6b', padding: '12px 0' }}>{error}</div>
       ) : !address ? (
         <div style={{ opacity: 0.6, padding: '40px 0' }}>Loading address…</div>
       ) : (
         <>
+          {fallback && <div data-testid="receive-scope-warning" role="status"
+            style={{fontSize:14, overflowWrap:'anywhere'}}>{fallback.warning}</div>}
           {renderQr && (
             <div
               style={{
@@ -364,6 +378,7 @@ function ShowAddress({
             {address}
           </div>
 
+          <div style={{display:'flex', gap:8, flexWrap:'wrap', width:'100%'}}>
           {onCopy && (
             <ActionButton
               testid="receive-copy-btn"
@@ -380,12 +395,14 @@ function ShowAddress({
               testid="receive-new-address-btn"
               label={issuing ? 'Getting a new address…' : 'New address'}
               icon="🔄"
+              disabled={issuing}
               onClick={handleNewAddress}
             />
           )}
 
-          {freshAddressNotice && (
-            <p data-testid="receive-allocator-notice" style={{ fontSize: 12, textAlign: 'center', margin: 0 }}>
+          </div>
+          {freshAddressNotice && !fallback && (
+            <p data-testid="receive-allocator-notice" style={{ fontSize: 14, textAlign: 'center', margin: 0 }}>
               {freshAddressNotice}
             </p>
           )}
@@ -393,7 +410,7 @@ function ShowAddress({
           {issueError && (
             <div
               data-testid="receive-new-address-error"
-              style={{ color: '#ff6b6b', fontSize: 11, textAlign: 'center' }}
+              style={{ color: 'var(--smirk-danger,#ff6b6b)', fontSize: 14, textAlign: 'center' }}
             >
               {issueError}
             </div>
@@ -436,7 +453,7 @@ function ShowAddress({
             </div>
           )}
 
-          {onRequestInvoice && (
+          {onRequestInvoice && assetId === 'grin' && (
             <div
               style={{
                 display: 'flex',

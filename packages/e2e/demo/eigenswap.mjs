@@ -45,7 +45,7 @@ async function bundle() {
   for (const path of Object.keys(js.metafile.inputs)) {
     check(path === '<stdin>' || path === demo + 'eigenswap-fixture.tsx' || path.startsWith('node_modules/preact/') ||
       path.startsWith('packages/ui/src/themes/') || path.startsWith('packages/assets/src/') ||
-      ['format.ts', 'icons.ts', 'native-swap-layout.ts', 'eigenswap-setup.ts', 'eigenswap-quote-panel.tsx', 'eigenswap-journey.tsx']
+      ['format.ts', 'icons.ts', 'native-swap-layout.ts', 'operation-cancellation.ts', 'eigenswap-setup.ts', 'eigenswap-quote-panel.tsx', 'eigenswap-journey.tsx']
         .some(name => path === pop + name));
   }
   const css = await build({ ...options, entryPoints: [pop + 'styles.css'] });
@@ -253,12 +253,15 @@ async function journey(page, movie, negative) {
     check((await alert.innerText()).includes('canceled'));
     await counts(2, 0, 0);
 
-    step = 'review timeout';
+    step = 'review stays open until a maker or user decision';
     await click('review');
     await byId('confirm').waitFor();
     await page.clock.fastForward(240001);
+    check(await byId('confirm').isVisible());
+    await counts(3, 0, 0);
+    await click('decline');
     await alert.waitFor();
-    check((await alert.innerText()).includes('timed out'));
+    check((await alert.innerText()).includes('canceled'));
     check(await byId('confirm').count() === 0);
     await counts(3, 0, 0);
 
@@ -271,7 +274,7 @@ async function journey(page, movie, negative) {
     check(await byId('review').count() === 0 && await byId('confirm').count() === 0);
     await click(panel.getByRole('button', { name: 'Open saved swaps' }));
     check(await page.evaluate(() => window.demo.savedRequested));
-    await counts(4, 1, 0);
+    await counts(4, 1, 1);
     return;
   }
 
@@ -291,7 +294,7 @@ async function journey(page, movie, negative) {
   await page.clock.runFor(200);
   for (const [index, stage] of stages.entries()) {
     step = stage;
-    if (index) await page.clock.runFor(2000);
+    if (index) await page.clock.runFor(10000);
     const done = stage === 'complete';
     await byId('progress').waitFor();
     check(await byId('progress').getAttribute('data-stage') === stage);

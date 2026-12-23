@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { chromium, expect, type BrowserContext, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
@@ -14,9 +15,16 @@ import { assertPrivateCapture, failureSite } from '../capture-policy.mjs';
 
 // Build the unpacked extension with VITE_SMIRK_BACKEND_URL=http://127.0.0.1:19742/api/v1.
 // Run with node --import tsx packages/e2e/scripts/coordinated-receive-devices.mts.
+// Optional --dist <path> --port <fixture port> must match the build. Pass
+// --native-funding to require the BasicSwap funding preview on admitted builds.
 assertPrivateCapture();
 process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1';
-const ext = fileURLToPath(new URL('../../extension/dist', import.meta.url));
+const {values}=parseArgs({options:{
+ dist:{type:'string'}, port:{type:'string',default:'19742'}, 'native-funding':{type:'boolean'},
+}});
+const ext=values.dist?resolve(values.dist):fileURLToPath(new URL('../../extension/dist',import.meta.url));
+const port=Number(values.port);
+assert.ok(Number.isInteger(port)&&port>=1024&&port<=65535,'Specify a local fixture port from 1024 to 65535.');
 const assets = ['btc','ltc','xmr','wow'] as const;
 type Asset = typeof assets[number];
 const btcLtc = (asset: Asset): asset is 'btc' | 'ltc' => asset === 'btc' || asset === 'ltc';
@@ -34,6 +42,8 @@ const address = (asset: Asset, index: number) => {
 const allocations = new Map<Asset, Map<string, { index: number; floor: number }>>(assets.map(asset=>[asset,new Map()]));
 const postIds = new Map<Asset, string[]>(assets.map(asset=>[asset,[]]));
 const used = new Map<string, number>();
+const fundedReads = new Map<string,number>();
+const requireNative = values['native-funding'];
 const usedHigh = new Map<Asset, number>();
 let allocatorScope = randomUUID();
 let loseNextBtc = false, refuseNextBtc = false, fixtureFault = false;
@@ -54,7 +64,7 @@ const http = createServer(async (req,res) => {
  try {
   const receive = Object.fromEntries(assets.map(asset=>[asset,{
     ...(btcLtc(asset)?{activity_multi:true,max_addresses:32}:{version:1,max_minor:199}),
-    ...(old?{}:{allocation_version:1,allocation_scope:allocatorScope,allocation_max_index:btcLtc(asset)?999:199}),
+    ...(old?{}:{allocation_version:2,allocation_scope:allocatorScope,allocation_max_index:btcLtc(asset)?999:199}),
   }]));
   if (route==='/capabilities') return send({
     contract_version:2,instance_name:old?'Legacy fixture':'Coordinated fixture',
@@ -96,7 +106,23 @@ const http = createServer(async (req,res) => {
     if (asset==='btc'&&loseNextBtc) { loseNextBtc=false; return send({error:'The allocator reply was lost'},504); }
     return send({asset,version:2,index:reservation.index,max_index:max,allocation_scope:allocatorScope});
   }
-  if (route==='/wallet/utxo/activity_multi'){
+  if (route==='/wallet/utxo/fee') return send({asset,sat_per_vb:2});
+ if (route==='/wallet/utxo/utxos_multi') {
+   assert.ok(btcLtc(asset));
+   const addresses = body.addresses as string[];
+   assert.ok(addresses.length<=32 && addresses.every(value=>typeof value==='string'));
+   const funded = address(asset,39);
+   const match = addresses.includes(funded) && used.get(funded)===12345;
+   if (match) fundedReads.set(asset,(fundedReads.get(asset)??0)+1);
+   return send({asset,utxos: match ? [{
+      address:funded,txid:(asset==='btc'?'a3':'b4').repeat(32),vout:0,value:12345,height:92,
+   }] : []});
+ }
+ if (route.includes('broadcast') || route.includes('submit')) {
+   fixtureFault=true;
+   return send({error:'Read-only fixture'},403);
+ }
+ if (route==='/wallet/utxo/activity_multi'){
     const addresses = body.addresses as string[];
     assert.ok(addresses.length<=32);
     return send({asset,addresses:addresses.map(address=>({address,used:used.has(address),confirmed:used.get(address)??0,unconfirmed:0}))});
@@ -117,7 +143,7 @@ const http = createServer(async (req,res) => {
   return send({error:'Invalid fixture request'},500);
  }
 });
-await new Promise<void>((resolve,reject)=>http.listen(19742,'127.0.0.1',resolve).once('error',reject));
+await new Promise<void>((resolve,reject)=>http.listen(port,'127.0.0.1',resolve).once('error',reject));
 const roots: string[]=[];
 type Device = { context: BrowserContext; page: Page; profile: string };
 const live: Device[]=[];
@@ -131,6 +157,7 @@ async function launch(profile?: string, recover = false): Promise<Device> {
  const worker=context.serviceWorkers()[0]??await context.waitForEvent('serviceworker',{timeout:15000});
  if (fresh && !recover) await worker.evaluate(key=>chrome.storage.local.set({smirk_keystore_v1:key}),key);
  const page=context.pages()[0]??await context.newPage();
+ page.setDefaultTimeout(15000);
  await page.goto(new URL('/popup.html',worker.url()).href);
  const dev={context,page,profile:profile!};
  live.push(dev);
@@ -168,6 +195,53 @@ async function receive(dev:Device,asset:Asset) {
  return display;
 }
 const issue=({page}:Device)=>page.getByTestId('receive-new-address-btn');
+
+// --native-funding is a strict run for a build with peer authoring enabled.
+// Ordinary local builds omit that package, so exercise actual coin selection
+// via a send to a synthetic address and stop before approval or signing.
+async function checkRestoredFunding(dev:Device) {
+ if (requireNative) {
+   const {page} = dev;
+   await home(dev);
+   await page.getByTestId('nav-tab-swap').click();
+   await page.getByTestId('swap-provider-p2p_nostr').click();
+   const route = page.getByTestId('native-swap-route');
+   await route.getByRole('button',{name:'My offers',exact:true}).click();
+   for (const asset of ['btc','ltc'] as const) {
+     const earlier=fundedReads.get(asset)??0;
+     await route.getByRole('combobox',{name:'You pay'}).selectOption(asset);
+     const check = page.getByTestId('native-funding-check');
+     await expect(check).toHaveText('Check available '+asset.toUpperCase());
+     await check.click();
+     await expect(page.getByTestId('native-funding-preview').locator('strong'))
+       .toHaveText('0.00012345 '+asset.toUpperCase());
+     assert.ok((fundedReads.get(asset)??0)>earlier);
+     console.log(asset.toUpperCase(),'BasicSwap counted only the funded nonprimary leaf after recovery');
+   }
+ } else {
+   for (const asset of ['btc','ltc'] as const) {
+     // Canceling confirmation keeps an editable draft. Start the next asset
+     // in a clean restore so it can't silently reuse the previous selection.
+     const restored=asset==='btc'?dev:await launch(undefined,true);
+     await home(restored);
+     const {page}=restored;
+     await expect(page.getByTestId('asset-row-'+asset+'-balance')).toHaveText(asset==='btc'?'0.00012345':'0.0001');
+     await page.getByTestId('home-action-send').click();
+     await page.getByTestId('send-asset-'+asset).click();
+     await page.getByTestId('send-address-input').fill(address(asset,1));
+     await page.getByTestId('send-address-continue').click();
+     await page.getByTestId('send-amount-input').fill('0.00007');
+     await page.getByTestId('send-compose-continue').click();
+     const earlier=fundedReads.get(asset)??0;
+     await page.getByTestId('send-review-submit').click();
+     await expect(page.getByTestId('action-dialog')).toContainText('Maximum network fee');
+     await page.getByTestId('action-dialog-cancel').click();
+     assert.ok((fundedReads.get(asset)??0)>earlier);
+     console.log(asset.toUpperCase(),'restored funds only on leaf 39 reached exact fee review, canceled before signing');
+   }
+ }
+ assert.equal(fixtureFault,false);
+}
 try {
  let [left,right]=await Promise.all([launch(),launch()]);
  for(const asset of assets){
@@ -180,9 +254,39 @@ try {
    await expect(b).not.toHaveText(address(asset,0));
    const issued=new Set([await a.innerText(),await b.innerText()]);
    assert.deepEqual(issued,new Set([address(asset,1),address(asset,2)]));
-   console.log(asset.toUpperCase(),'two clean profiles issued different never-funded addresses');
+   const current=await a.innerText();
+   const {page}=left;
+   await page.getByTestId('receive-history-toggle').click();
+   const history=page.getByTestId('receive-history-address');
+   await expect(history).toHaveText(current);
+   await expect(page.getByTestId('receive-history-activity')).toHaveText(btcLtc(asset)?'No activity reported':'Activity unknown');
+   await page.getByTestId('receive-label').fill('local '+asset);
+   await page.getByTestId('receive-label-save').click();
+   await expect(page.getByTestId('receive-history-status')).toHaveText('Label saved.');
+   await page.getByTestId('receive-older').click();
+   await expect(history).toHaveText(address(asset,0));
+   await expect(page.getByTestId('receive-older')).toBeDisabled();
+   await expect(page.getByTestId('receive-label')).toHaveValue('');
+   await page.getByTestId('receive-newer').click();
+   await expect(page.getByTestId('receive-label')).toHaveValue('local '+asset);
+   assert.equal(allocations.get(asset)!.size,2);
+   console.log(asset.toUpperCase(),'two clean profiles issued different addresses and history only showed local grants');
  }
+ await home(left);
+ await left.page.getByRole('button',{name:'Hide balances',exact:true}).click();
+ await expect(left.page.getByRole('button',{name:'Show balances',exact:true})).toBeVisible();
+ await receive(left,'btc');
+ await expect(left.page.getByTestId('receive-history-toggle')).toHaveCount(0);
+ await home(left);
+ await left.page.getByRole('button',{name:'Show balances',exact:true}).click();
+ await expect(left.page.getByRole('button',{name:'Hide balances',exact:true})).toBeVisible();
  const prior=await (await receive(left,'btc')).innerText();
+ used.set(prior,0);
+ await left.page.getByTestId('receive-history-toggle').click();
+ await expect(left.page.getByTestId('receive-history-activity')).toHaveText('Activity found');
+ await left.page.getByTestId('receive-history-toggle').click();
+ used.delete(prior);
+ console.log('BTC history hid labels and activity in private mode and recognized a spent receipt when shown');
  loseNextBtc=true;
  await issue(left).click();
  await expect(left.page.getByTestId('receive-new-address-error')).toContainText(/not confirmed/);
@@ -202,7 +306,12 @@ try {
  await expect(left.page.getByTestId('receive-address')).toHaveText(address('btc',3));
  assert.equal(postIds.get('btc')!.at(-1),retryId);
  assert.equal(allocations.get('btc')!.size,3);
- console.log('BTC lost committed reply replayed with the same request ID after browser restart');
+ await left.page.getByTestId('receive-history-toggle').click();
+ await left.page.getByTestId('receive-older').click();
+ await expect(left.page.getByTestId('receive-history-address')).toHaveText(prior);
+ await expect(left.page.getByTestId('receive-label')).toHaveValue('local btc');
+ await left.page.getByTestId('receive-history-toggle').click();
+ console.log('BTC lost committed reply replayed with the same request ID after browser restart and retained its earlier encrypted label');
  refuseNextBtc=true;
  await issue(left).click();
  await expect(left.page.getByTestId('receive-new-address-error')).toContainText(/restore range/);
@@ -230,20 +339,24 @@ try {
    assert.equal(allocations.get(asset)!.size,before+1);
    console.log(asset.toUpperCase(),'seed restore resumed the scanner and issued the next unused subaddress');
  }
+ await checkRestoredFunding(restored);
  const priorDisplayed=new Map<Asset,string>();
  for(const asset of assets) priorDisplayed.set(asset,await(await receive(right,asset)).innerText());
  await right.page.getByTestId('nav-tab-settings').click();
  await right.page.getByTestId('settings-backend-nav').click();
- await right.page.getByTestId('backend-url-input').fill('http://127.0.0.1:19742/old/api/v1');
+ await right.page.getByTestId('backend-url-input').fill('http://127.0.0.1:'+port+'/old/api/v1');
  await right.page.getByTestId('backend-connect-btn').click();
  await right.page.getByTestId('backend-use-btn').click();
  for(const asset of assets){
-   await expect(await receive(right,asset)).toHaveText(priorDisplayed.get(asset)!);
+   await expect(await receive(right,asset)).toHaveText(address(asset,0));
    await expect(issue(right)).toHaveCount(0);
-   await expect(right.page.getByTestId('receive-allocator-notice')).toContainText(/coordinates/);
+   await expect(right.page.getByTestId('receive-scope-warning')).toContainText(/primary address/);
+   await right.page.getByTestId('receive-history-toggle').click();
+   await expect(right.page.getByTestId('receive-history-address')).toHaveText(priorDisplayed.get(asset)!);
+   await expect(right.page.getByTestId('receive-history-copy')).toHaveCount(0);
  }
  assert.equal(fixtureFault,false);
- console.log('All four assets retained the current address and disabled issuance on a backend without the allocator');
+ console.log('All four assets kept history, returned to primary and disabled issuance on a server without the allocator');
 } catch(e) {
  console.log('fixture route counts:', [...requests.entries()].map(([name,count])=>name+'='+count).join(' '),'fixture request valid:',!fixtureFault);
  console.error('Coordinated receive qualification failed:', e instanceof Error ? e.name : 'unknown', failureSite(e) ?? 'unknown location');

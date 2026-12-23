@@ -51,6 +51,34 @@ async function eigenStatus(wallet: UnlockedWallet, signal: AbortSignal): Promise
   } catch { return {asset:'EigenSwap', label:'Swap records unavailable', urgent:true}; }
 }
 
+/** Read saved settlement state without resuming, approving or polling a provider. */
+export function useSavedEigenActivity(wallet: UnlockedWallet) {
+  const [saved,setSaved] = useState<{owner:UnlockedWallet; item: Item|null}>();
+  useEffect(() => {
+    if (!eigenCheckpointReader(walletKeystore,wallet)) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal,walletKeystore.captureSessionSignal(wallet)]);
+    let running = false;
+    async function check() {
+      if (running || signal.aborted || document.visibilityState !== 'visible') return;
+      running = true;
+      try {
+        const item = await eigenStatus(wallet,signal);
+        if (!signal.aborted) setSaved({owner:wallet,item});
+      } finally { running=false; }
+    }
+    void check();
+    window.addEventListener('focus',check);
+    document.addEventListener('visibilitychange',check);
+    return () => {
+      controller.abort();
+      window.removeEventListener('focus',check);
+      document.removeEventListener('visibilitychange',check);
+    };
+  },[wallet]);
+  return saved?.owner===wallet ? saved.item : null;
+}
+
 // Runs only on Home. Discard late responses after a route, server or wallet change.
 export function WalletReview({wallet, basic, tips, hasTips, open, swaps}: {
   wallet: UnlockedWallet; basic: ComponentChildren; tips: ComponentChildren; hasTips:boolean;

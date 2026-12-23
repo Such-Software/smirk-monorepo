@@ -204,7 +204,8 @@ import {
 import { listAssets } from '@smirk/assets';
 import { resolveTipRecipient, shortNpubFromHex } from './tip-recipient';
 import { receiveAllocationPolicy } from './receive-coordination';
-import { currentUtxoReceiveAddress, issueUtxoReceiveAddress, readUtxoScan, utxoReceiveLimit } from './receive-utxo';
+import { hasReceiveHistory, receiveDisplay, ReceiveHistory } from './receive-history';
+import { issueUtxoReceiveAddress, readUtxoScan, utxoReceiveLimit } from './receive-utxo';
 import { readPendingUtxoHistory } from './pending-utxo-history';
 import { send } from './send-handler';
 import { DeskPublisher, WalletReview } from './wallet-review';
@@ -293,6 +294,7 @@ import { readNativeSwapSourcePolicy,readNativeSwapRecoverySourcePolicy } from '.
 import { nativeDraftPair, nativeSwapDraft, nativeSwapIntent, nativeSwapProposal, nativeSwapRecoveryProposal, nativeReverseMakerProposal, readNativeSwapIntent, writeNativeSwapIntent, readNativeSwapHandoff } from './native-swap-intent';
 import {readNativeReverseSourcePolicy} from './native-reverse-source';
 import { clearRecoveredReminder, dismissLegacySwapReminder, LEGACY_SWAP_RESUME_KEY, readLegacySwapReminder, type LegacySwapReminder, readSwapReminder, updateSwapReminder, type SwapReminder } from './swap-resume-marker';
+import { SwapDeadline } from './swap-deadline';
 import { nativeSwapActivity, type NativeActivity } from './native-swap-activity';
 import { notifyActiveSwapWindows, activeSwapRoute, focusSwapOwner, findActiveSwapWindow, registerActiveSwapWindow, watchActiveSwapWindow } from './native-swap-window';
 import { registerLinkedSwapNavigation } from './linked-swap-navigation';
@@ -2986,12 +2988,12 @@ function App() {
   const resume = !activeWindow && !nativeManager && savedReminder?.scope === activeWindowScope ? savedReminder?.marker : null;
   const legacy = !activeWindow && !nativeManager && scope && legacyMarker?.fingerprint === scope.fingerprint ? legacyMarker : null;
   const activity = peerActivity?.scope === activeWindowScope ? peerActivity?.summary : null;
-  const activeSwapLink = (activeWindow || activeWindowError || resume || legacy) && <div>
+  const activeSwapLink = (activeWindow || activeWindowError || resume || legacy) && <div class="swap-activity">
     {(activity || resume) && <div><strong>BasicSwap · {activity?.pair ?? resume?.pair.toUpperCase().replace('-', '/')}</strong>
       {activity?.terms && <div>{activity.terms}</div>}
       <div>{activity?.status ?? (resume?.recoverable ? 'Saved recovery available' : 'Previous offer session')}</div>
-      {activity?.deadline && <div>{activity.deadline.label}: {new Date(activity.deadline.seconds * 1000).toLocaleString()}</div>}
-      {!activity && resume?.expires && <div>Recorded deadline: {new Date(resume.expires * 1000).toLocaleString()}</div>}
+      {activity?.deadline && <SwapDeadline {...activity.deadline} />}
+      {!activity && resume?.expires && <SwapDeadline label="Recorded deadline" seconds={resume.expires} />}
     </div>}
     {activeWindow && <button data-testid="view-active-swap" onClick={() => {
       setActiveWindowError('');
@@ -3820,9 +3822,11 @@ function HomeRouter({
           .map((a) => a.id)}
         resolveAddress={(assetId) => {
           if (restoreContext) assertRestoreAssetReady(restoreContext, api, assetId);
-          if (assetId === 'btc' || assetId === 'ltc') return currentUtxoReceiveAddress(wallet, assetId);
-          return resolveAddressForAsset(wallet, assetId);
+          return hasReceiveHistory(assetId) ? receiveDisplay(wallet,assetId,caps) : resolveAddressForAsset(wallet,assetId);
         }}
+        renderHistory={assetId => !balancesHidden && hasReceiveHistory(assetId) && !skippedAsset(assetId)
+          ? <ReceiveHistory asset={assetId} wallet={wallet} caps={caps} current={assertDialogCurrent} copy={copyText} />
+          : null}
         canIssueNewAddress={(assetId) =>
           !!session?.bootstrap?.userId && (
             assetId === 'btc' || assetId === 'ltc'
@@ -3832,7 +3836,7 @@ function HomeRouter({
         }
         freshAddressNotice={(assetId) => {
           if (assetId !== 'btc' && assetId !== 'ltc' && assetId !== 'xmr' && assetId !== 'wow') return undefined;
-          if (!caps) return undefined;
+          if (!caps) return 'New address support is unknown. Check your connection.';
           if (!receiveAllocationPolicy(caps, assetId)) return 'New addresses require a server that coordinates them across your devices. Use the primary address if the current server cannot scan a previously issued address.';
           return assetId === 'btc' || assetId === 'ltc'
             ? 'The selected server uses your receive public key to coordinate addresses across devices using that server.'

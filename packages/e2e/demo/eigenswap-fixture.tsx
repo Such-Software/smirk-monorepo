@@ -18,6 +18,7 @@ const demo = {
   // Public test vector from crates/eigenswap-net/src/address.rs and an invalid onion.
   peer: '12D3KooWGRvf7qVQDrNR5nfYD6rKrbgeTi9x8RrbdxbmsPvxL4mw',
   address: '/onion3/' + 'a'.repeat(56) + ':9939',
+  available: '5000000', folder: { enabled: true, needsAttention: false }, offline: false,
   stages, higherFloor: false, rateRefused: false, changeFee: false, uncertain: false, savedRequested: false, quotes: 0, setups: 0, commits: 0, polls: 0,
 };
 Object.assign(window, { demo });
@@ -25,6 +26,7 @@ let swapId = '';
 
 installEigenQuoteReader(async (address, peer) => {
   ++demo.quotes;
+  if (demo.offline) throw 'eigen-connect-failed';
   if (address !== demo.address || peer !== demo.peer) throw 'eigen-invalid-maker';
   return {
     makerPeer: peer, priceSatPerXmr: '400000', minSat: '100000', maxSat: '2000000', depositRatio: '0.01',
@@ -56,7 +58,11 @@ installEigenSetup(async (order, handle) => {
   });
 }, 'Regtest');
 
-const reader: Pick<EigenCheckpointReader, 'walletSetupTerms' | 'withReservedBitcoinFunding' | 'resumeOrdinary'> = {
+const reader: Pick<EigenCheckpointReader, 'folder' | 'walletSetupTerms' | 'withReservedBitcoinFunding' | 'resumeOrdinary'> = {
+  async folder(action) {
+    if (action !== 'status') throw Error('Unexpected backup folder change.');
+    return demo.folder;
+  },
   async walletSetupTerms(id, _signal, network) {
     if (network !== 'Regtest') throw Error('Simulation requires Regtest.');
     return {
@@ -88,6 +94,6 @@ const reader: Pick<EigenCheckpointReader, 'walletSetupTerms' | 'withReservedBitc
 };
 
 applyTheme(defaultTheme);
-render(<EigenQuotePanel reader={reader as EigenCheckpointReader} funding={async () => '5000000'}
+render(<EigenQuotePanel reader={reader as EigenCheckpointReader} funding={async () => demo.available}
     onSaved={() => { demo.savedRequested = true; }} />,
   document.getElementById('panel')!);

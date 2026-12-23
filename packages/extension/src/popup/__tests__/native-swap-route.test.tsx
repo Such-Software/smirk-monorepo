@@ -668,3 +668,34 @@ test('a forward maker can review a longer unlock before reviewing the offer', as
  assert.ok(byTestId(root, 'native-full-unlock'));
  assert.equal(starts, 0);
 });
+
+test('checking available funds is explicit and cannot start or reserve an offer',async()=>{
+ const calls:string[]=[];
+ show({...base(),availability:{state:'ready'},checkFunding:async(asset,signal)=>{
+   assert.equal(signal.aborted,false);calls.push(asset);return 200000n;
+ },onInitialize:async()=>{calls.push('initialized');}});
+ await flush();
+ assert.deepEqual(calls,[]);
+ const button=byTestId(root,'native-funding-check');
+ assert.ok(button);
+ click(button);await flush();
+ assert.deepEqual(calls,['ltc']);
+ const info=byTestId(root,'native-funding-preview')!.textContent;
+ assert.match(info,/0\.002 LTC/);
+ assert.match(info,/network fee/);
+});
+
+test('changing the pair cancels the old availability preview',async()=>{
+ let signal:AbortSignal|undefined;
+ const props={...base(),availability:{state:'ready' as const},
+  checkFunding:async(_asset:'btc'|'ltc',pending:AbortSignal)=>{
+    signal=pending;
+    return new Promise<bigint>(resolve=>pending.addEventListener('abort',()=>resolve(1n)));
+  }};
+ show(props);await flush();
+ click(byTestId(root,'native-funding-check')!);await flush();
+ assert.ok(signal && !signal.aborted);
+ show({...props,draft:{...props.draft,pair:'btc-xmr'}});await flush();
+ assert.ok(signal.aborted);
+ assert.doesNotMatch(root.textContent,/available before fees/);
+});

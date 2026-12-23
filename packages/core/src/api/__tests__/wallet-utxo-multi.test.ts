@@ -295,3 +295,70 @@ test('activity discovery never continues an address batch on a switched backend'
   assert.match(result.error!, /backend changed/);
   assert.equal(log.length, 1);
 });
+
+test('an unexpected coin, batch or fallback address refuses the entire output listing', async () => {
+  for (const scenario of ['coin', 'batch', 'fallback-address', 'fallback-coin']) {
+    const {client} = mockClient((path,body) => {
+      if (scenario.startsWith('fallback') && path.endsWith('_multi')) return {status:404,error:'no route'};
+      const address = scenario === 'fallback-address' ? 'unrequested' : body.address ?? (body.addresses as string[])[0];
+      return {status:200,data:{
+        asset:scenario.endsWith('coin') ? 'ltc' : 'btc', address,
+        utxos:[{address:scenario==='batch' ? 'bc1qaddr32' : address,txid:'ignored',vout:0,value:1,height:1}],
+      }};
+    });
+    const result = await createWalletUtxoMethods(client).getUtxosMulti('btc',refs(33));
+    assert.equal(result.data,undefined,scenario);
+    assert.match(result.error ?? '',/Unexpected/,scenario);
+  }
+});
+
+test('a full receive and change scan bounds requests and keeps the final leaf', async () => {
+  const addresses = refs(1000 + 4096);
+  const controller = new AbortController();
+  const limits = {signal:controller.signal,timeoutMs:10000,maxResponseBytes:256*1024};
+  let active = 0, peak = 0, requests = 0;
+  const client = {
+    getWalletApiStyle: () => 'namespaced',
+    getBackendGeneration: () => 1,
+    async request(_path:string, init:{body:string;boundedRead:unknown}) {
+      assert.equal(init.boundedRead,limits);
+      const batch:string[] = JSON.parse(init.body).addresses;
+      assert(batch.length<=32);
+      requests++;
+      peak=Math.max(peak,++active);
+      await new Promise<void>(resolve=>setImmediate(resolve));
+      active--;
+      return {status:200,data:{asset:'btc',utxos:batch.map(address=>({address,txid:address,vout:0,value:1,height:1}))}};
+    },
+  } as unknown as ApiClient;
+  const api = createWalletUtxoMethods(client);
+  const result = await api.getUtxosMulti('btc',addresses,limits);
+  assert.equal(peak,4);
+  assert.equal(requests,Math.ceil(addresses.length/32));
+  assert.equal(active,0);
+  assert.deepEqual(result.data?.utxos.map(({address,masterPath})=>({address,masterPath})), addresses);
+  requests=0;
+  const canceled = api.getUtxosMulti('btc',addresses,limits);
+  controller.abort();
+  await assert.rejects(canceled);
+  assert.equal(requests,4);
+  assert.equal(active,0);
+});
+
+test('bounded reads follow fallback from the batch endpoint without forwarding wallet paths',async()=>{
+  const options = {signal:new AbortController().signal,timeoutMs:10000,maxResponseBytes:262144};
+  let single=0;
+  const client = {
+    getWalletApiStyle: ()=>'namespaced',getBackendGeneration:()=>2,
+    request: async(path:string,init:{body:string;boundedRead:unknown})=>{
+      assert.equal(init.boundedRead,options);
+      assert(!init.body.includes('masterPath'));
+      if(path.endsWith('_multi'))return {status:404,error:'disabled'};
+      single++;
+      return {status:200,data:{asset:'btc',address:JSON.parse(init.body).address,utxos:[]}};
+    },
+  } as unknown as ApiClient;
+  const result=await createWalletUtxoMethods(client).getUtxosMulti('btc',refs(33),options);
+  assert.equal(single,33);
+  assert.deepEqual(result.data?.utxos,[]);
+});

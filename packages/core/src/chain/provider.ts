@@ -89,7 +89,7 @@ export interface UtxoChainProvider extends BaseChainProvider {
    * TAGGED with its owning `address` + `masterPath` (the path re-attached
    * client-side from `refs`, never server-derived; money gate G9).
    */
-  listOutputsMulti(refs: UtxoAddressRef[]): Promise<ApiResponse<UtxoListing>>;
+  listOutputsMulti(refs: UtxoAddressRef[], readOptions?: BoundedReadOptions): Promise<ApiResponse<UtxoListing>>;
   /** Aggregate history across several owned addresses. */
   getHistoryMulti(addresses: string[]): Promise<ApiResponse<UtxoHistory>>;
 }

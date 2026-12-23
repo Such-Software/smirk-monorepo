@@ -59,6 +59,7 @@ export interface WalletUtxoMethods {
     asset: 'btc' | 'ltc',
     addresses: string[],
     maxAddresses: number,
+    readOptions?: BoundedReadOptions,
   ): Promise<ApiResponse<{ asset: string; addresses: UtxoAddressActivity[] }>>;
 
   getUtxoBalance(
@@ -149,6 +150,7 @@ export interface WalletUtxoMethods {
   getUtxosMulti(
     asset: 'btc' | 'ltc',
     refs: UtxoAddressRef[],
+    readOptions?: BoundedReadOptions,
   ): Promise<ApiResponse<{ asset: string; utxos: TaggedUtxo[] }>>;
 
   /** Aggregate history across several owned addresses. */
@@ -278,7 +280,9 @@ async function mapLimited<A, B>(
       out[i] = await fn(items[i]!);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  // A refused read must not let other workers outlive the caller's lease.
+  const workers = await Promise.allSettled(Array.from({ length: Math.min(limit, items.length) }, worker));
+  for (const result of workers) if (result.status === 'rejected') throw result.reason;
   return out;
 }
 
@@ -406,7 +410,7 @@ export function createWalletUtxoMethods(client: ApiClient): WalletUtxoMethods {
     //   3. ANY other per-batch failure fails the whole call. A partial merge
     //      would silently under-report the balance and hide spendable funds.
 
-    async getUtxoActivityMulti(asset, addresses, maxAddresses) {
+    async getUtxoActivityMulti(asset, addresses, maxAddresses, readOptions) {
       if (client.getWalletApiStyle() !== 'namespaced' || !Number.isSafeInteger(maxAddresses) || maxAddresses < 1) {
         return { error: 'Address discovery is unavailable on this backend.' };
       }
@@ -415,8 +419,11 @@ export function createWalletUtxoMethods(client: ApiClient): WalletUtxoMethods {
       const limit = Math.min(maxAddresses, UTXO_MULTI_MAX_ADDRESSES);
       for (const batch of batched([...new Set(addresses)], limit)) {
         if (generation !== client.getBackendGeneration()) return { error: 'The backend changed during address discovery.' };
+        readOptions?.signal.throwIfAborted();
+        readOptions?.assertCurrent?.();
         const response = await client.request<{ asset: string; addresses: UtxoAddressActivity[] }>(
-          '/wallet/utxo/activity_multi', { method: 'POST', body: JSON.stringify({ asset, addresses: batch }) },
+          '/wallet/utxo/activity_multi', { method: 'POST', body: JSON.stringify({ asset, addresses: batch }),
+            ...(readOptions ? {boundedRead:readOptions} : {}) },
         );
         if (generation !== client.getBackendGeneration()) return { error: 'The backend changed during address discovery.' };
         if (response.error || !response.data) return errorEnvelope(response, 'Address discovery failed.');
@@ -463,7 +470,7 @@ export function createWalletUtxoMethods(client: ApiClient): WalletUtxoMethods {
       return sumBalances(asset, results);
     },
 
-    async getUtxosMulti(asset, refs) {
+    async getUtxosMulti(asset, refs, readOptions) {
       // Only addresses cross the wire; the master path stays client-side and
       // is re-attached below so the signer's path is never server-influenced.
       const unique = dedupeBy(refs, (r) => r.address);
@@ -473,34 +480,48 @@ export function createWalletUtxoMethods(client: ApiClient): WalletUtxoMethods {
         asset: string;
         utxos: Array<{ address: string; txid: string; vout: number; value: number; height: number }>;
       };
-      const results = await Promise.all(
-        batched(unique, UTXO_MULTI_MAX_ADDRESSES).map((batch) =>
-          client.request<UtxosBody>(UTXO_MULTI_PATHS.utxos, {
-            method: 'POST',
-            body: JSON.stringify({ asset, addresses: batch.map((r) => r.address) }),
-          }),
-        ),
-      );
-
+      const batches = batched(unique, UTXO_MULTI_MAX_ADDRESSES);
+      const generation = client.getBackendGeneration();
+      const current = () => {
+        if (generation !== client.getBackendGeneration()) throw Error('The backend changed during output discovery.');
+        readOptions?.signal.throwIfAborted();
+        readOptions?.assertCurrent?.();
+      };
+      const results = await mapLimited(batches, 4, async batch => {
+        current();
+        return client.request<UtxosBody>(UTXO_MULTI_PATHS.utxos, {
+          method: 'POST',
+          body: JSON.stringify({ asset, addresses: batch.map(r => r.address) }),
+          ...(readOptions ? {boundedRead:readOptions} : {}),
+        });
+      });
+      current();
       if (results.some(routeMissing)) {
         // Per-address fallback: the single-address route returns untagged
         // UTXOs, so the owning address comes from the ref we asked with: the
         // same client-side source the batch path tags from (money gate G9).
-        const singles = await mapLimited(unique, FALLBACK_CONCURRENCY, async (ref) => ({
-          ref,
-          resp: await client.request<{
-            asset: string;
-            address: string;
-            utxos: Array<{ txid: string; vout: number; value: number; height: number }>;
-          }>(utxoPath(client, 'utxos'), {
-            method: 'POST',
-            body: JSON.stringify({ asset, address: ref.address }),
-          }),
-        }));
+        const singles = await mapLimited(unique, FALLBACK_CONCURRENCY, async ref => {
+          current();
+          return {
+            ref,
+            resp: await client.request<{
+              asset: string;
+              address: string;
+              utxos: Array<{ txid: string; vout: number; value: number; height: number }>;
+            }>(utxoPath(client, 'utxos'), {
+              method: 'POST',
+              body: JSON.stringify({ asset, address: ref.address }),
+              ...(readOptions ? {boundedRead:readOptions} : {}),
+            }),
+          };
+        });
+        current();
         const bad = singles.find((s) => s.resp.error || !s.resp.data);
         if (bad) return errorEnvelope(bad.resp, 'utxo lookup failed');
         const tagged: TaggedUtxo[] = [];
         for (const { ref, resp } of singles) {
+          if (resp.data!.asset !== asset || resp.data!.address !== ref.address || !Array.isArray(resp.data!.utxos))
+            return errorEnvelope(resp, 'Unexpected asset or address in output lookup.');
           for (const u of resp.data!.utxos) {
             tagged.push({
               address: ref.address,
@@ -518,13 +539,16 @@ export function createWalletUtxoMethods(client: ApiClient): WalletUtxoMethods {
       const bad = results.find((r) => r.error || !r.data);
       if (bad) return errorEnvelope(bad, 'utxos_multi failed');
       const tagged: TaggedUtxo[] = [];
-      for (const r of results) {
+      for (const [index, r] of results.entries()) {
+        const requested = new Set(batches[index]!.map(ref => ref.address));
+        if (r.data!.asset !== asset || !Array.isArray(r.data!.utxos))
+          return errorEnvelope(r, 'Unexpected asset in output lookup.');
         for (const u of r.data!.utxos) {
-          const masterPath = pathByAddress.get(u.address);
-          // A UTXO whose address we didn't ask about (server returned something
-          // unexpected) has no client-side path: drop it rather than sign
-          // against a guessed path. Money gate G9: no path, no spend.
-          if (masterPath === undefined) continue;
+          const masterPath = pathByAddress.get(u?.address);
+          // Fail the entire listing if an output belongs to an unrequested
+          // address or even to a different batch of this same request.
+          if (masterPath === undefined || !requested.has(u.address))
+            return errorEnvelope(r, 'Unexpected address in output lookup.');
           tagged.push({
             address: u.address,
             masterPath,

@@ -717,3 +717,21 @@ html .smirk-inbox .inbox-tabs button[aria-selected="true"], html .smirk-inbox bu
   font: inherit;
   white-space: normal;
 }
+
+.swap-activity {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--smirk-border);
+  border-radius: var(--smirk-radius, 10px);
+  background: var(--smirk-bg-elevated, var(--smirk-bg));
+  overflow-wrap: anywhere;
+}
+.swap-activity button {
+  min-height: 44px;
+  min-width: 0;
+  font: inherit;
+  white-space: normal;
+  cursor: pointer;
+}

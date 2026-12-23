@@ -61,3 +61,7 @@
   .eigen-columns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .eigen-amount strong { font-size: 24px; }
 }
+.eigen .eigen-monitor { display: grid; gap: 4px; }
+.eigen .eigen-readiness { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.eigen .eigen-readiness strong { font-variant-numeric: tabular-nums; }
+.eigen .eigen-readiness .eigen-short { color: var(--smirk-negative, currentColor); }

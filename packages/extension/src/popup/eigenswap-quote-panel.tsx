@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { EigenCheckpointReader } from './eigenswap-checkpoint';
-import { EigenProgress, EigenReview, EigenSteps, EigenSummary, useEigenSettlement } from './eigenswap-journey';
+import type { EigenCheckpointReader, EigenFolderStatus, SavedEigenTrade } from './eigenswap-checkpoint';
+import { EigenProgress, EigenReview, EigenSteps, EigenSummary, lockCostRate, useEigenSettlement } from './eigenswap-journey';
 import { eigenSetupNetwork, submitEigenSetup, type EigenFinalReview } from './eigenswap-setup';
 import { isOperationCanceled } from './operation-cancellation';
 import { atomicToText, parseAmount } from './format';
@@ -113,7 +113,28 @@ export function eigenEstimate(quote: EigenQuote, amount: string, fee: string) {
     : !xmr || xmr > BigInt(Number.MAX_SAFE_INTEGER) ? 'The quoted amount is outside this wallet’s range.'
     : !feeValid ? 'Enter a positive lock fee in whole satoshis.'
     : BigInt(fee) < floor ? 'The lock fee must be at least ' + floor + ' sat.' : '';
-  return {principal, xmr, range, issue};
+  const total = !issue && principal !== null ? principal + BigInt(fee) : undefined;
+  return {principal, xmr, range, issue, total};
+}
+
+function BackupReadiness({reader}: { reader: EigenCheckpointReader }) {
+  const [folder, setFolder] = useState<EigenFolderStatus>();
+  useEffect(() => {
+    let current = true;
+    if (reader.folder) void reader.folder('status').then(value => {
+      if (current) setFolder(value);
+    }, () => { if (current) setFolder(undefined); });
+    return () => { current = false; };
+  }, [reader.walletId]);
+  const heading = !reader.folder ? 'External backup unavailable'
+    : !folder ? 'Backup folder unverified'
+    : folder.needsAttention ? 'Backup folder needs attention'
+    : folder.enabled ? 'Backup folder connected' : 'No backup folder selected';
+  return <div class="eigen-readiness" data-testid="eigen-readiness">
+    <strong>{heading}</strong>
+    <span>{reader.folder && (!folder?.enabled || folder.needsAttention) && 'Check Saved EigenSwaps. '}
+      Keep this wallet profile. Your seed alone cannot recover a swap.</span>
+  </div>;
 }
 
 type Decision = {terms: EigenFinalReview; resolve(yes: boolean): void};
@@ -138,12 +159,15 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [uncertain, setUncertain] = useState<{id: string; txid: string}>();
-  const [order, setOrder] = useState<{id: string; txid: string}>();
+  const [order, setOrder] = useState<{id: string; txid: string; initial: Promise<SavedEigenTrade>}>();
   const [open, setOpen] = useState(initiallyOpen);
-  const status = useEigenSettlement(reader, order?.id);
+  const status = useEigenSettlement(reader, order?.id, order?.initial);
   const network = eigenSetupNetwork();
   const readQuote = desktopReader;
   const estimate = quote && eigenEstimate(quote, amount, fee);
+  const shortfall = available !== undefined && estimate?.total !== undefined
+    ? estimate.total - BigInt(available) : undefined;
+  const complete = status?.trade?.terminal && status.trade.stage === 'complete';
   const step = order || uncertain || submitting ? 4 : decision ? 3 : quote ? 2 : 1;
   const heading = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -152,7 +176,7 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
   if (!readQuote) return null;
 
   async function requestQuote() {
-    if (!readQuote || busy || !address.trim() || !peer.trim()) return;
+    if (!readQuote || busy || controller.current || uncertain || (order && !complete) || !address.trim() || !peer.trim()) return;
     setAvailable(undefined);
     setBusy('Checking maker over Tor…');
     setError('');
@@ -163,8 +187,15 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
         BigInt(response.priceSatPerXmr) <= 0n || BigInt(response.maxSat) < BigInt(response.minSat)) {
         throw 'eigen-invalid-maker';
       }
+      if (order) {
+        setOrder(undefined);
+        setFee('');
+      }
       setQuote(response);
     } catch (cause) {
+      // Keep a receipt visible when a repeat quote fails. Never review
+      // a previous quote after a failed refresh.
+      if (!order) setQuote(null);
       setError(quoteError(cause));
     } finally { setBusy(''); }
   }
@@ -174,7 +205,11 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
     setBusy('Checking confirmed Bitcoin inputs…');
     setError('');
     setAvailable(undefined);
-    try { setAvailable(await funding()); }
+    try {
+      const value = await funding();
+      if (!/^\d{1,20}$/.test(value)) throw Error('Invalid funding read');
+      setAvailable(value);
+    }
     catch { setError('Could not verify available Bitcoin inputs for this wallet.'); }
     finally { setBusy(''); }
   }
@@ -182,6 +217,10 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
   async function review() {
     if (!reader || !quote || !estimate || busy || controller.current || order || uncertain) return;
     if (estimate.issue) { setError(estimate.issue); return; }
+    if (shortfall !== undefined && shortfall > 0n) {
+      setError('Lower the amount or check wallet funding again.');
+      return;
+    }
     setError('');
     setBusy('Checking fees and terms with the maker…');
     const abort = new AbortController();
@@ -212,9 +251,11 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
           controller.current = null;
           setBusy('Saving recovery data before Bitcoin submission…');
         });
-      setOrder(result);
-      // The route might have disappeared while the maker was confirming.
-      void reader.resumeOrdinary(result.id).catch(() => {});
+      // Start the first native tick even if navigation unmounted the panel.
+      // Reuse it when mounted so two settlement passes never race at handoff.
+      const initial = reader.resumeOrdinary(result.id);
+      void initial.catch(() => {});
+      setOrder({...result, initial});
     } catch (cause) {
       if (intent) {
         setUncertain(intent);
@@ -261,7 +302,9 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
           <details><summary>Transaction details</summary>
             <p>Swap ID<code>{order.id}</code>Bitcoin lock<code>{order.txid}</code>Maker<code>{quote.makerPeer}</code></p>
           </details>
-          <p>After restarting, unlock and check Saved EigenSwaps for {order.id.slice(0, 8)}…{order.id.slice(-4)}.</p>
+          {complete ? <button type="button" data-testid="eigen-repeat" disabled={!!busy}
+            onClick={() => void requestQuote()}>Get a fresh quote for this amount</button>
+            : <p>After restarting, unlock and check Saved EigenSwaps for {order.id.slice(0, 8)}…{order.id.slice(-4)}.</p>}
         </>}
         {onSaved && <button type="button" onClick={onSaved}>Open saved swaps</button>}
       </> : decision && network ? <EigenReview terms={decision.terms} network={network} maker={quote.makerPeer} decide={decision.resolve}/>
@@ -275,19 +318,33 @@ export function EigenQuotePanel({funding, reader, onSaved, initiallyOpen = false
             <label>Bitcoin lock fee (sat)<input data-testid="eigen-fee" inputMode="numeric" maxLength={16} value={fee} placeholder="Whole satoshis" disabled={!!busy}
               onInput={e => { setFee(e.currentTarget.value); setError(''); }}/></label>
           </div>
-          <div class="eigen-amount" role="status">Estimated XMR before sweep fee
-            <strong>{estimate.xmr > 0n ? atomicToText(estimate.xmr.toString(), 'xmr') + ' XMR' : 'Enter an amount'}</strong>
+          <div class="eigen-columns" role="status">
+            <div class="eigen-amount">Total with lock fee
+              <strong data-testid="eigen-total">{estimate.total !== undefined ? atomicToText(String(estimate.total), 'btc') + ' BTC' : '—'}</strong>
+            </div>
+            <div class="eigen-amount">Before XMR sweep fee
+              <strong>{estimate.xmr > 0n ? atomicToText(estimate.xmr.toString(), 'xmr') + ' XMR' : 'Enter an amount'}</strong>
+            </div>
           </div>
+          {estimate.total !== undefined && <div class="eigen-row">With lock fee, before XMR fee
+            <strong>{lockCostRate(estimate.total, estimate.xmr)}</strong>
+          </div>}
         </>}
         <div>Authenticated maker<code>{quote.makerPeer}</code></div>
         <p>{depositNotice(quote.depositRatio)}</p>
-        {reader && network && <p class="eigen-note">{reader.folder
-          ? 'Choose a backup folder in Saved EigenSwaps before trading. Your seed alone cannot recover a swap.'
-          : 'This installation has no external backup folder. Keep the original profile. Your seed alone cannot recover a swap.'}</p>}
-        {available !== undefined && <p role="status">{atomicToText(available,'btc')} BTC confirmed before fees, up to 25 unreserved inputs.</p>}
+        {reader && network && <BackupReadiness reader={reader} key={reader.walletId}/>}
+        {available !== undefined && <div class="eigen-readiness" role="status" data-testid="eigen-available">
+          <div class="eigen-row">Last funding check <strong>{atomicToText(available,'btc')} BTC</strong></div>
+          {shortfall !== undefined && shortfall > 0n && <strong class="eigen-short">
+            Short by {atomicToText(String(shortfall), 'btc')} BTC including the lock fee
+          </strong>}
+          <span>Up to 25 confirmed, unreserved inputs. Rechecked at review.</span>
+        </div>}
         {!reader && network && <p>Fully unlock your wallet to review a swap.</p>}
+        {reader && network && <p>Review may share BTC input proofs with the maker. Signing needs your confirmation.</p>}
         <div class="eigen-actions" role="group" aria-label="Quote actions">
           <button type="button" disabled={!!busy} onClick={() => { setQuote(null); setAmount(''); setFee(''); setError(''); }}>Change maker</button>
+          <button type="button" data-testid="eigen-refresh" disabled={!!busy} onClick={() => void requestQuote()}>Refresh quote</button>
           {funding && <button type="button" disabled={!!busy} onClick={() => void checkFunding()}>Check wallet funding</button>}
           {reader && network && <button type="button" class="eigen-primary" data-testid="eigen-review" disabled={!!busy} onClick={() => void review()}>Review swap</button>}
         </div>

@@ -41,6 +41,8 @@ interface Row {
   setHidden?: (hidden: boolean) => Promise<unknown>;
   testId: string;
   resume: () => Promise<unknown> | void;
+  repeat?: () => Promise<unknown> | void;
+  disclosure?: string;
 }
 
 export function ActiveSwaps({
@@ -146,7 +148,7 @@ export function ActiveSwaps({
           style={{ padding: 10, border: '1px solid var(--smirk-border)', borderRadius: 8 }}
         >
           <strong>{row.provider}</strong>
-          {row.displayTerms !== false && <div>Pay {row.pay} · Receive {row.receive}</div>}
+          {row.displayTerms !== false && <div>Pay {row.pay} · Est. receive {row.receive}</div>}
           <div>{row.status}</div>
           {row.deadline && <div>Deposit deadline: {new Date(row.deadline).toLocaleString()}</div>}
           {recordDetails(row)}
@@ -160,10 +162,17 @@ export function ActiveSwaps({
         <details>
           <summary>Swap history</summary>
           {archived.map((row) => (
-            <div key={row.testId + row.id}>
-              <button data-testid={row.testId} onClick={() => act(row.resume)}>
+            <div key={row.testId + row.id} style={{paddingBlock:8,borderBottom:'1px solid var(--smirk-border)',overflowWrap:'anywhere'}}>
+              <button style={{font:'inherit',minHeight:44,whiteSpace:'normal',maxWidth:'100%'}} data-testid={row.testId} onClick={() => act(row.resume)}>
                 {row.provider} · {row.displayTerms !== false && <>{row.pay} → {row.receive} · </>}{row.status} · View details
               </button>
+              {row.repeat && <div>
+                {row.disclosure && <p>{row.disclosure}</p>}
+                <button type="button" style={{minHeight:44, font:'inherit', maxWidth:'100%', whiteSpace:'normal'}}
+                  data-testid={row.testId + '-repeat'} onClick={() => act(row.repeat!)}>
+                  Start a new {row.provider} quote
+                </button>
+              </div>}
               {recordDetails(row)}
               {visibilityButton(row)}
             </div>

@@ -1,3 +1,5 @@
+import { NativeFundingCheck, type CheckFunding } from '../native-funding-check';
+import { formatDuration } from '@smirk/ui';
 import { NativeOfferAmounts } from '../native-offer-amounts';
 import { Fragment } from 'preact';
 import { BASICSWAP_MAX_RELAYS, nativePairCompletionBudgetSeconds, nextAutoRecoveryAction, swapMinimumHint } from '@smirk/core';
@@ -29,6 +31,7 @@ import { EigenRecoveryPanel } from '../eigenswap-recovery-panel';
 import type { EigenCheckpointReader } from '../eigenswap-checkpoint';
 
 export interface NativeSwapRouteProps {
+ readonly checkFunding?: CheckFunding;
  readonly eigenRecovery?: EigenCheckpointReader | undefined;
  readonly manager: NativeSwapSession | null;
  readonly availability: NativeSwapAvailability;
@@ -130,6 +133,9 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const [sweepFee,setSweepFee]=useState<string>(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:''),[wowTransaction,setWowTransaction]=useState(''),[takerFee,setTakerFee]=useState<string>(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');
  useLayoutEffect(()=>{setSweepFee(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');setTakerFee(pair.privacy==='wow'?NATIVE_SWAP_DEFAULTS.maxWowFee:'');},[pair.id]);
  const validWowFee=(text:string)=>{try{const value=parseAmount(pair.privacy,text);return value!==null&&value>0n&&value<=0xffffffffffffffffn;}catch{return false;}};
+ const authoringLimit = props.takerAuthoringAvailable ? nativePairCompletionBudgetSeconds(pair) + 3000 : 1800;
+ const offerLimit = Math.min(authoringLimit, props.walletExpiryMs === undefined ? authoringLimit :
+   Math.floor(props.walletExpiryMs / 1000) - Math.floor(Date.now() / 1000)) - 120;
  const swapWalletReady=!['needs-full-unlock','needs-persistent-window'].includes(props.availability.state)&&Number.isSafeInteger(props.walletExpiryMs)
   &&props.walletExpiryMs!==undefined&&props.walletExpiryMs-Date.now()>nativePairCompletionBudgetSeconds(pair)*1000;
  const [unlocking, setUnlocking] = useState(false), [message, setMessage] = useState<string | null>(null);
@@ -289,11 +295,11 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
  const terms = proposal ? [
   { label: `Send ${utxoSymbol}`, value: atomicToText(proposal.amount_from, pair.utxo) },
   { label: `Receive ${privacySymbol}`, value: atomicToText(proposal.amount_to, pair.privacy) },
-  { label: 'Offer lifetime', value: `${proposal.time_valid} seconds` },
-  { label: `Requested ${utxoSymbol} refund delay`, value: '48 hours; BIP68 encoding rounds to 173056 seconds' },
+  { label: 'Offer lifetime', value: formatDuration(Number(proposal.time_valid)) },
+  { label: `Requested ${utxoSymbol} refund delay`, value: 'About 48 hours (173,056 seconds on chain)' },
   { label: `${utxoSymbol} fee`, value: `${proposal.fee_from} satoshis per 1000 virtual bytes` },
   { label: `${privacySymbol} fee`, value: `${atomicToText(proposal.fee_to, pair.privacy)} ${privacySymbol} per 1000 bytes` },
-  { label: 'Local authoring deadline', value: `${new Date(Number(proposal.deadline) * 1000).toISOString()} (Unix ${proposal.deadline})` },
+  { label: 'Local authoring deadline', value: new Date(Number(proposal.deadline) * 1000).toLocaleString() },
  ] : [];
  const actions: NativeSwapMakerActions = {
   ...(pairQualified && preview && !draftError && !view?.busy ? { onInitialize: props.onInitialize } : {}),
@@ -439,6 +445,10 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
   {section!=='saved'&&!pairQualified&&<p role="status">{utxoSymbol}/{privacySymbol} swaps are not open yet. Pick LTC/WOW or BTC/XMR, or use Trocador or THORChain.</p>}
   {section!=='saved'&&pairQualified&&<p role="note" data-testid="native-pair-beta" class="native-swap-card"><strong>Beta.</strong> Start small and keep your recovery file.</p>}
   {section!=='saved'&&tradeFixed&&<p data-testid="native-trade-summary" class="native-swap-card">You pay <strong>{fixedPay}</strong> · You receive <strong>{fixedReceive}</strong></p>}
+  {section!=='saved' && pays==='utxo' && !tradeFixed && !unlocking && pairQualified &&
+    props.checkFunding && props.draftScope && props.availability.state==='ready' &&
+    <NativeFundingCheck key={JSON.stringify([route.current,pair.id,props.draftScope.fingerprint,props.draftScope.apiEpoch])}
+      asset={pair.utxo} check={props.checkFunding} amount={section==='my-offers' ? ltcAmount : null}/>}
   {section==='my-offers' && pair.id==='btc-xmr' && pays==='privacy' && !tradeFixed && !unlocking && props.eigenRecovery &&
     <Fragment key={props.eigenRecovery.walletId}><EigenMakerInventory read={props.eigenRecovery.availableMoneroFunding} /><EigenPrivateMakerPanel recovery={props.eigenRecovery} /></Fragment>}
   {showEigen && !eigenPair && <Button variant="secondary" testid="eigen-choose-pair"
@@ -614,12 +624,21 @@ export function NativeSwapRoute(props: NativeSwapRouteProps) {
     {field('sendLtc', `You give · ${utxoSymbol}`,'utxo')}{field('receiveWow', `You receive · ${privacySymbol}`,'privacy')}{peerMinimumHint}<p data-testid="native-draft-rate">Indicative rate: {rateText}{priceText}</p>
     <details class="native-swap-card"><summary>Fees, relays and offer duration</summary><div class="native-swap-stack">
     {field('feeLtc', `${utxoSymbol} fee rate, sat/vB (up to 3 decimal places)`)}{field('feeWow', `${privacySymbol} fee, ${privacySymbol} per 1000 bytes`)}{field('offerSeconds', 'Public offer lifetime, seconds (at least 600)')}
-    <label>Selected relays, one URL per line (WSS, or WS for loopback; 1 to {BASICSWAP_MAX_RELAYS})
+    <div role="group" aria-label="Offer duration presets" style={{display:'flex',gap:6,flexWrap:'wrap'}}>
+      {[[600,'10 min'],[1200,'20 min'],[3600,'1 hr'],[10800,'3 hr']].map(([seconds,label]) =>
+        <button key={seconds} type="button" aria-pressed={props.draft.offerSeconds===String(seconds)}
+          disabled={view?.busy || Number(seconds)>offerLimit}
+          onClick={() => props.onDraftPatch(props.draftScope,{field:'offerSeconds',value:String(seconds)})}>
+          {label}
+        </button>)}
+    </div>
+    <label>Selected relays, one URL per line (WSS or local WS, 1 to {BASICSWAP_MAX_RELAYS})
      <textarea data-testid="native-draft-relays" maxLength={BASICSWAP_MAX_RELAYS * 2048 + BASICSWAP_MAX_RELAYS - 1} value={props.draft.relays.join('\n')} disabled={view?.busy}
       onInput={event => { const lines = event.currentTarget.value.split('\n'); if (alive.current && latest.current === props && lines.length <= BASICSWAP_MAX_RELAYS && lines.every(line => line.length <= 2048)) props.onDraftPatch(props.draftScope, { field: 'relays', value: Object.freeze(lines) }); }}
       rows={2} style={relayStyle} />
     </label>
-    <p>The authoring deadline is at most {props.takerAuthoringAvailable?'four hours':'30 minutes'} and never exceeds the wallet unlock. Consent delays can cause expiry.</p></div></details>
+    <p>{offerLimit >= 600 ? <>Allow two minutes for approval. Offers can run up to {Math.floor(offerLimit/60)} minutes with this unlock.</>
+      : 'Extend the wallet unlock before creating an offer.'}</p></div></details>
     {props.takerAuthoringAvailable && props.onExtendUnlock && availability.state === 'ready' && !swapWalletReady &&
      <Button testid="native-maker-extend-unlock" variant="secondary" onClick={startExtend}>Keep wallet unlocked for this swap</Button>}
     {draftError && amountCheck.issues.length===0 && (props.draft.sendLtc.trim()||props.draft.receiveWow.trim()) && <p role="status">{draftError}</p>}

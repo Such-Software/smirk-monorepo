@@ -9,7 +9,10 @@ const scopeId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export function receiveAllocationPolicy(caps: BackendCapabilities | null | undefined, asset: CoordinatedReceiveAsset) {
   const receive = caps?.receive?.[asset];
   const max = receive?.allocation_max_index, scope = receive?.allocation_scope;
-  if (caps?.chains?.[asset]?.enabled === true && receive?.allocation_version === 1 &&
+  // V2 requires clients with extended restore and multi-input swap support.
+  // Both versions issue the same v2 grants. Never infer support for a future protocol.
+  if (caps?.chains?.[asset]?.enabled === true &&
+      (receive?.allocation_version === 1 || receive?.allocation_version === 2) &&
       typeof max === 'number' && Number.isSafeInteger(max) && max > 0 &&
       max <= (asset === 'btc' || asset === 'ltc' ? 999 : 199) &&
       typeof scope === 'string' && scopeId.test(scope) && scope !== '00000000-0000-0000-0000-000000000000')
@@ -20,7 +23,10 @@ type AllocationIdentity =
   | { asset: 'btc' | 'ltc'; address: string; receive_xpub: string }
   | { asset: 'xmr' | 'wow'; address: string; view_key: string };
 type Pending = { backendUrl: string; scope: string; requestId: string; localFloor: number };
-type Saved = { version: 1; index: number; pending?: Pending };
+// Sparse, successful local grants only. A reservation can skip hundreds of
+// indices due to another device, a restore or prior chain activity.
+export type IssuedReceive = { index: number; scope?: string };
+type Saved = { version: 1; index: number; pending?: Pending; issued?: IssuedReceive[] };
 type Grant = { asset: string; version: number; index: number; max_index: number; allocation_scope: string };
 class ReceiveRangeExhausted extends Error {
   constructor() { super('No fresh address is available within the restore range. Use the address shown or wait for an earlier receipt to appear in Activity.'); }
@@ -53,11 +59,28 @@ export class CoordinatedReceiveIndex {
         (saved.pending !== undefined && (!saved.pending || typeof saved.pending.backendUrl !== 'string' ||
           !scopeId.test(saved.pending.scope) || !uuid.test(saved.pending.requestId) || !index(saved.pending.localFloor) || saved.pending.localFloor < saved.index)))
       throw new Error('The saved receive reservation is unreadable.');
+    if (saved.issued !== undefined) {
+      const records = saved.issued;
+      const cap = this.asset === 'btc' || this.asset === 'ltc' ? 999 : 199;
+      if (!Array.isArray(records) || records.length > cap ||
+          (records.at(-1)?.index ?? 0) !== saved.index ||
+          records.some((row,i) => !row || !index(row.index) || row.index > cap ||
+            row.index <= (records[i-1]?.index ?? 0) ||
+            (row.scope === undefined ? i !== 0 : typeof row.scope !== 'string' || !scopeId.test(row.scope))))
+        throw Error('The saved receive history is unreadable.');
+    }
     return saved as Saved;
   }
 
   async current(legacyIndex: () => Promise<number>): Promise<number> {
     return (await this.read())?.index ?? legacyIndex();
+  }
+
+  async history(legacyIndex: () => Promise<number>): Promise<IssuedReceive[]> {
+    const saved = await this.read();
+    const latest = saved?.index ?? await legacyIndex();
+    // Upgrades can recover only the single address previously displayed.
+    return saved?.issued ?? (latest > 0 ? [{index:latest}] : []);
   }
 
   private async write(saved: Saved, assertCurrent: () => void): Promise<void> {
@@ -72,7 +95,8 @@ export class CoordinatedReceiveIndex {
       assertCurrent();
       await this.storage.set(this.key, saved);
       const value = await this.read();
-      if (value?.index !== saved.index || value?.pending?.backendUrl !== saved.pending?.backendUrl ||
+      if (value?.index !== saved.index || value.issued?.length !== saved.issued?.length ||
+          saved.issued?.some((entry, i) => value.issued?.[i]?.index !== entry.index || value.issued[i]?.scope !== entry.scope) || value?.pending?.backendUrl !== saved.pending?.backendUrl ||
           value?.pending?.scope !== saved.pending?.scope || value?.pending?.requestId !== saved.pending?.requestId || value?.pending?.localFloor !== saved.pending?.localFloor)
         throw new Error('Could not verify the saved receive reservation.');
       assertCurrent();
@@ -96,18 +120,22 @@ export class CoordinatedReceiveIndex {
         throw new Error('A receive request is still pending on another allocator. Return to the original server and allocator to resume it.');
       const legacy = await options.readLegacy();
       const displayed = previous?.index ?? legacy;
+      const issued = previous?.issued ?? (displayed > 0 ? [{index:displayed}] : []);
+      const currentScope = issued.at(-1)?.scope;
+      if (currentScope && currentScope !== scope)
+        throw new Error('This server uses another allocator. Return to the original server to create new addresses.');
       const floor = Math.max(displayed, legacy);
       if (!index(floor)) throw new Error('The local receive address floor is invalid.');
       if (!previous?.pending && floor >= max) throw new Error('All available fresh addresses have been issued.');
       const pending = previous?.pending ?? { backendUrl, scope, requestId: globalThis.crypto.randomUUID(), localFloor: floor };
-      if (!previous?.pending) await this.write({ version: 1, index: displayed, pending }, assertCurrent);
+      if (!previous?.pending) await this.write({ version: 1, index: displayed, issued, pending }, assertCurrent);
       assertCurrent();
       let grant: Grant;
       try {
         grant = await options.reserve(pending);
       } catch (error) {
         if (error instanceof ReceiveRangeExhausted)
-          await this.write({ version: 1, index: displayed }, assertCurrent);
+          await this.write({ version: 1, index: displayed, issued }, assertCurrent);
         throw error;
       }
       assertCurrent();
@@ -118,10 +146,10 @@ export class CoordinatedReceiveIndex {
       if (await options.registerLocally?.(grant.index) === false) {
         // The local scan has passed this grant. Replaying its request ID can
         // only return the same leaf. A new request must start above the book.
-        await this.write({ version: 1, index: displayed }, assertCurrent);
+        await this.write({ version: 1, index: displayed, issued }, assertCurrent);
         throw new Error('Wallet history has passed this receive address. Request a fresh address to continue.');
       }
-      await this.write({ version: 1, index: grant.index }, assertCurrent);
+      await this.write({ version: 1, index: grant.index, issued: [...issued, { index: grant.index, scope }] }, assertCurrent);
       return grant.index;
     });
   }

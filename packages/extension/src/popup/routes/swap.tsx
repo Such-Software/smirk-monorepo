@@ -19,7 +19,8 @@ import { listAssets, mustGetAsset } from '@smirk/assets';
 import { parseAmount, atomicToText, randomToken } from '../format';
 import { validateAddress } from '../address';
 import { resolveIcon } from '../icons';
-import { store } from '../singletons';
+import { store, walletKeystore } from '../singletons';
+import { useSavedEigenActivity } from '../wallet-review';
 import type { WalletSession } from '../types';
 import { confirmThorchainSwap, thorchainGatewayHost, thorchainQuoteSummary, thorchainSwap } from '../thorchain';
 import { nonlogsSwap } from '../nonlogs';
@@ -51,12 +52,36 @@ interface SwapRouterProps {
 export function SwapRouter(props: SwapRouterProps) {
  const { route } = useRoute();
  if (route.current.startsWith('swap/native') && props.nativeSwap) {
-   return <>{!props.nativeSwap.manager && props.activeSwapLink}<NativeSwapRoute {...props.nativeSwap} /></>;
+   const {wallet, nativeSwap} = props;
+   const scope = nativeSwap.draftScope;
+   return <>{!nativeSwap.manager && props.activeSwapLink}<NativeSwapRoute {...nativeSwap}
+     checkFunding={async (asset, signal) => {
+       const current = () => {
+         signal.throwIfAborted();
+         walletKeystore.assertUnlockedWallet(wallet);
+         if (!scope || scope.fingerprint !== wallet.fingerprint || scope.apiEpoch !== api.getBackendGeneration()
+             || scope.backendUrl !== api.getBaseUrl() || scope.apiStyle !== api.getWalletApiStyle())
+           throw Error('Wallet or server changed.');
+       };
+       current();
+       const [{WalletKeystore}, {availableLeaderFunding}] = await Promise.all([
+         import('@smirk/core'), import('../native-leader-funding'),
+       ]);
+       current();
+       const lease = await WalletKeystore.utxoSpendGateFor(wallet,asset).enterForSend(wallet,signal);
+       try {
+         current();
+         const amount = await availableLeaderFunding(wallet,lease,signal,current);
+         current();
+         return amount;
+       } finally { await lease.close(); }
+     }} /></>;
  }
  return <ProviderSwapRouter {...props} />;
 }
 function ProviderSwapRouter({ activeSwapLink, wallet, session, restoreContext = null, onOpenPeerToPeer, peerToPeerMode }: SwapRouterProps) {
-  const { route } = useRoute();
+  const { route, navigate } = useRoute();
+  const eigen = useSavedEigenActivity(wallet);
   const actionDialog = useActionDialogScope(wallet, route.current, api.getBaseUrl());
   const assertDialogCurrent = () => {
     if (!actionDialog.isCurrent()) throw new Error('The swap screen changed while confirmation was open.');
@@ -285,7 +310,15 @@ function ProviderSwapRouter({ activeSwapLink, wallet, session, restoreContext = 
   };
 
   return (
-    <SwapTab key={ownerScope + (session?.bootstrap.userId ?? '')} ownerScope={ownerScope} peerActivity={activeSwapLink}
+    <SwapTab key={ownerScope + (session?.bootstrap.userId ?? '')} ownerScope={ownerScope} peerActivity={eigen ? <>
+      {activeSwapLink}
+      <div class="swap-activity" data-testid="active-eigen">
+        <strong>EigenSwap · BTC → XMR</strong>
+        <button type="button" onClick={() => {assertDialogCurrent(); void navigate('swap/native/saved');}}>
+          {eigen.label}
+        </button>
+      </div>
+    </> : activeSwapLink}
       {...(connectionError ? { unavailableReason: connectionError } : {})}
       {...(onOpenPeerToPeer ? { onOpenPeerToPeer } : {})}
       {...(peerToPeerMode ? { peerToPeerMode } : {})}

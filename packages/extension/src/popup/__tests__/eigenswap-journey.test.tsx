@@ -5,7 +5,7 @@ import { act } from 'preact/test-utils';
 import { buttonsByText, byTestId, click, installMiniDom, miniDocument, type MiniElement } from '../../../../ui/src/components/__tests__/mini-dom';
 import type { EigenCheckpointReader, SavedEigenTrade } from '../eigenswap-checkpoint';
 import { depositNotice, eigenEstimate, quoteError, setupError } from '../eigenswap-quote-panel';
-import { EigenProgress, EigenReview } from '../eigenswap-journey';
+import { EigenProgress, EigenReview, lockCostRate } from '../eigenswap-journey';
 import { EigenRecoveryPanel } from '../eigenswap-recovery-panel';
 
 const quote = {makerPeer:'maker', priceSatPerXmr:'300000', minSat:'10000', maxSat:'100000000', depositRatio:'0.01'};
@@ -51,6 +51,7 @@ test('BTC decimal preview matches the coordinator integer floor and rejects out-
   assert.match(depositNotice('0'), /No deposit/);
   const estimate = eigenEstimate(quote, '0.01000001', '500');
   assert.equal(estimate.issue, '');
+  assert.equal(estimate.total, 1000501n);
   assert.equal(estimate.principal, 1000001n);
   assert.equal(estimate.xmr, 3333336666666n);
   for (const amount of ['0', '0.00009999', '0.010000001', '1.01', '1e-2', '-1']) assert.ok(eigenEstimate(quote, amount, '1').issue);
@@ -79,6 +80,7 @@ test('final review shows total without double-counting the deposit or alternate 
       }), root as unknown as Element));
       assert.match(root.textContent, /0.010005 BTC/);
       assert.match(root.textContent, /2.5 XMR/);
+      assert.match(root.textContent, /400,200 sat per XMR/);
       assert.ok(root.textContent.includes(network));
       assert.ok(root.textContent.includes('maker identity'));
       assert.ok(root.textContent.includes(network === 'Mainnet' ? '30 Bitcoin blocks' : '106 Bitcoin blocks'));
@@ -336,6 +338,7 @@ test('a live payout shows the fee and refund deadline and only explicit approval
     assert.equal(buttonsByText(root,/Approve/).length,0);
     act(()=>render(h(EigenProgress,{trade,reader}),root as unknown as Element));
     assert.match(root.textContent,/4 Bitcoin blocks left/);
+    assert.match(root.textContent,/2\.499877 XMR/);
     assert.match(root.textContent,/980922/);
     assert.match(root.textContent,/renew monitoring/);
     assert.match(root.textContent,/Reopen this restored swap/);
@@ -343,4 +346,29 @@ test('a live payout shows the fee and refund deadline and only explicit approval
     await act(async()=>{assert.ok(click(buttonsByText(root,/Approve 0.000123 XMR fee/)[0]!));});
     assert.deepEqual(calls,[[trade.swap_id,trade.sweepApprovalId]]);
   }finally{render(null,root as unknown as Element);teardown();}
+});
+
+test('effective price includes the lock fee and rounds only the displayed rate', () => {
+  assert.equal(lockCostRate(1000500n, 2500000000000n), '≈ 400,200 sat per XMR');
+  assert.equal(lockCostRate(20500n, 23500000000n), '≈ 872,340 sat per XMR');
+  assert.equal(lockCostRate(12345n, 0n), 'Unavailable');
+  assert.equal(eigenEstimate(quote, '0.01', '0.5').total, undefined);
+});
+
+test('insufficient payout or expired monitoring cannot appear as a live approval or a safe departure', () => {
+  const teardown = installMiniDom();
+  const root = miniDocument.createElement('div');
+  const reader = {} as EigenCheckpointReader;
+  try {
+    const trade = {...saved, pendingSweepFeePiconero: saved.xmr_lock_piconero,
+      sweepApprovalId: '12'.repeat(32), monitorExpiresAt: 1, refundBlocksLeft: 0};
+    act(() => render(h(EigenProgress, {trade,reader}), root as unknown as Element));
+    assert.match(root.textContent, /Monitoring expired/);
+    assert.match(root.textContent, /Stay online now/);
+    assert.match(root.textContent, /0 Bitcoin blocks left/);
+    assert.match(root.textContent, /Could not verify the payout fee/);
+    assert.equal(buttonsByText(root,/Approve/).length, 0);
+    act(() => render(h(EigenProgress, {trade,reader,preview:true}), root as unknown as Element));
+    assert.doesNotMatch(root.textContent, /Monitoring expired|Stay online now|Could not verify the payout/);
+  } finally { render(null, root as unknown as Element); teardown(); }
 });

@@ -41,6 +41,14 @@ function sats(value: string) {
   return BigInt(value).toLocaleString('en-US') + ' sat';
 }
 
+// The maker's price omits the BTC lock fee. Neither a quote nor the
+// final lock review knows the eventual XMR sweep fee.
+export function lockCostRate(costSat: bigint, grossPiconero: bigint): string {
+  if (costSat <= 0n || grossPiconero <= 0n) return 'Unavailable';
+  const perXmr = (costSat * 1_000_000_000_000n + grossPiconero / 2n) / grossPiconero;
+  return (perXmr ? '≈ ' + sats(perXmr.toString()) : '< 1 sat') + ' per XMR';
+}
+
 export function EigenReview({terms, network, maker, decide}: {
   terms: EigenFinalReview; network: 'Mainnet' | 'Regtest'; maker: string; decide(approved: boolean): void;
 }) {
@@ -53,6 +61,7 @@ export function EigenReview({terms, network, maker, decide}: {
     <div class="eigen-stack eigen-terms">
       <div class="eigen-row">Lock fee <strong>{sats(terms.fee)}</strong></div>
       <div class="eigen-row">Total from your wallet <strong>{total} BTC</strong></div>
+      <div class="eigen-row">With lock fee, before XMR fee <strong>{lockCostRate(BigInt(terms.principal) + BigInt(terms.fee), BigInt(terms.xmr))}</strong></div>
       <div class="eigen-row">Refund fees <strong>{sats(terms.refundFee)} · early {sats(terms.earlyRefundFee)}</strong></div>
       <div class="eigen-row">Deposit at risk on refund <strong>{sats(terms.deposit)}</strong></div>
       <div class="eigen-row">Maker redeem fee <strong>{sats(terms.redeemFee)}</strong></div>
@@ -126,14 +135,42 @@ const settlementSteps = [
   ['preparing-sweep', 'sweep-sent', 'complete'],
 ];
 
+function Monitoring({trade}: {trade: SavedEigenTrade}) {
+  // Report the last native observation. A monitoring lease and an estimate
+  // based on block height cannot establish that it's safe to close Desktop.
+  const now = Math.floor(Date.now() / 1000);
+  const expiry = trade.monitorExpiresAt;
+  const height = trade.latestSafeReturnHeight;
+  const time = trade.latestSafeReturnTime;
+  const blocks = trade.refundBlocksLeft;
+  const expired = expiry !== undefined && now >= expiry;
+  const stay = trade.stayAwake || expired || blocks !== undefined ||
+    (time !== undefined && time <= now);
+  return <div class="eigen-note eigen-monitor" data-testid="eigen-monitor">
+    <strong>{stay ? 'Stay online now' : 'Keep Desktop online'}</strong>
+    {blocks !== undefined && <span>{blocks} Bitcoin {blocks === 1 ? 'block' : 'blocks'} left to refund</span>}
+    {(height !== undefined || time !== undefined) && <span>
+      {height !== undefined && <>Return before Bitcoin block {height}. </>}
+      {time !== undefined && <>{height === undefined ? 'Return before ' : 'Estimated time · '}{new Date(time * 1000).toLocaleString()}</>}
+    </span>}
+    {expired ? <span role="alert">Monitoring expired. Unlock and check this swap now.</span>
+      : expiry !== undefined ? <span>Unlock before {new Date(expiry * 1000).toLocaleString()} to renew monitoring. Stay signed in.</span>
+      : !trade.pendingSweepFeePiconero && <span>Check monitoring after unlocking or restarting.</span>}
+    {trade.restored_execution && <span>Reopen this restored swap after each restart.</span>}
+  </div>;
+}
+
 export function EigenProgress({trade, preview = false, reader}: {
   trade: SavedEigenTrade; preview?: boolean; reader?: EigenCheckpointReader | undefined;
 }) {
   const [feedback,setFeedback]=useState('');
   const approving=useRef(false);
+  const fee = trade.pendingSweepFeePiconero;
+  const validFee = fee !== undefined && /^[1-9][0-9]{0,19}$/.test(fee) && BigInt(fee) < BigInt(trade.xmr_lock_piconero);
+  const proposedNet = validFee ? atomicToText(String(BigInt(trade.xmr_lock_piconero) - BigInt(fee)), 'xmr') : undefined;
   async function approveFee(){
     if (!reader || preview || trade.terminal || !trade.ordinary_execution ||
-        !trade.pendingSweepFeePiconero || !trade.sweepApprovalId || approving.current) return;
+        !validFee || !trade.sweepApprovalId || approving.current) return;
     approving.current=true;
     setFeedback('Checking the exact payout and fee…');
     try {
@@ -157,18 +194,14 @@ export function EigenProgress({trade, preview = false, reader}: {
     <Locks btc={trade.btc_lock_sat} xmr={trade.xmr_lock_piconero}/>
     {!preview && !trade.terminal && trade.ordinary_execution && <>
       {trade.notices?.map(n=><p key={n} role="alert">{Object.hasOwn(noticeText,n) ? noticeText[n] : 'Check the latest swap status.'}</p>)}
-      {trade.refundBlocksLeft!==undefined && <strong>{trade.refundBlocksLeft} Bitcoin blocks left to refund</strong>}
-      {trade.stayAwake && <strong>Keep Desktop running and online now.</strong>}
-      {(trade.latestSafeReturnHeight!==undefined || trade.latestSafeReturnTime!==undefined) &&
-        <p>Return before {trade.latestSafeReturnHeight!==undefined && <>Bitcoin block {trade.latestSafeReturnHeight} </>}
-          {trade.latestSafeReturnTime!==undefined && <>around {new Date(trade.latestSafeReturnTime*1000).toLocaleString()}</>}</p>}
-      {trade.monitorExpiresAt ? <p class="eigen-note">Unlock before {new Date(trade.monitorExpiresAt*1000).toLocaleString()} to renew monitoring. Stay signed in.</p>
-        : !trade.pendingSweepFeePiconero && <p class="eigen-note">Keep Desktop online. Check monitoring after unlocking or restarting.</p>}
-      {trade.restored_execution && <p>Reopen this restored swap after each restart.</p>}
-      {trade.pendingSweepFeePiconero && trade.sweepApprovalId && reader && <>
+      <Monitoring trade={trade}/>
+      {fee !== undefined && (!validFee || !trade.sweepApprovalId) &&
+        <p role="alert">Could not verify the payout fee. Check the saved swap.</p>}
+      {validFee && trade.sweepApprovalId && reader && <>
+        <div class="eigen-amount">After the proposed XMR fee<strong>{proposedNet} XMR</strong></div>
         <p>The XMR payout fee is unusually high. Waiting for approval.</p>
         <button type="button" class="eigen-primary" onClick={()=>void approveFee()}>
-          Approve {atomicToText(trade.pendingSweepFeePiconero,'xmr')} XMR fee
+          Approve {atomicToText(fee,'xmr')} XMR fee
         </button>
         {feedback && <p role="status">{feedback}</p>}
       </>}
@@ -196,15 +229,19 @@ export async function resumeSavedOrders(reader: EigenCheckpointReader, signal: A
 }
 
 // One outstanding native tick at a time. A file preview must never submit a transaction.
-export function useEigenSettlement(reader: EigenCheckpointReader | undefined, id: string | undefined) {
+export function useEigenSettlement(reader: EigenCheckpointReader | undefined, id: string | undefined,
+  initial?: Promise<SavedEigenTrade>) {
   const [snapshot, setSnapshot] = useState<{id:string; trade?: SavedEigenTrade; error?: string; needsNewerBackup?: boolean}>();
   useEffect(() => {
     if (!id || !reader) { setSnapshot(undefined); return; }
     let active = true;
+    let first = initial;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       try {
-        const current = await reader.resumeOrdinary(id);
+        const pending = first;
+        first = undefined;
+        const current = await (pending ?? reader.resumeOrdinary(id));
         if (!active) return;
         setSnapshot({id, trade: current});
         if (shouldMonitor(current)) timer = setTimeout(poll, 10_000);
@@ -225,6 +262,6 @@ export function useEigenSettlement(reader: EigenCheckpointReader | undefined, id
     };
     void poll();
     return () => { active = false; clearTimeout(timer); };
-  }, [reader?.walletId, id]);
+  }, [reader?.walletId, id, initial]);
   return id && snapshot?.id === id ? snapshot : undefined;
 }

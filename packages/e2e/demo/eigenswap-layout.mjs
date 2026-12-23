@@ -134,6 +134,27 @@ for (const engine of [webkit,chromium]) {
       assert.equal(await page.evaluate(() => window.demo.setups), 0);
       await audit(page,'lock minimum');
       await el('fee').fill('500');
+      assert.match(await el('total').innerText(), /0\.010005 BTC/);
+      assert.match(await el('readiness').innerText(), /Backup folder connected/);
+      await page.evaluate(() => { window.demo.available = '1000000'; });
+      await page.getByRole('button', {name:'Check wallet funding'}).press('Enter');
+      await el('available').filter({hasText:'Short by 0.000005 BTC'}).waitFor();
+      await el('review').press('Enter');
+      await page.getByRole('alert').filter({hasText:'Lower the amount'}).waitFor();
+      assert.equal(await page.evaluate(() => window.demo.setups), 0);
+      await audit(page,'funding shortfall');
+      await page.evaluate(() => {
+        window.demo.folder.needsAttention = true;
+        window.demo.available = '5000000';
+      });
+      await el('refresh').press('Enter');
+      await el('readiness').filter({hasText:'Backup folder needs attention'}).waitFor();
+      assert.equal(await el('available').count(), 0);
+      assert.equal(await el('amount').inputValue(), '0.01');
+      assert.equal(await el('fee').inputValue(), '500');
+      await page.getByRole('button', {name:'Check wallet funding'}).press('Enter');
+      await el('available').filter({hasText:'0.05 BTC'}).waitFor();
+      await audit(page,'wallet checked');
       await page.evaluate(() => { window.demo.higherFloor = true; });
       await el('review').press('Enter');
       await page.getByRole('alert').filter({hasText:'at least 612 sat'}).waitFor();
@@ -156,6 +177,23 @@ for (const engine of [webkit,chromium]) {
       await page.clock.runFor(200);
       await el('progress').waitFor();
       await audit(page,'tracking');
+      assert.equal(await el('repeat').count(), 0);
+      assert.equal(await page.evaluate(() => window.demo.polls), 1);
+      for (let i = 1; i < demo.stages.length; ++i) await page.clock.runFor(10000);
+      await el('receipt').waitFor();
+      await audit(page,'receipt');
+      await page.evaluate(() => { window.demo.offline = true; });
+      await el('repeat').press('Enter');
+      await page.getByRole('alert').filter({hasText:'Could not connect'}).waitFor();
+      assert.equal(await el('receipt').count(), 1);
+      await page.evaluate(() => { window.demo.offline = false; });
+      const beforeRepeat = await page.evaluate(() => window.demo.setups);
+      await el('repeat').press('Enter');
+      await el('amount').waitFor();
+      assert.equal(await el('amount').inputValue(), '0.01');
+      assert.equal(await el('fee').inputValue(), '');
+      assert.equal(await el('available').count(), 0);
+      assert.equal(await page.evaluate(() => window.demo.setups), beforeRepeat);
       assert.equal(await page.evaluate(() => window.demo.commits), 1);
       await page.evaluate(() => window.showRecovery());
       await el('recovery').locator(':scope > summary').press('Enter');
@@ -177,6 +215,6 @@ for (const engine of [webkit,chromium]) {
       await page.close();
     }
     assert.deepEqual(unexpected, []);
-    console.log(engine.name(), 'passed · 12 themes × 4 viewports × 10 stages');
+    console.log(engine.name(), 'passed · 12 themes × 4 viewports × 13 stages');
   } finally { await browser.close(); }
 }

@@ -413,9 +413,12 @@ test('complete native backup authenticates ordinary history pages alongside the 
   const released={...ordinary,id:h(700),state:'ReleasedBeforeIntent' as const,attempted:false,wire:null,txid:null,wireDigest:null};
   const state=archiveLtcLedgerRows(validateLtcLedgerSnapshot({...f.state,operations:[...f.state.operations,released]},f.lc.namespace));
   const ledger=encodeSpendLedgerBackup(f.lc.seal(state));
-  const bundle={...f.bundle,components:{...f.bundle.components,ltc:{...f.bundle.components.ltc,ledger}}};
+  const value={version:1 as const,usedReceiveHigh:998,receiveHigh:999,changeUsedHigh:4094,changeNext:4096};
+  const addressBook={present:true as const,value,digest32:cd(value)};
+  const bundle={...f.bundle,components:{...f.bundle.components,ltc:{...f.bundle.components.ltc,ledger,addressBook}}};
   const encoded=f.codec.seal(bundle),restored=f.codec.open(encoded);
   assert.deepEqual(restored.components.ltc.ledger,ledger);
+  assert.deepEqual(restored.components.ltc.addressBook,addressBook);
   assert.equal(allLtcLedgerRows(f.lc.open(decodeSpendLedgerBackup(restored.components.ltc.ledger))).length,f.state.operations.length+1);
   const omitted={...bundle,components:{...bundle.components,ltc:{...bundle.components.ltc,ledger:{...ledger,history:[]}}}};
   assert.throws(()=>f.codec.seal(omitted));

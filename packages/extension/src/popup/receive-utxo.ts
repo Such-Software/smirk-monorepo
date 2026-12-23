@@ -1,3 +1,4 @@
+import type {BoundedReadOptions} from '@smirk/core/internal/wallet-authority';
 import {
   api, buildUtxoScanRefs, chainProviders, deriveBip84ReceiveXpub, discoverUtxoAddresses, loadCapabilities,
   UtxoAddressBook, utxoAddressAt, type BackendCapabilities, type LtcSpendLease,
@@ -24,8 +25,14 @@ function scanGuard() {
   };
 }
 
-export async function readUtxoScan(wallet: UnlockedWallet, asset: UtxoBookAsset, lease?: LtcSpendLease) {
-  const assertCurrent = scanGuard();
+export async function readUtxoScan(wallet: UnlockedWallet, asset: UtxoBookAsset, lease?: LtcSpendLease, readOptions?: BoundedReadOptions) {
+  const guard = scanGuard();
+  const assertCurrent = () => {
+    guard();
+    readOptions?.signal.throwIfAborted();
+    readOptions?.assertCurrent?.();
+  };
+  assertCurrent();
   const xpub = wallet.keys[asset]?.accountXpub;
   if (typeof xpub !== 'string') return undefined;
   const book = new UtxoAddressBook(storage, wallet.fingerprint, asset, lease);
@@ -41,7 +48,7 @@ export async function readUtxoScan(wallet: UnlockedWallet, asset: UtxoBookAsset,
   const provider = lease?.provider ?? chainProviders.utxo(asset);
   const refs = await discoverUtxoAddresses(book, asset, xpub, async (addresses) => {
     if (freshChange) {
-      const response = await api.getUtxoActivityMulti(asset, addresses, limit);
+      const response = await api.getUtxoActivityMulti(asset, addresses, limit, readOptions);
       if (response.status !== 404) return response;
       freshChange = false;
     }
@@ -51,7 +58,7 @@ export async function readUtxoScan(wallet: UnlockedWallet, asset: UtxoBookAsset,
     for (let i = 0; i < addresses.length; i += 4) {
       assertCurrent();
       const page = addresses.slice(i, i + 4);
-      const histories = await Promise.all(page.map((address) => provider.getHistory(address)));
+      const histories = await Promise.all(page.map((address) => provider.getHistory(address, readOptions)));
       for (const [index, result] of histories.entries()) {
         const address = page[index]!;
         if (result.error || !result.data || result.data.asset !== asset ||
@@ -81,6 +88,7 @@ export async function issueUtxoReceiveAddress(wallet: UnlockedWallet, asset: Utx
   const limit = utxoReceiveLimit(caps, asset);
   const policy = receiveAllocationPolicy(caps, asset);
   assertCurrent();
+  if (!caps) throw new Error('Could not verify address support. Check your connection and try again.');
   if (typeof xpub !== 'string' || !limit || !policy || api.getWalletApiStyle() !== 'namespaced')
     throw new Error('The selected server does not coordinate fresh addresses for this asset.');
   const book = new UtxoAddressBook(storage, wallet.fingerprint, asset);

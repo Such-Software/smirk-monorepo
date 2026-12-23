@@ -43,6 +43,7 @@ import {
   smirkBackendBinding,
   applyRelayFloor,
   utxoAddressAt,
+  nextRestorableChange,
   type UnlockedWallet,
   fetchDecoyRings,
 } from '@smirk/core';
@@ -394,7 +395,7 @@ async function sendBtcLtc(
   }
 
   // Quote the next change address without reserving it. A canceled quote leaves the gap intact.
-  const changeIndex = scan?.freshChange && selection.changeSat > 0 ? (await scan.book.read()).changeNext : undefined;
+  const changeIndex = scan?.freshChange && selection.changeSat > 0 ? nextRestorableChange(await scan.book.read()) : undefined;
   const changeAddress = changeIndex === undefined ? fromAddress : utxoAddressAt(asset, scan!.xpub, 1, changeIndex);
 
   // Detach selected public inputs from a mutable provider response before review.

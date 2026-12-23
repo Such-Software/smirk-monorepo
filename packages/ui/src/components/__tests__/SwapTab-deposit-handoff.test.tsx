@@ -606,3 +606,22 @@ test('refreshing an expired draft keeps both addresses and waits for a separate 
   assert.equal(fields.inFlight, undefined);
   assert.equal(byTestId(m.root, 'swap-quote-confirm')!.textContent, 'Confirm swap');
 });
+
+for (const [index,[provider, wizardId, deposit]] of PROVIDERS.entries()) {
+  test(provider + ' repeat keeps the receipt and opens an unsigned amount form without old payment details', async () => {
+    const trade: SwapInFlight = {...deposit,ownerScope:'same wallet and backend',depositTxid:'old-payment',
+      state:{state:'completed',outboundTxId:'old-payout',toAmount:deposit.toAmountEstimateAtomic}};
+    const m = await mountOnDepositStep(wizardId,trade,notInThisTest);
+    click(byTestId(m.root,'swap-wizard-cancel')!);
+    await settle();
+    const repeat = byTestId(m.root,'swap-retained-'+index+'-0-repeat');
+    assert.ok(repeat);
+    click(repeat);
+    await settle();
+    const fields = (await m.store.load()).wizards[wizardId]!.fields;
+    const {retainedViews,...draft} = fields;
+    assert.deepEqual(draft,{step:0,fromAsset:'btc',toAsset:'ltc',amountText:index===0?'0.003':'0.00006201'});
+    assert.deepEqual((retainedViews as {inFlight:SwapInFlight}[])[0]?.inFlight,trade);
+    assert.deepEqual(m.handedOff,[]);
+  });
+}
