@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { relayGate, verifyFee } from './terms.js';
+import { isConfirmed, relayGate, verifyFee } from './terms.js';
 
 for (const [asset, amount, cap, total, excess, path] of [
   ['ltc','0.001','0.00005','0.00105','0.00005001','utxo/broadcast'],
@@ -39,3 +39,13 @@ for (const [asset, amount, cap, total, excess, path] of [
     assert.throws(()=>gate.verify(1));
   });
 }
+
+test('only a mined LTC height or sufficient explicit depth proves receipt', () => {
+  assert.ok(isConfirmed('ltc','Block #321'));
+  assert.ok(isConfirmed('ltc','1 confirmation (block #321)'));
+  assert.ok(isConfirmed('wow','4 confirmations (block #321)'));
+  assert.ok(!isConfirmed('wow','Block #321'));
+  assert.ok(!isConfirmed('wow','3 confirmations (block #321)'));
+  for (const status of [undefined,'Block #0','Unconfirmed (in mempool)','Broadcast, waiting for confirmation'])
+    assert.ok(!isConfirmed('ltc',status));
+});

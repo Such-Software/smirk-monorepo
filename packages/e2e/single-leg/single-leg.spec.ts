@@ -6,7 +6,7 @@ import { test, expect, readWalletPhrase, type LiveLane, type LiveWallet } from '
 import { LANE } from '../fixtures/B-send-receive-history-dirs.js';
 import { goHome, openDetail, closeDetail, readCoinHeader } from '../fixtures/B-send-receive-history-flows.js';
 import { BROADCAST_PATH, toAtomic, fromAtomic } from '../fixtures/live-send.js';
-import { check, terms, verifyFee, relayGate, type Asset } from './terms.js';
+import { check, terms, verifyFee, relayGate, isConfirmed, type Asset } from './terms.js';
 
 // Verify each browser profile against the owner-only source, independently
 // of its marker. Neither the caller nor a backend supplies an address.
@@ -86,7 +86,7 @@ async function review(sender: LiveWallet, asset: Asset, address: string) {
 
 async function reconcile(live: LiveLane, asset: Asset, txid: string, destination: string,
   maximumFee: bigint, beforeSender: bigint, beforeRecipient: bigint) {
-  const {recipient, amount, confirmations} = terms[asset];
+  const {recipient, amount} = terms[asset];
   const amountAtomic = toAtomic(asset, amount);
   const ticker = asset.toUpperCase();
   const displayQuantum = asset === 'wow' ? 1000n : 1n; // Coin headers truncate to eight places.
@@ -96,13 +96,16 @@ async function reconcile(live: LiveLane, asset: Asset, txid: string, destination
     for (const wallet of remaining) {
       const current = await balance(wallet, asset, false);
       if (current.pending || current.locked) continue;
+      // The coin header renders before the asynchronous history read. Wait
+      // for this exact ID, not the first truncated ID in the list.
+      const row = wallet.page.locator('[data-npub="' + txid + '"][aria-label="Copy transaction ID"]').first();
+      if (!await row.waitFor({state:'visible',timeout:15_000}).then(()=>true,()=>false)) continue;
       const detail = await openDetail(wallet, { txid });
       if (!detail) continue;
       await closeDetail(wallet);
       const f = detail.fields;
       check(f['Transaction ID'] === txid, 'Payment history identified a different transaction');
-      const depth = /^(\d+) confirmations? \(block #\d+\)$/.exec(f.Status ?? '');
-      if (!depth || Number(depth[1]) < confirmations) continue;
+      if (!isConfirmed(asset, f.Status)) continue;
       if (wallet.name === 'alice') {
         check(f.Direction === 'Sent' && f['Sent to'] === destination, 'Sender journal mismatch');
         const feeText = /^(\d+(?:\.\d+)?) [A-Z]+$/.exec(f['Network fee'] ?? '')?.[1];

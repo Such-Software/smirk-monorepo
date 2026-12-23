@@ -47,3 +47,12 @@ export function relayGate(asset: Asset) {
     },
   };
 }
+
+// Electrum reports mined heights without a chain tip. That proves inclusion
+// (one confirmation) but never a greater depth. WOW needs the scanner tip.
+export function isConfirmed(asset: Asset, status: string | undefined) {
+  if (!status) return false;
+  if (asset === 'ltc' && /^Block #[1-9]\d*$/.test(status)) return true;
+  const match = /^([1-9]\d*) confirmations? \(block #[1-9]\d*\)$/.exec(status);
+  return !!match && Number(match[1]) >= terms[asset].confirmations;
+}
