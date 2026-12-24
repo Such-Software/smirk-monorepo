@@ -1,6 +1,7 @@
-/** No footage, link logging, clipboard, recipient messaging, duplicate taps or reclaims. */
+/** No footage, link logging, clipboard, recipient messaging, duplicate taps or automatic retries. */
 import { writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { inspectPrivacyOrdinaryConflictWire } from '../../core/src/payments/wow-ordinary-conflict.js';
 import { deriveAllKeys } from '../../core/src/hd.js';
 import { wowAddress, xmrAddress } from '../../core/src/address.js';
 import { test, expect, readWalletPhrase, type LiveWallet, type LiveLane } from '../fixtures/B-send-receive-history-wallets.js';
@@ -38,7 +39,7 @@ async function verifyWallet(w:LiveWallet,coin:Coin) {
   return primary;
 }
 
-async function balance(w:LiveWallet,coin:Coin,initial:boolean) {
+async function balance(w:LiveWallet,coin:Coin,initial:boolean,recovering=false) {
   const {page}=w;
   await page.bringToFront();
   await goHome(w);
@@ -46,7 +47,18 @@ async function balance(w:LiveWallet,coin:Coin,initial:boolean) {
   await refresh.click({timeout:90_000});
   await expect(refresh).toBeEnabled({timeout:90_000});
   await expect(page.getByTestId('balance-freshness-cue')).toHaveAttribute('data-freshness','fresh',{timeout:90_000});
-  if(initial) requireFact(await page.getByTestId('wallet-review').count() === 0,'Review prior activity before tipping');
+  if(initial) {
+    const review=page.getByTestId('wallet-review');
+    if(recovering && await review.count()===1){
+      // Reopening the funded sender after confirmation surfaces this tip
+      // on Home. Any other activity still blocks recovery.
+      requireFact(w.name==='alice' && coin==='xmr' &&
+        await review.locator(':scope > *').count()===2 &&
+        await review.locator(':scope > summary').count()===1 &&
+        await review.locator(':scope > button[aria-label="1 public tip ready to share"]').count()===1 &&
+        await review.locator('button').count()===1,'Review other activity before recovery');
+    }else requireFact(await review.count()===0,'Review prior activity before tipping');
+  }
   await page.getByTestId('asset-row-'+coin).click();
   const amount = page.getByTestId('asset-detail-balance');
   await amount.waitFor();
@@ -87,7 +99,7 @@ async function feeReview(w:LiveWallet,coin:Coin,recipient:string,sweep:boolean) 
   } finally {page.off('requestfailed',failed);}
 }
 
-async function checkReview(w:LiveWallet,coin:Coin,recipient:string,sweep:boolean) {
+async function checkReview(w:LiveWallet,coin:Coin,recipient:string,sweep:boolean,reclaim=false) {
   const {page}=w;
   const modal=page.getByTestId('action-dialog'), password=page.getByTestId('operation-password');
   const refusal=page.getByTestId(sweep?'paste-tip-error':'tip-error').or(page.getByTestId('tip-payment-review'));
@@ -95,7 +107,7 @@ async function checkReview(w:LiveWallet,coin:Coin,recipient:string,sweep:boolean
   requireFact(!await refusal.isVisible(),'Payment refused before fee approval');
   if(await password.isVisible()){
     const description=await page.locator('form[role=dialog] p').first().textContent();
-    requireFact(description === (sweep ? 'Claim this tip into your wallet' : 'Send '+coin.toUpperCase()+' to '+recipient),
+    requireFact(description === (reclaim ? 'Recover this tip into your wallet' : sweep ? 'Claim this tip into your wallet' : 'Send '+coin.toUpperCase()+' to '+recipient),
       'Unexpected password prompt');
     requireFact(await w.answerPasswordPrompt(),'Password prompt disappeared');
   }
@@ -113,9 +125,9 @@ async function checkReview(w:LiveWallet,coin:Coin,recipient:string,sweep:boolean
   }};
 }
 
-async function reconcile(w:LiveWallet,tip:Tip,txid:string,before:bigint,maximum:bigint) {
+async function reconcile(w:LiveWallet,tip:Tip,txid:string,before:bigint,maximum:bigint,incoming=w.name==='carol') {
   const {coin}=tip, {quantum,amount,confirmations}=tips[coin];
-  const gross=toAtomic(coin,amount), incoming=w.name==='carol';
+  const gross=toAtomic(coin,amount);
   const until=Date.now()+180*minutes;
   while(Date.now()<until) {
     const b=await balance(w,coin,false);
@@ -171,7 +183,7 @@ async function create(live:LiveLane,coin:Coin,sender:string,receiver:string,gate
     live.progress('Tip preflight passed. No draft created or fee requested.');
     return;
   }
-  requireFact(live.moneyAllowed().ok && process.env.E2E_TIP_MODE==='fund-claim','No funding permission');
+  requireFact(live.moneyAllowed().ok && (process.env.E2E_TIP_MODE==='fund-claim'||process.env.E2E_TIP_MODE==='fund-interrupt'),'No funding permission');
   const zip=process.env.E2E_LIVE_EXTENSION_SHA256!;
   record(live,'tip-create.intent',{coin,amount:settings.amount,zip});
   let address='';
@@ -297,11 +309,72 @@ async function claim(live:LiveLane,tip:Funded,receiver:string,gate:ReturnType<ty
   live.progress('Claimed and reconciled '+coin+' funding fee '+fromAtomic(coin,debitFee)+' sweep cost '+fromAtomic(coin,cost));
 }
 
-test('one private link from Alice to Carol with verified funding and claim',async({live})=>{
+// Recover exactly one funded link after a real browser teardown. Alice is
+// both sender and recipient. Only a mined return can finish this exercise.
+async function reclaim(live:LiveLane,tip:Funded,sender:string,gate:ReturnType<typeof tipRelay>){
+  const alice=live.wallets.alice, page=alice.page, coin=tip.coin;
+  const interrupted=JSON.parse(readFileSync(join(live.runDir,'tip-interrupted.json'),'utf8'));
+  requireFact(coin==='xmr' && interrupted.id===tip.id && interrupted.txid===tip.txid &&
+    interrupted.sender===tip.sender && interrupted.zip===tip.zip,'Different interrupted run');
+  await waitState(tip,false);
+  const cost=await reconcile(alice,tip,tip.txid,BigInt(tip.before),BigInt(tip.maximum));
+  const before=await balance(alice,coin,true,true);
+  await goHome(alice);
+  await page.getByTestId('nav-tab-settings').click();
+  await page.getByTestId('settings-sent-tips-nav').click();
+  const card=page.getByTestId('sent-tip-card-'+tip.id);
+  const toggle=card.getByTestId('sent-tip-toggle');
+  await expect(toggle).toContainText('0.001 XMR');
+  await toggle.click();
+  const recover=card.getByTestId('sent-tip-clawback-btn');
+  await expect(recover).toBeEnabled();
+  const endpoint=api+'/tips/social/'+tip.id+'/clawback';
+  let once=false,approved=false;
+  await alice.context.route(endpoint,async route=>{
+    const req=route.request();
+    if(req.method()==='OPTIONS')return route.fallback();
+    if(!approved || once || req.method()!=='POST' || req.postData() || !fromPopup(req,page))
+      return route.abort('blockedbyclient');
+    once=true;
+    return forward(route);
+  });
+  await waitState(tip,false);
+  await recover.click();
+  const review=await checkReview(alice,coin,sender,true,true);
+  const mark=page.waitForResponse(r=>r.url()===endpoint&&r.request().method()==='POST',
+    {timeout:5*minutes}).catch(()=>null);
+  const broadcast=page.waitForResponse(r=>r.url()===api+'/wallet/lws/submit_tx'&&r.request().method()==='POST',
+    {timeout:5*minutes}).catch(()=>null);
+  record(live,'tip-reclaim.intent',{id:tip.id,coin,maximum:String(review.maximum),before:String(before.confirmed)});
+  gate.arm('alice');
+  approved=true;
+  await review.confirm();
+  const result=await broadcast;
+  requireFact(result && result.ok()&&(await result.json()).ok===true,'Uncertain recovery submission');
+  const body=result.request().postDataJSON();
+  requireFact(body.asset===coin && typeof body.tx_hex==='string','Missing recovery wire');
+  const txid=inspectPrivacyOrdinaryConflictWire(coin,body.tx_hex).transaction32;
+  requireFact(hash.test(txid)&&txid!==tip.txid,'Invalid recovery transaction');
+  record(live,'tip-recovered.json',{id:tip.id,coin,txid});
+  const ack=await mark;
+  requireFact(once&&ack?.ok()&&(await ack.json()).success===true,'Recovery status uncertain');
+  gate.verify(1);
+  const state=await fetch(api+'/tips/social/'+tip.id+'/public',{redirect:'error',cache:'no-store'});
+  const data=await state.json();
+  requireFact(state.ok&&data.id===tip.id&&data.asset===coin&&data.tip_address===tip.address&&
+    data.status==='clawed_back'&&data.is_claimable===false,'Unexpected recovery status');
+  live.progress('Recovery reported. Waiting for the exact return in Alice Activity.');
+  const fee=await reconcile(alice,tip,txid,before.confirmed,review.maximum,true);
+  gate.verify(1);
+  record(live,'tip-reclaim-reconciled.json',{id:tip.id,coin,fundingFee:String(cost),sweepCost:String(fee)});
+  live.progress('Reopened and reconciled the funded XMR recovery.');
+}
+
+test('one private tip with verified funding and claim or recovery',async({live})=>{
   test.setTimeout(12*60*minutes);
   const coin=process.env.E2E_TIP_ASSET, mode=process.env.E2E_TIP_MODE;
   requireFact((coin==='wow'||coin==='xmr') && live.extensionVersion==='0.3.7' &&
-    (mode==='preflight'||mode==='cancel-draft' ? !live.moneyAllowed().ok : (mode==='fund-claim'||mode==='resume-claim') && live.moneyAllowed().ok),
+    (mode==='preflight'||mode==='cancel-draft' ? !live.moneyAllowed().ok : (mode==='fund-claim'||mode==='resume-claim'||mode==='fund-interrupt'||mode==='resume-reclaim') && live.moneyAllowed().ok),
     'A verified 0.3.7 candidate and explicit payment mode are required');
   const caps=await fetch(api+'/capabilities',{redirect:'error',signal:AbortSignal.timeout(20_000)});
   const body=await caps.json();
@@ -339,13 +412,13 @@ test('one private link from Alice to Carol with verified funding and claim',asyn
         return route.abort('blockedbyclient');
       return forward(route);
     });
-    if(mode!=='fund-claim' || wallet.name!=='alice')
+    if((mode!=='fund-claim' && mode!=='fund-interrupt') || wallet.name!=='alice')
       await wallet.context.route(api+'/tips/social',route=>route.abort('blockedbyclient'));
   }
   const {alice,carol}=live.wallets;
   const sender=await verifyWallet(alice,coin), receiver=await verifyWallet(carol,coin);
   requireFact(sender!==receiver,'Expected distinct wallets');
-  const resume=mode==='resume-claim';
+  const resume=mode==='resume-claim'||mode==='resume-reclaim';
   if(!resume) await balance(carol,coin,true);
   const tip:Funded|undefined=resume ? JSON.parse(readFileSync(join(live.runDir,'tip-funded.json'),'utf8')) :
     await create(live,coin,sender,receiver,gate);
@@ -353,5 +426,12 @@ test('one private link from Alice to Carol with verified funding and claim',asyn
   requireFact(tip.coin===coin && tip.zip===process.env.E2E_LIVE_EXTENSION_SHA256 && tip.sender===alice.profileId &&
     tip.receiver===carol.profileId && uuid.test(tip.id) && hash.test(tip.txid) &&
     BigInt(tip.maximum)>0n && BigInt(tip.maximum)<=toAtomic(coin,tips[coin].cap),'Mismatched funded receipt');
+  if(mode==='fund-interrupt'){
+    gate.verify(1);
+    record(live,'tip-interrupted.json',{id:tip.id,txid:tip.txid,sender:tip.sender,zip:tip.zip});
+    live.progress('One funded tip saved. Closing all profiles before recovery.');
+    return;
+  }
+  if(mode==='resume-reclaim')return reclaim(live,tip,sender,gate);
   await claim(live,tip,receiver,gate,resume);
 });

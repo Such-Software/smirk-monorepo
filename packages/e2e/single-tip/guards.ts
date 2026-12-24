@@ -95,3 +95,14 @@ export function refusalCategory(text:string) {
   if(/lock|session|password/i.test(text)) return 'session';
   return 'unclassified';
 }
+
+export function allowedStage(mode:string,has:(name:string)=>boolean) {
+  if(['tip-cancel.intent','tip-claim.intent','tip-sweep.intent','tip-reclaim.intent',
+      'tip-reported.json','tip-recovered.json','tip-cancelled.json'].some(has))return false;
+  const receipts=['tip-create.intent','tip-draft.json','tip-funded.json'];
+  const opened=has('tip-interrupted.json');
+  if(mode==='resume-reclaim')return opened && receipts.every(has) && has('tip-funding.intent');
+  if(mode==='resume-claim')return !opened && receipts.every(has);
+  return ['preflight','fund-claim','fund-interrupt'].includes(mode) &&
+    !opened && !receipts.some(has) && !has('tip-funding.intent');
+}

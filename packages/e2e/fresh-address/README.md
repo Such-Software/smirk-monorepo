@@ -1,6 +1,6 @@
 # Fresh address qualification
 
-Run from the client root after building core. This lane has **no payment or broadcast mode**.
+Run from the client root after building core. The receive-only driver has no payment or broadcast mode. Separate operator checks are covered in [PAYMENT.md](PAYMENT.md) and [PRIVACY.md](PRIVACY.md).
 
 ```sh
 node --import tsx --test packages/e2e/fresh-address/*.test.ts

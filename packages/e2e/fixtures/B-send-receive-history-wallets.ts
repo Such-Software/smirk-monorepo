@@ -484,7 +484,7 @@ export const test = base.extend<{}, { live: LiveLane }>({
           const markerFile = join(profilesRoot, `${name}.json`);
           let marker = readMarker(markerFile);
           if (process.env.E2E_TIP_MODE && (!marker || !existsSync(profile)) &&
-              (process.env.E2E_TIP_MODE === 'resume-claim' || existsSync(profile) || existsSync(markerFile))) {
+              (process.env.E2E_TIP_MODE.startsWith('resume-') || existsSync(profile) || existsSync(markerFile))) {
             throw new Error('Tip profile or marker missing. Preserve the original run for recovery.');
           }
           if (!marker && !process.env.E2E_TIP_MODE) rmSync(profile, { recursive: true, force: true });

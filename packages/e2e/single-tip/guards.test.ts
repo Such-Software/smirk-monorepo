@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {api, draftAddress, ready, reviewFacts, tipRelay} from './guards.js';
+import {api, allowedStage, draftAddress, ready, reviewFacts, tipRelay} from './guards.js';
 
 const url = api+'/wallet/lws/submit_tx';
 for (const [coin,address,amount,amountUnits,fee,net,gross,max,confirmations] of [
@@ -70,3 +70,23 @@ for (const [coin,address,amount,amountUnits,fee,net,gross,max,confirmations] of 
     assert.equal(tipRelay(coin).accept('alice','POST',url,coin),false);
   });
 }
+
+test('recovery requires a separate interrupted run, never a claim or a replacement funding',()=>{
+  const saved=new Set<string>();
+  const can=(mode:string)=>allowedStage(mode,name=>saved.has(name));
+  assert.equal(can('fund-interrupt'),true);
+  for(const file of ['tip-create.intent','tip-draft.json','tip-funding.intent','tip-funded.json']){
+    saved.add(file);
+    assert.equal(can('fund-interrupt'),false);
+    assert.equal(can('resume-reclaim'),false);
+  }
+  assert.equal(can('resume-claim'),true);
+  saved.add('tip-interrupted.json');
+  assert.equal(can('resume-reclaim'),true);
+  for(const mode of ['fund-interrupt','fund-claim','resume-claim','preflight','other'])assert.equal(can(mode),false);
+  for(const file of ['tip-claim.intent','tip-reclaim.intent','tip-sweep.intent','tip-cancel.intent','tip-recovered.json']){
+    saved.add(file);
+    assert.equal(can('resume-reclaim'),false);
+    saved.delete(file);
+  }
+});

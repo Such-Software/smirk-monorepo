@@ -8,10 +8,13 @@ import { existsSync, lstatSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { retainedDraft } from './single-tip/cancel-draft.js';
-import { api, requireFact } from './single-tip/guards.js';
+import { api, allowedStage, requireFact } from './single-tip/guards.js';
 const e = process.env;
 const dir = e.E2E_LIVE_RUN_DIR, mode = e.E2E_TIP_MODE;
-const pay = mode === 'fund-claim' || mode === 'resume-claim';
+const interrupted = mode==='fund-interrupt'||mode==='resume-reclaim';
+const pay = mode === 'fund-claim' || mode === 'resume-claim' || interrupted;
+if(interrupted) requireFact(e.E2E_TIP_ASSET==='xmr' && e.E2E_TIP_RECOVERY==='alice-xmr-0.001',
+  'Only the explicitly authorized Alice XMR recovery exercise is supported');
 requireFact((e.E2E_TIP_ASSET === 'wow' || e.E2E_TIP_ASSET === 'xmr') &&
   (mode === 'preflight' || mode === 'cancel-draft' || pay) && dir && isAbsolute(dir) &&
   e.E2E_LIVE === '1' && e.FOOTAGE === 'off' && !e.HEADED && !e.PWDEBUG && !e.DEBUG &&
@@ -27,10 +30,7 @@ else if (!existsSync(dir)) mkdirSync(dir,{mode:0o700,recursive:true});
 const stat = lstatSync(dir);
 requireFact(stat.isDirectory() && stat.uid === process.getuid?.() && !(stat.mode & 0o077),
   'The tip run directory must be private and owned by this operator');
-if (mode !== 'cancel-draft') requireFact(!existsSync(join(dir,'tip-cancel.intent')) &&
-  !existsSync(join(dir,'tip-claim.intent')) && !existsSync(join(dir,'tip-sweep.intent')) &&
-  (mode === 'resume-claim' ? ['tip-create.intent','tip-draft.json','tip-funded.json'].every(f=>existsSync(join(dir,f))) :
-    !existsSync(join(dir,'tip-create.intent'))),
+if(mode!=='cancel-draft') requireFact(allowedStage(mode,name=>existsSync(join(dir,name))),
   'A tip is unresolved or this claim has no funded receipt. Inspect the original records.');
 // The normal B lane replaces a profile that fails to reopen. A funded tip
 // requires preserving the original profiles even on an unlock failure.
