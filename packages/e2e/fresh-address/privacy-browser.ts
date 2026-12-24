@@ -14,7 +14,7 @@ import { readWalletPhrase } from '../fixtures/B-send-receive-history-wallets';
 import { fillImportPages } from '../fixtures/import-restore.mjs';
 import { LoginGate, known, challenge, nostr, btc } from './login';
 import { initializeWithArtifactDigest, walletWasmArtifactDigest } from '@smirk/wasm';
-import { inspectOutputs, readLedger, attest, digest, hex, type Asset, type Scan, type Intent, type Source } from './privacy-proof';
+import { unrelatedRing, inspectOutputs, readLedger, attest, digest, hex, type Asset, type Scan, type Intent, type Source } from './privacy-proof';
 import type { Hooks } from './payment-browser';
 import { requireAllocator } from './replay';
 
@@ -30,7 +30,7 @@ const getReads = new Set(['/auth/me','/wallet/heights','/capabilities','/prices'
 import { check as need } from '../single-leg/terms';
 export type Session={
   page:Page;password:string;stable:()=>void;
-  scan:()=>Promise<Scan>; history:()=>Promise<any>;
+  scan:()=>Promise<Scan>; history:(verification?:Scan)=>Promise<any>;
   evidence:(transaction:string)=>Promise<any>;
   beginReview:()=>void; exactScan:()=>Promise<Scan>;
   arm:(review:Intent)=>void;
@@ -122,12 +122,14 @@ export async function withPrivacySession(options:{
     const codec=await owner.capturePrivacyLedgerCodec(account,coin);
     const query={asset:coin,address:actor.addresses[coin],view_key:hex(account.keys[coin].privateViewKey)};
     let observed:Source|undefined,observing=false;
-    const history=async()=>{
+    const history=async(verification?:Scan)=>{
       stable();
       const data=await read('/wallet/lws/history',query,authorization);
       need(data.asset===coin&&Number.isSafeInteger(data.scanned_height)&&data.scanned_height>0&&
         Number.isSafeInteger(data.blockchain_height)&&data.blockchain_height>0&&data.scanned_height>=data.blockchain_height&&
-        Array.isArray(data.transactions)&&data.transactions.every((t:any)=>t.mempool===false&&Number.isSafeInteger(t.height)&&t.height>0),
+        Array.isArray(data.transactions)&&data.transactions.every((t:any)=>
+          (t.mempool===false&&Number.isSafeInteger(t.height)&&t.height>0) ||
+          (verification&&!hooks.relay&&unrelatedRing(t,verification))),
         'Incomplete or pending history');
       return data.transactions;
     };

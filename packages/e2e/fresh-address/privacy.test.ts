@@ -10,7 +10,7 @@ import { wowLedgerDigest } from '../../core/src/payments/wow-spend-ledger-record
 import { creditFixtureBlock, firstNativeCreditFixture } from '../fixtures/native-first-leader-credit-fixture';
 import { toAtomic } from '../fixtures/live-send';
 import { authorizePrivacy } from './privacy-payment';
-import { proposedLargest, select, verifyCredit, hex, terms, type CoinOutput, type Asset } from './privacy-proof';
+import { unrelatedRing, type Source, proposedLargest, select, verifyCredit, hex, terms, type CoinOutput, type Asset } from './privacy-proof';
 
 const G=ed25519.ExtendedPoint.BASE;
 const point=(n:number)=>hex(G.multiply(BigInt(n)).toRawBytes());
@@ -72,3 +72,21 @@ for(const asset of ['wow','xmr'] as const){
     assert.throws(()=>verifyCredit(asset,{...tx,index:0},wireDigest,evidence));
   });
 }
+
+test('read-only settlement can distinguish a pending ring from a wallet spend',()=>{
+  const o=output('wow',1234n,7);
+  const source={outputs:[o]} as unknown as Source;
+  const images=new Map([[o.public_key,o.image],[point(42),point(43)]]);
+  const candidate={key_image:point(22),amount:o.amount,tx_pub_key:o.tx_pub_key,out_index:o.index,subaddr_index:o.subaddr_index};
+  const row={hash:'ed'.repeat(32),mempool:true,height:0,total_received:'0',spent_outputs:[candidate]};
+  assert.equal(unrelatedRing(row,{source,images}),true);
+  for(const bad of [{key_image:o.image},{key_image:point(43)},{key_image:'bad'},{tx_pub_key:point(56)},
+    {out_index:2},{subaddr_index:undefined},{amount:'999'},{subaddr_index:{major:0,minor:0}}]){
+    assert.equal(unrelatedRing({...row,spent_outputs:[candidate,{...candidate,...bad}]},{source,images}),false);
+  }
+  for(const bad of [{mempool:false},{height:100},{total_received:'1'},{spent_outputs:[]}]){
+    assert.equal(unrelatedRing({...row,...bad},{source,images}),false);
+  }
+  assert.equal(unrelatedRing(row,{source,images:new Map()}),false);
+  assert.equal(unrelatedRing(row,{source:{...source,outputs:[o,o]},images}),false);
+});

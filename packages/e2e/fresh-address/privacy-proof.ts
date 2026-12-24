@@ -49,6 +49,25 @@ export function inspectOutputs(asset:Asset,wallet:UnlockedWallet,source:Source):
   return {source,images,eligible};
 }
 
+// Only the final read-only verifier may encounter unrelated pending rings.
+// A scanner can see a referenced output without knowing its true key image.
+// Preserve the entire history. Require positive evidence for each candidate.
+export function unrelatedRing(row:any,scan:Pick<Scan,'source'|'images'>):boolean{
+  if(row?.mempool!==true || row.height!==0 || !id(row.hash) || row.total_received!=='0' ||
+      !Array.isArray(row.spent_outputs) || !row.spent_outputs.length)return false;
+  const owned=new Set(scan.images.values());
+  return row.spent_outputs.every((candidate:any)=>{
+    if(!candidate || !id(candidate.key_image) || owned.has(candidate.key_image) ||
+       !id(candidate.tx_pub_key) || !Number.isSafeInteger(candidate.out_index))return false;
+    const origins=scan.source.outputs.filter(o=>o.tx_pub_key===candidate.tx_pub_key&&o.index===candidate.out_index);
+    const origin=origins[0];
+    if(origins.length!==1 || !origin || origin.amount!==candidate.amount ||
+       !origin.subaddr_index || origin.subaddr_index.major!==candidate.subaddr_index?.major ||
+       origin.subaddr_index.minor!==candidate.subaddr_index?.minor)return false;
+    return id(scan.images.get(origin.public_key)??'');
+  });
+}
+
 // A later tip could invalidate this observation. Repeat at both reviews.
 export function proposedLargest(asset:Asset,rows:readonly Pick<CoinOutput,'amount'>[]) {
   const incoming=toAtomic(asset,terms[asset].fund);

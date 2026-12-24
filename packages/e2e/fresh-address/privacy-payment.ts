@@ -113,7 +113,7 @@ export async function runPrivacyPayment(mode:Mode,hooks:Hooks){
     check(verify||(!existsSync(path+'.attempt')&&!existsSync(path+'.accepted')),'Attempt already recorded');
     const knownReceipt=async(s:Session,which:Leg,minor:number)=>{
       const saved=privateRead(base+'.'+which+'.accepted');
-      const scan=await s.scan(),history=await s.history();
+      const scan=await s.scan(),history=await s.history(verify?scan:undefined);
       const rows=scan.eligible.filter(o=>o.tx_hash&&o.subaddr_index?.major===0&&o.subaddr_index.minor===minor&&
         o.amount===String(toAtomic(asset,config[which]))&&tag(which,o.tx_hash,saved.fee,saved.wire,saved.spent)===saved.proof);
       const point=rows[0];
@@ -135,8 +135,8 @@ export async function runPrivacyPayment(mode:Mode,hooks:Hooks){
       await run(other,async s=>{
         await enter(s,asset);
         say('confirmed exact input consumption');
-        const scan=await s.scan(),history=await s.history(),receipt=privateRead(path+'.accepted');
-        const spent=history.filter((t:any)=>t.hash===txid).flatMap((t:any)=>t.spent_outputs);
+        const scan=await s.scan(),history=await s.history(scan),receipt=privateRead(path+'.accepted');
+        const spent=history.filter((t:any)=>t.hash===txid&&t.mempool===false&&t.height>0).flatMap((t:any)=>t.spent_outputs);
         check(spent.filter((o:any)=>o.subaddr_index?.major===0&&o.subaddr_index?.minor===index&&
           tag('spent',o.key_image,o.tx_pub_key,o.out_index)===receipt.spent).length===1&&
           !scan.eligible.some(o=>o.subaddr_index?.major===0&&o.subaddr_index.minor===index),'Missing exact sender debit');
