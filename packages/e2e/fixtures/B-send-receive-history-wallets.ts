@@ -400,14 +400,18 @@ interface OpenedProfile {
 
 async function launchProfile(profile: string, extensionDir: string, grinTip: ChainTip, name: WalletName): Promise<OpenedProfile> {
   privateDir(profile);
-  clearProfileLocks(profile);
+  // The private tip run can hold the only recoverable copy of a claim
+  // link. Let Chromium refuse an active/locked profile instead of forcing it.
+  const tip = process.env.E2E_TIP_MODE ? await import('../single-tip/network.js') : undefined;
+  if (!tip) clearProfileLocks(profile);
   const context = await chromium.launchPersistentContext(profile, {
     headless: !process.env.HEADED,
     channel: 'chromium',
     viewport: VIEWPORT,
     deviceScaleFactor: 2,
-    args: [`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`],
+    args: [`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`, ...(tip?.tipBrowserArgs ?? [])],
   });
+  await tip?.installTipNetwork(context);
   for (const host of EXPLORER_HOSTS) {
     await context.route(`https://${host}/**`, (route) =>
       route.fulfill({ contentType: 'text/html', body: EXPLORER_STUB(route.request().url()) }),
@@ -416,7 +420,7 @@ async function launchProfile(profile: string, extensionDir: string, grinTip: Cha
   context.on('response', (response) => grinTip.watch(response));
   // Request shapes and screen test ids for the private failure log; no values.
   watchContext(name, context);
-  const broadcasts = await BroadcastMonitor.attach(context, 'observe');
+  const broadcasts = await BroadcastMonitor.attach(context, tip ? 'block' : 'observe');
   let [worker] = context.serviceWorkers();
   if (!worker) worker = await context.waitForEvent('serviceworker', { timeout: 60_000 });
   const extensionId = new URL(worker.url()).host;
@@ -479,7 +483,11 @@ export const test = base.extend<{}, { live: LiveLane }>({
           const profile = join(profilesRoot, name);
           const markerFile = join(profilesRoot, `${name}.json`);
           let marker = readMarker(markerFile);
-          if (!marker) rmSync(profile, { recursive: true, force: true });
+          if (process.env.E2E_TIP_MODE && (!marker || !existsSync(profile)) &&
+              (process.env.E2E_TIP_MODE === 'resume-claim' || existsSync(profile) || existsSync(markerFile))) {
+            throw new Error('Tip profile or marker missing. Preserve the original run for recovery.');
+          }
+          if (!marker && !process.env.E2E_TIP_MODE) rmSync(profile, { recursive: true, force: true });
 
           let opened = await launchProfile(profile, extension.dir, grinTip, name);
           contexts.push(opened.context);
@@ -499,6 +507,9 @@ export const test = base.extend<{}, { live: LiveLane }>({
               profileId = marker!.profileId;
               progress(`${name}: reopened this run's profile and unlocked it; no restore spent`);
             } else {
+              if (marker && process.env.E2E_TIP_MODE) {
+                throw new Error('Retained tip profile did not reopen. No deletion or reimport attempted.');
+              }
               if (marker) {
                 progress(`${name}: this run's profile did not reopen; importing the wallet again`);
                 await opened.context.close().catch(() => {});

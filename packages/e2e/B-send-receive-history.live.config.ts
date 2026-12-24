@@ -51,7 +51,8 @@
 
 import { defineConfig } from '@playwright/test';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { compareInstalled } from "./single-tip/extension-tree.js";
+import { mkdtempSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -80,11 +81,22 @@ if (zip && !process.env.EXTENSION_DIST) {
   }
   // Unpacked fresh every run, from the bytes just verified.
   const dir = join(homedir(), 'Build', 'smirk-e2e', '.scratch', `B-extension-${expected.slice(0, 16)}`);
-  rmSync(dir, { recursive: true, force: true });
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
-  const unpacked = spawnSync('unzip', ['-q', resolve(zip), '-d', dir], { stdio: 'ignore' });
-  if (unpacked.status !== 0 || !existsSync(join(dir, 'manifest.json'))) throw new Error('could not unpack the extension zip');
+  if (process.env.E2E_TIP_MODE && existsSync(dir)) {
+    const reference = mkdtempSync(dir + '-verify-');
+    try {
+      const unpacked = spawnSync('unzip', ['-q', resolve(zip), '-d', reference], { stdio: 'ignore' });
+      if (unpacked.status !== 0 || !existsSync(join(reference, 'manifest.json'))) throw new Error('Cannot verify loaded extension');
+      compareInstalled(reference, dir);
+    } finally {
+      rmSync(reference, { recursive: true, force: true });
+    }
+  } else {
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+    const unpacked = spawnSync('unzip', ['-q', resolve(zip), '-d', dir], { stdio: 'ignore' });
+    if (unpacked.status !== 0 || !existsSync(join(dir, 'manifest.json'))) throw new Error('could not unpack the extension zip');
+  }
   process.env.EXTENSION_DIST = dir;
 }
 
