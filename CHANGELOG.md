@@ -1,6 +1,6 @@
 # Changelog
 
-> Status: stable · Updated 2026-12-13 · Applies to: Smirk client source
+> Status: stable · Updated 2026-12-24 · Applies to: Smirk client source
 
 All notable user-facing changes to Smirk Wallet.
 
@@ -13,7 +13,15 @@ the public wallet build.
 Backend changes that don't affect wallet behavior land separately in
 the public `smirk-backend-core` repo and aren't echoed here.
 
-## [Unreleased]
+## [0.3.7] - Candidate
+
+- Review saved WOW and XMR payments from the tip form. You can release an eligible unsigned reservation before starting a new tip. Signed payments stay protected.
+- Check the recipient, maximum fee and total debit before sending. Follow preparation and submission on screen. Home brings unfinished payments, tips and swaps together.
+- On compatible servers, request a new BTC or LTC address or a new XMR or WOW subaddress. Find earlier addresses in Receive. Labels stay on the device and the recovery phrase cannot restore them.
+- BasicSwap can use funds received at additional BTC and LTC addresses. Check the offer minimum and deadlines before trading. Desktop shows EigenSwap settlement progress and recovery steps.
+- Desktop users can opt in to local status sharing for monitoring. Locking the wallet stops sharing. The status file grants no spending access.
+
+## [0.3.6]
 
 - In Desktop, review a BTC-to-XMR EigenSwap over Tor. Check the maker, total Bitcoin cost, deposit and refund deadlines before confirming. Reopen a saved swap to follow settlement or check an uncertain lock.
 - Ethereum keeps the payment saved if the result or fee changes while you acknowledge it. Sending ETH, USDC, USDT or DAI requires a transfer-enabled server.
