@@ -21,5 +21,5 @@ docker build --iidfile "$work/image" .
 container=$(docker create --network none -i "$(cat "$work/image")")
 docker start -ai "$container" < "$reference"
 [[ "$(docker inspect -f '{{.State.ExitCode}}' "$container")" == 0 ]] || { echo 'Rebuild failed.' >&2; exit 1; }
-docker cp "$container:/home/ubuntu/firefox.zip" output/firefox.zip
+docker cp "$container:/opt/smirk-review/firefox.zip" output/firefox.zip
 sha256sum output/firefox.zip
