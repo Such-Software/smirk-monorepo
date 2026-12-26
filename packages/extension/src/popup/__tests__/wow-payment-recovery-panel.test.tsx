@@ -179,3 +179,39 @@ test('tip recovery never signs or relays a saved recipient, even when the transa
   await flush();
   assert.deepEqual(calls, ['check']);
 });
+
+for (const asset of ['xmr', 'wow'] as const) {
+  test(asset + ' failed read after release never claims success or repeats the action', async () => {
+    const interrupted = { ...row, kind: asset === 'xmr' ? 'OrdinaryXmr' : 'OrdinaryWow',
+      phase: 'PreparingStarted', feeAtomic: null, transaction32: null };
+    let reads = 0, actions = 0, released = 0;
+    const Panel = await panel(async () => {
+      if (++reads === 1) return [interrupted];
+      if (reads === 2) throw Error('storage unavailable after commit');
+      return [];
+    }, async (_wallet: unknown, item: unknown, action: string) => {
+      assert.equal(item, interrupted);
+      assert.equal(action, 'release');
+      actions++;
+      return null;
+    });
+    act(() => render(h(Panel, { wallet: {}, asset, onReleased: () => released++ }), root as unknown as Element));
+    await flush();
+    const check = () => click(byTestId(root, asset + '-recovery-read')!);
+    check();
+    await flush();
+    click(byTestId(root, asset + '-recovery-release')!);
+    await flush();
+    assert.equal(actions, 1);
+    assert.equal(released, 0);
+    assert.match(root.textContent, /recovery is unavailable/);
+    assert.doesNotMatch(root.textContent, /payment released/);
+    assert.equal(byTestId(root, asset + '-recovery-release'), null);
+    check();
+    await flush();
+    assert.equal(reads, 3);
+    assert.equal(actions, 1);
+    assert.equal(released, 0);
+    assert.match(root.textContent, /No ordinary .* payments were found/);
+  });
+}

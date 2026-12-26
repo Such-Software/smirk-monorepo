@@ -34,6 +34,7 @@ async function open(password: string, asset: NativePrivacyAsset, create: boolean
   }
   const model = chain(wallet, undefined, asset);
   let posts = 0;
+  let beforeRelay = 0;
   let drafts = 0;
   // Only the initial interruption can create a synthetic server draft.
   let initialTip = false;
@@ -125,6 +126,7 @@ async function open(password: string, asset: NativePrivacyAsset, create: boolean
           onSubmit={fields => dispatchSocialTip({ wallet, fields, senderUserId: 'fixture' })} />, container);
       },
       posts: () => posts,
+      beforeRelay: () => beforeRelay,
       start: async () => {
         const result = await send(wallet, {
           fromAssetId: asset,
@@ -133,6 +135,7 @@ async function open(password: string, asset: NativePrivacyAsset, create: boolean
           feeRateSatPerVb: 1,
           sweep: false,
           beforeBroadcast: async () => {
+            beforeRelay++;
             throw Error('Test stops before relay');
           },
         });

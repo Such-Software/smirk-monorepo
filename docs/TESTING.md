@@ -202,6 +202,9 @@ Live-network round-trips follow the procedure in `docs/SEND_FLOW.md`,
 
 ## Layer 3: end-to-end test matrix (pre-release)
 
+For 0.3.8 track each change against the [release scenarios](RELEASE-0.3.8-TESTS.md).
+Record the strongest result actually observed for each platform and asset.
+
 **Status: harness in place.** `packages/extension/` is the production
 extension and `packages/e2e/` the end-to-end harness, so this matrix
 runs before each public release.

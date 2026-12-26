@@ -26,10 +26,12 @@ the [private chains](../../docs/EIGENSWAP.md) separately.
 
 ## Previous release upgrade
 
-Run from a client checkout with the 0.3.5 commit available locally.
+Run from the candidate checkout with the old release commit available locally.
+Use the published Chrome ZIP for 0.3.5, 0.3.6 or 0.3.7 and a strictly newer
+candidate matching the checkout's extension manifest. For example
 
 ```sh
-node packages/e2e/scripts/privacy-unsigned.mjs --upgrade-from /path/to/smirk-wallet-chrome-v0.3.5.zip /path/to/unpacked-0.3.6
+node packages/e2e/scripts/privacy-unsigned.mjs --upgrade-from /path/to/smirk-wallet-chrome-v0.3.6.zip /path/to/unpacked-0.3.7
 ```
 
 The script checks the published ZIP digest and loads the matching historical
@@ -58,8 +60,13 @@ Each case uses a fresh Chromium profile and fictional outputs. A test bundle
 on an inert page writes a real encrypted reservation, stops at a specific
 checkpoint and checks that another send is blocked. After restarting Chromium,
 the packaged popup handles unlock, review, Cancel and Continue. Another restart
-must show an empty recovery list and reach fee review without submission.
-A signed control must remain protected and offer no release button.
+must show an empty recovery list. Cancel a new fee review, then interrupt
+again at the other checkpoint in the same profile. After the second release,
+the test bundle runs the checkout's send handler with the candidate WASM.
+A replacement must reach the pre-broadcast callback exactly once. The test
+stops there. After restart that signed payment must still block a new send
+and refuse release. A separate signed control checks the packaged popup
+never offers a release button. Neither case exercises live settlement.
 
 The test covers both coins with a normal reservation, an interruption before
 signing after reselecting the same endpoint, and a signed payment. It checks

@@ -367,9 +367,31 @@ test(closedFixture ? 'new ordinary producers stay closed before plan getters, cu
         await assert.rejects(gate.checkOrdinaryAvailability(admission),
           error => error instanceof WowLedgerRefusal && error.cause === 'ordinary_operation_unresolved');
         assert.deepEqual(gate.listOrdinaryRecovery(admission), [held], 'preflight must preserve the reservation');
+        const image = state.operations[0]!.plan.inputs[0]!.keyImage32;
+        assert.ok(admission.excludedKeyImages().has(image));
         await gate.releaseUnsignedOrdinary(admission, held!);
         await gate.checkOrdinaryAvailability(admission);
         assert.deepEqual(gate.listOrdinaryRecovery(admission), []);
+        await admission.close();
+        assert.equal(env.held(), 0);
+        // Reopen from encrypted storage. A stale UI must not be able to replay
+        // the release, and the original input must be selectable again.
+        const reopened = await owner.beginWowSpend(wallet);
+        try {
+          assert.deepEqual(gate.listOrdinaryRecovery(reopened), []);
+          assert.equal(reopened.excludedKeyImages().has(image), false);
+          await assert.rejects(gate.releaseUnsignedOrdinary(reopened, held!),
+            error => error instanceof WowLedgerRefusal && error.cause === 'ledger_snapshot_changed');
+          await assert.rejects(gate.checkOrdinaryAvailability(reopened),
+            error => error instanceof WowLedgerRefusal && error.cause === 'admission_revoked');
+        } finally { await reopened.close(); }
+        assert.equal(env.held(), 0);
+        const fresh = await owner.beginWowSpend(wallet);
+        try {
+          await gate.checkOrdinaryAvailability(fresh);
+          assert.equal(fresh.excludedKeyImages().has(image), false);
+        } finally { await fresh.close(); }
+        assert.equal(env.held(), 0);
         return;
       }
       for (const action of [() => gate.listOrdinaryRecovery(admission), () => gate.reserveOrdinary(admission, inaccessiblePlan), () => gate.resumeOrdinary(admission, h('operation')),
@@ -1409,6 +1431,7 @@ test('independent owners serialize privacy admission and reopen ordinary and swa
         return {...operation, id32:h(label), plan:selected, planDigest32:wowSpendPlanDigest(selected), kind:privacySpendKind(asset,role), ...(purpose ? {purpose} : {})};
       };
       const ordinary = row('ordinary reserved', 'Ordinary');
+      Object.assign(ordinary.authorityHistory[0]!, {url: api.getBaseUrl(), dialect: api.getWalletApiStyle()});
       const canceled = {...row('ordinary released', 'Ordinary'), phase:'ReleasedBeforePreparation' as const};
       const swap = row('first swap', 'Follower'), nextSwap = row('second swap', 'Follower');
       const recipe = new Uint8Array(32).fill(0x12), wire = new Uint8Array(32).fill(0x34);
@@ -1444,8 +1467,20 @@ test('independent owners serialize privacy admission and reopen ordinary and swa
       await first.close();
       first = undefined;
       const reopened = await secondOwner.beginPrivacySpend(reopenedWallet,asset);
-      try { assert.deepEqual(reopened.excludedKeyImages(),expected); }
-      finally { await reopened.close(); }
+      try {
+        assert.deepEqual(reopened.excludedKeyImages(), expected);
+        const gate = WalletKeystore.privacySpendGateFor(reopenedWallet, asset);
+        const [held] = gate.listOrdinaryRecovery(reopened);
+        assert.equal(held?.operation32, ordinary.id32);
+        await gate.releaseUnsignedOrdinary(reopened, held!);
+      } finally { await reopened.close(); }
+      // The original owner must see the other window's release. Neither
+      // pending swap can lose its own input, including the uncertain deposit.
+      first = await owner.beginPrivacySpend(wallet, asset);
+      assert.deepEqual(first.excludedKeyImages(), new Set([unknown, nextSwap].map(r => r.plan.inputs[0]!.keyImage32)));
+      const gate = WalletKeystore.privacySpendGateFor(wallet, asset);
+      assert.deepEqual(gate.listOrdinaryRecovery(first), []);
+      await gate.checkOrdinaryAvailability(first);
     } finally {
       waiting.abort();
       await first?.close();

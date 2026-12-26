@@ -21,12 +21,15 @@ if (upgrade && (!args[1] || args.length > 3)) {
 }
 const candidate = resolve((upgrade ? args[2] : args.find(arg => arg !== '--themes')) ||
   process.env.EXTENSION_DIST || join(root, 'packages/extension/dist'));
+const candidateVersion = JSON.parse(await readFile(join(root, 'packages/extension/manifest.json'), 'utf8')).version;
 const temp = await mkdtemp(join(tmpdir(), 'smirk-unsigned-'));
 const previous = join(temp, 'previous');
 const source = join(temp, 'source');
 const ext = upgrade ? join(temp, 'extension') : candidate;
 
 const baselines = new Map([
+  ['438f082c25a3800d329cfbc7446a57f628c8dcdd2047d82e061704aa9945fdaa',
+    {version: '0.3.7', source: '156788fbb7f76a4ff21d7a49292292593c65ede5'}],
   ['5be34861898791bc4a922613d30d3baf16744c340bfdafa4142c2e711feec0fb',
     {version: '0.3.5', source: '3242ae022d01121d869ec34e3f51a1e8260d04fa'}],
   ['3ff18b6da77e9571f3a6d9c2f57a77171e4e5273dba1bd81b5e056ec03e22672',
@@ -39,8 +42,12 @@ async function prepareUpgrade() {
   const zip = await readFile(resolve(args[1]));
   baseline = baselines.get(createHash('sha256').update(zip).digest('hex'));
   if (!baseline) {
-    console.error('Archive digest mismatch. Use the published Smirk 0.3.5 or 0.3.6 Chrome zip.');
+    console.error('Archive digest mismatch. Use the published Smirk 0.3.5, 0.3.6 or 0.3.7 Chrome zip.');
     throw Error('Unexpected baseline');
+  }
+  if (candidateVersion.localeCompare(baseline.version, 'en', { numeric: true }) <= 0) {
+    console.error('Upgrade requires a newer checkout and candidate than the interrupted release.');
+    throw Error('Expected a newer candidate');
   }
   await mkdir(source);
   const archive = execFileSync('git', ['archive', baseline.source,
@@ -193,14 +200,68 @@ async function exercise(asset, script, phase, reselect, initial = script, fromTi
     const id = new URL(worker.url()).host;
     originalId ??= id;
     assert.equal(id, originalId);
-    if (upgrade) {
-      assert.equal(await worker.evaluate(() => chrome.runtime.getManifest().version), create ? baseline.version : '0.3.6');
-    }
+    assert.equal(await worker.evaluate(() => chrome.runtime.getManifest().version),
+      upgrade && create ? baseline.version : candidateVersion);
     await p.evaluate(create ? initial : script);
     await p.evaluate(
       ([password, asset, create]) => window.openFixture(password, asset, create),
       [password, asset, create],
     );
+    return p;
+  }
+  async function reviewInPopup(p, phase, viaHome) {
+    await p.evaluate(() => window.probe.cache());
+    await p.goto(new URL('popup.html?ctx=tab', p.url()).href);
+    await p.getByTestId('lockscreen-password-input').fill(password);
+    await p.getByRole('button', { name: 'Unlock', exact: true }).click();
+    await p.getByTestId('lockscreen-password-input').waitFor({ state: 'hidden' });
+    if (viaHome && phase === 'Reserved') {
+      await p.getByTestId('nav-tab-home').click();
+      await p.getByTestId('nav-tab-home').click();
+      const panel = p.getByTestId('wallet-review');
+      await panel.locator('summary').click();
+      const entry = panel.getByTestId('review-' + asset);
+      await entry.getByText('Unsigned payment', {exact:false}).waitFor();
+      await entry.click();
+      console.log(asset, 'found unsigned reservation on Home after restart');
+    }
+    await p
+      .getByTestId(asset + '-payment-recovery')
+      .locator('summary')
+      .click();
+    await p.getByTestId(asset + '-recovery-read').click();
+    const release = p.getByTestId(asset + '-recovery-release');
+    if (phase === 'Signed') {
+      await p.getByTestId(asset + '-recovery-broadcast').waitFor();
+      assert.equal(await release.count(), 0);
+      assert.equal(relays, 0);
+      assert.equal(pageErrors, 0);
+      await ctx.close();
+      p = await open(false);
+      assert.deepEqual(await p.evaluate(() => window.probe.rows()), ['Signed']);
+      console.log(asset, 'signed payment retained');
+      return;
+    }
+    await release.click();
+    await p.getByTestId('action-dialog-cancel').click();
+    await p.getByTestId(asset + '-recovery-read').click();
+    await release.click();
+    await p.getByTestId('action-dialog-continue').click();
+    const status = p.getByTestId(asset + '-payment-recovery').getByRole('status');
+    await status.waitFor();
+    const acknowledged =
+      (await status.textContent()) === 'Unsigned ' + asset.toUpperCase() + ' payment released. Nothing was sent.';
+    const cleared = (await release.count()) === 0;
+    assert.equal(relays, 0);
+    assert.equal(pageErrors, 0);
+    await ctx.close();
+    p = await open(false);
+    assert.deepEqual(
+      await p.evaluate(() => window.probe.rows()),
+      [],
+      'Unsigned reservation remained after Continue and restart',
+    );
+    assert(acknowledged && cleared, 'The popup must confirm release and remove the saved row');
     return p;
   }
   try {
@@ -295,58 +356,8 @@ async function exercise(asset, script, phase, reselect, initial = script, fromTi
         return;
       }
     }
-    await p.evaluate(() => window.probe.cache());
-    await p.goto(new URL('popup.html?ctx=tab', p.url()).href);
-    await p.getByTestId('lockscreen-password-input').fill(password);
-    await p.getByRole('button', { name: 'Unlock', exact: true }).click();
-    await p.getByTestId('lockscreen-password-input').waitFor({ state: 'hidden' });
-    if (!upgrade && phase === 'Reserved') {
-      await p.getByTestId('nav-tab-home').click();
-      await p.getByTestId('nav-tab-home').click();
-      const panel = p.getByTestId('wallet-review');
-      await panel.locator('summary').click();
-      const entry = panel.getByTestId('review-' + asset);
-      await entry.getByText('Unsigned payment', {exact:false}).waitFor();
-      await entry.click();
-      console.log(asset, 'found unsigned reservation on Home after restart');
-    }
-    await p
-      .getByTestId(asset + '-payment-recovery')
-      .locator('summary')
-      .click();
-    await p.getByTestId(asset + '-recovery-read').click();
-    const release = p.getByTestId(asset + '-recovery-release');
-    if (phase === 'Signed') {
-      await p.getByTestId(asset + '-recovery-broadcast').waitFor();
-      assert.equal(await release.count(), 0);
-      assert.equal(relays, 0);
-      assert.equal(pageErrors, 0);
-      await ctx.close();
-      p = await open(false);
-      assert.deepEqual(await p.evaluate(() => window.probe.rows()), ['Signed']);
-      console.log(asset, 'signed payment retained');
-      return;
-    }
-    await release.click();
-    await p.getByTestId('action-dialog-cancel').click();
-    await p.getByTestId(asset + '-recovery-read').click();
-    await release.click();
-    await p.getByTestId('action-dialog-continue').click();
-    const status = p.getByTestId(asset + '-payment-recovery').getByRole('status');
-    await status.waitFor();
-    const acknowledged =
-      (await status.textContent()) === 'Unsigned ' + asset.toUpperCase() + ' payment released. Nothing was sent.';
-    const cleared = (await release.count()) === 0;
-    assert.equal(relays, 0);
-    assert.equal(pageErrors, 0);
-    await ctx.close();
-    p = await open(false);
-    assert.deepEqual(
-      await p.evaluate(() => window.probe.rows()),
-      [],
-      'Unsigned reservation remained after Continue and restart',
-    );
-    assert(acknowledged && cleared, 'The popup must confirm release and remove the saved row');
+    p = await reviewInPopup(p, phase, !upgrade);
+    if (phase === 'Signed') return;
     {
       await p.evaluate(() => window.probe.tip());
       await p.getByTestId('tip-amount-input').fill('1');
@@ -363,7 +374,39 @@ async function exercise(asset, script, phase, reselect, initial = script, fromTi
     assert.deepEqual(await p.evaluate(() => window.probe.rows()), []);
     assert.equal(relays, 0);
     assert.equal(pageErrors, 0);
-    console.log(asset, phase, 'released across restarts and next send ready');
+    // A second interruption in the same profile must not resurrect the first
+    // reservation or block the next signed payment. Reuse the same synthetic inputs.
+    const second = phase === 'Reserved' ? 'PreparingStarted' : 'Reserved';
+    await p.evaluate(next => {
+      window.interrupt = next;
+      window.pending = window.probe.start();
+    }, second);
+    await p.getByTestId('action-dialog-continue').click();
+    assert.equal(await p.evaluate(() => window.pending), 'stopped');
+    assert.deepEqual(await p.evaluate(() => window.probe.rows()), [second]);
+    assert.equal(await p.evaluate(() => window.probe.start()), 'blocked');
+    assert.equal(await p.evaluate(() => window.probe.posts()), 0);
+    await ctx.close();
+    p = await open(false);
+    assert.deepEqual(await p.evaluate(() => window.probe.rows()), [second]);
+    p = await reviewInPopup(p, second, true);
+    assert.equal(await p.evaluate(() => window.probe.beforeRelay()), 0);
+    await p.evaluate(() => { window.pending = window.probe.start(); });
+    await p.getByTestId('action-dialog-continue').click();
+    assert.equal(await p.evaluate(() => window.pending), 'stopped');
+    assert.deepEqual(await p.evaluate(() => window.probe.rows()), ['Signed']);
+    assert.equal(await p.evaluate(() => window.probe.start()), 'blocked');
+    assert.equal(await p.evaluate(() => window.probe.beforeRelay()), 1);
+    assert.equal(await p.evaluate(() => window.probe.posts()), 0);
+    await ctx.close();
+    p = await open(false);
+    assert.deepEqual(await p.evaluate(() => window.probe.rows()), ['Signed']);
+    assert.equal(await p.evaluate(() => window.probe.refused(false)), 'release_after_preparation');
+    assert.equal(await p.evaluate(() => window.probe.start()), 'blocked');
+    assert.equal(await p.evaluate(() => window.probe.posts()), 0);
+    assert.equal(relays, 0);
+    assert.equal(pageErrors, 0);
+    console.log(asset, phase, second, 'released twice, replacement signed and protected after restart, zero relays');
   } finally {
     await ctx?.close();
   }
