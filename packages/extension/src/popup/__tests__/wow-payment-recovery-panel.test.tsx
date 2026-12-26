@@ -17,7 +17,7 @@ async function panel(read:Function,action:Function,confirm:Function=async()=>tru
  const source=await readFile(new URL('../wow-payment-recovery-panel.tsx',import.meta.url),'utf8'),tree=ts.createSourceFile('panel.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  const fn=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='WowPaymentRecoveryPanel');assert.ok(fn);
  const code=ts.transpileModule(fn.getText(tree).replace(/^export /,'')+'\nreturn WowPaymentRecoveryPanel',{compilerOptions:{target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.React,jsxFactory:'h'}}).outputText;
- return new Function('h','useEffect','useRef','useState','formatAmountWithTicker','readWowRecovery','actOnWowRecovery','WowLedgerRefusal','confirmAction',code)(h,useEffect,useRef,useState,formatAmountWithTicker,read,action,WowLedgerRefusal,confirm);
+ return new Function('h','useEffect','useRef','useState','formatAmountWithTicker','readWowRecovery','actOnWowRecovery','WowLedgerRefusal','confirmAction','confirmUnsignedRelease',code)(h,useEffect,useRef,useState,formatAmountWithTicker,read,action,WowLedgerRefusal,confirm,confirm);
 }
 const row={operation32:'1'.repeat(64),planDigest32:'2'.repeat(64),kind:'OrdinaryWow',phase:'Signed',recipient:'WW',amountAtomic:'100000000000',maxFeeAtomic:'1000',feeAtomic:'500',transaction32:'3'.repeat(64),attempt:'none'};
 test('rendered panel reads only on gesture and requires a separate confirmation to submit',async()=>{
@@ -204,7 +204,7 @@ for (const asset of ['xmr', 'wow'] as const) {
     await flush();
     assert.equal(actions, 1);
     assert.equal(released, 0);
-    assert.match(root.textContent, /recovery is unavailable/);
+    assert.match(root.textContent, /Release status unknown. Check saved payments again/);
     assert.doesNotMatch(root.textContent, /payment released/);
     assert.equal(byTestId(root, asset + '-recovery-release'), null);
     check();
@@ -215,3 +215,35 @@ for (const asset of ['xmr', 'wow'] as const) {
     assert.match(root.textContent, /No ordinary .* payments were found/);
   });
 }
+
+test('hiding the popup during release asks for a fresh check and ignores late success', async () => {
+  let visibility!: () => void, done!: () => void, releases = 0, calls = 0;
+  Object.assign(miniDocument, { addEventListener(type: string, listener: () => void) {
+    if (type === 'visibilitychange') visibility = listener;
+  } });
+  const held = { ...row, phase: 'Reserved', feeAtomic: null, transaction32: null };
+  const Panel = await panel(async () => calls ? [] : [held], async () => {
+    calls++;
+    await new Promise<void>(resolve => { done = resolve; });
+    return null;
+  });
+  act(() => render(h(Panel, {wallet: {}, onReleased: () => releases++}), root as unknown as Element));
+  await flush();
+  click(byTestId(root, 'wow-recovery-read')!);
+  await flush();
+  click(byTestId(root, 'wow-recovery-release')!);
+  await flush();
+  assert.match(root.textContent, /Releasing/);
+  Object.assign(miniDocument, {visibilityState: 'hidden'});
+  visibility();
+  await flush();
+  Object.assign(miniDocument, {visibilityState: 'visible'});
+  done();
+  await flush();
+  assert.match(root.textContent, /Release status unknown. Check saved payments again/);
+  assert.equal(releases, 0);
+  click(byTestId(root, 'wow-recovery-read')!);
+  await flush();
+  assert.match(root.textContent, /No ordinary WOW payments/);
+  assert.equal(calls, 1);
+});

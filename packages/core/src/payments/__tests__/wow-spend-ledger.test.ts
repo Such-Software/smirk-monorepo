@@ -1442,7 +1442,19 @@ test('independent owners serialize privacy admission and reopen ordinary and swa
       const attempt = {id32:h('unknown deposit attempt'), wireDigest32:signed.signed!.wireDigest32, authority:signed.authorityHistory[0]!, state:'intent' as const};
       const unknown = settleWowBroadcastIntent(appendWowBroadcastIntent(signed,attempt),attempt.id32,'unknown');
       const codec = await owner.capturePrivacyLedgerCodec(wallet,asset);
-      const state = {...snapshot([ordinary,canceled,unknown,nextSwap]), ...(asset === 'xmr' ? {asset} : {}), namespace:codec.namespace};
+      // A previously acknowledged, observed payment is still history and
+      // its input stays excluded, even after another window releases a hold.
+      const paid = row('earlier payment', 'Ordinary');
+      const keyImages = [paid.plan.inputs[0]!.keyImage32];
+      const txid = h('earlier tx');
+      const earlier: WowSpendRecord = {
+        ...paid, phase: 'Signed', preparation: { ...preparation, keyImages },
+        signed: { ...signed.signed!, txid, attempts: [{
+          ...attempt, id32: h('earlier attempt'), authority: paid.authorityHistory[0]!, state: 'submitted',
+        }] },
+        observation: { kind: 'confirmed-own', transaction32: txid, sourceAnchor32: h('previous block'), keyImages },
+      };
+      const state = {...snapshot([earlier,ordinary,canceled,unknown,nextSwap]), ...(asset === 'xmr' ? {asset} : {}), namespace:codec.namespace};
       const conflict = {...nextSwap, plan:unknown.plan, planDigest32:unknown.planDigest32};
       assert.throws(() => codec.seal({...state, operations:[ordinary,canceled,unknown,conflict]}), /conflicting_holds/);
       assert.throws(() => codec.seal({...state, operations:[{...ordinary,plan:nextSwap.plan,planDigest32:nextSwap.planDigest32},canceled,unknown,nextSwap]}), /conflicting_holds/);
@@ -1451,7 +1463,7 @@ test('independent owners serialize privacy admission and reopen ordinary and swa
       const reopenedWallet = await secondOwner.unlock(password);
       assert.equal(reopenedWallet.fingerprint, wallet.fingerprint);
       first = await owner.beginPrivacySpend(wallet,asset);
-      const expected = new Set([ordinary,unknown,nextSwap].map(value => value.plan.inputs[0]!.keyImage32));
+      const expected = new Set([earlier,ordinary,unknown,nextSwap].map(value => value.plan.inputs[0]!.keyImage32));
       assert.deepEqual(first.excludedKeyImages(),expected);
       pending = secondOwner.beginPrivacySpend(reopenedWallet,asset,waiting.signal);
       void pending.catch(()=>{});
@@ -1470,16 +1482,23 @@ test('independent owners serialize privacy admission and reopen ordinary and swa
       try {
         assert.deepEqual(reopened.excludedKeyImages(), expected);
         const gate = WalletKeystore.privacySpendGateFor(reopenedWallet, asset);
-        const [held] = gate.listOrdinaryRecovery(reopened);
+        if (closedFixture) {
+          assert.throws(() => gate.listOrdinaryRecovery(reopened), /ordinary_operation_source_closed/);
+          assert.throws(() => gate.releaseUnsignedOrdinary(reopened, {} as never), /ordinary_operation_source_closed/);
+          assert.deepEqual(reopened.excludedKeyImages(), expected);
+          continue;
+        }
+        const held = gate.listOrdinaryRecovery(reopened).find(item => item.operation32 === ordinary.id32);
         assert.equal(held?.operation32, ordinary.id32);
         await gate.releaseUnsignedOrdinary(reopened, held!);
       } finally { await reopened.close(); }
       // The original owner must see the other window's release. Neither
       // pending swap can lose its own input, including the uncertain deposit.
       first = await owner.beginPrivacySpend(wallet, asset);
-      assert.deepEqual(first.excludedKeyImages(), new Set([unknown, nextSwap].map(r => r.plan.inputs[0]!.keyImage32)));
+      assert.deepEqual(first.excludedKeyImages(), new Set([earlier, unknown, nextSwap].map(r => r.plan.inputs[0]!.keyImage32)));
       const gate = WalletKeystore.privacySpendGateFor(wallet, asset);
-      assert.deepEqual(gate.listOrdinaryRecovery(first), []);
+      assert.deepEqual(gate.listOrdinaryRecovery(first).map(item => [item.operation32, item.attempt]),
+        [[earlier.id32, 'confirmed']]);
       await gate.checkOrdinaryAvailability(first);
     } finally {
       waiting.abort();
@@ -1520,4 +1539,40 @@ test('prior payment evidence reads in pairs, drains failures, and publishes no p
   assert.equal(calls,4);
   assert.equal(active,0);
   assert.equal(session.confirmedOrdinary.size,0);
+});
+
+test('accepted ordinary history needs no repeat inclusion reads while unknown sends still require new evidence', async () => {
+  const reads: string[] = [];
+  let found = true;
+  const refresh = await c1Private('refreshObservedOrdinary', {
+    observeOrdinaryInclusion: async (_session: unknown, row: WowSpendRecord) => {
+      reads.push(row.id32);
+      return found ? {} : null;
+    },
+  });
+  const check = await c1Private('assertNoUnresolvedOrdinary', { fail: (reason: string) => { throw Error(reason); } });
+  for (const asset of ['wow', 'xmr'] as const) {
+    const payment = (id: number, state: 'submitted' | 'unknown') => ({
+      ...record(), id32: h(asset + id), kind: privacySpendKind(asset, 'Ordinary'),
+      plan: { ...plan(), asset }, phase: 'Signed', observation: { kind: 'confirmed-own' },
+      signed: { attempts: [{ state }] },
+    });
+    const accepted = Array.from({length: 20}, (_, i) => payment(i, 'submitted'));
+    const retry = { ...payment(20, 'unknown'), retry: { state: 'submitted' } };
+    const uncertain = payment(21, 'unknown');
+    const session = { current() {}, confirmedOrdinary: new Set<string>(),
+      snapshot: { operations: [...accepted, retry, uncertain] } };
+    reads.length = 0;
+    found = true;
+    await refresh(session);
+    assert.equal(reads.length, 1);
+    assert.equal(reads[0], uncertain.id32);
+    check(session);
+    // The last positive observation is no authority to clear a later send.
+    found = false;
+    await refresh(session);
+    assert.deepEqual(reads, [uncertain.id32, uncertain.id32]);
+    assert.throws(() => check(session), /ordinary_operation_unresolved/);
+    assert.equal(session.confirmedOrdinary.size, 0);
+  }
 });

@@ -35,6 +35,8 @@ async function open(password: string, asset: NativePrivacyAsset, create: boolean
   const model = chain(wallet, undefined, asset);
   let posts = 0;
   let beforeRelay = 0;
+  let acceptHistory = false;
+  let simulatedSubmissions = 0;
   let drafts = 0;
   // Only the initial interruption can create a synthetic server draft.
   let initialTip = false;
@@ -62,7 +64,10 @@ async function open(password: string, asset: NativePrivacyAsset, create: boolean
       value = { asset, outputs: model.outputs, per_byte_fee: 1, fee_mask: 1, fork_version: 16 };
     else if (path === 'random_outs') value = { asset, amount_outs: [{ amount: '0', outputs: model.decoys }] };
     else if (path === 'address_txs') value = { asset, transactions: [] };
-    else {
+    else if (path === 'submit_tx' && acceptHistory && !simulatedSubmissions && typeof body.tx_hex === 'string' && body.tx_hex.length) {
+      simulatedSubmissions++;
+      value = { ok: true };
+    } else {
       posts++;
       throw Error('Submission forbidden');
     }
@@ -125,6 +130,20 @@ async function open(password: string, asset: NativePrivacyAsset, create: boolean
           renderPaymentRecovery={coin => <WowPaymentRecoveryPanel wallet={wallet} asset={coin} tipReview />}
           onSubmit={fields => dispatchSocialTip({ wallet, fields, senderUserId: 'fixture' })} />, container);
       },
+      // Only the first, fictional prior payment may receive a local acknowledgment.
+      // The fetch fixture above never forwards any request to a server.
+      async priorPayment() {
+        acceptHistory = true;
+        try {
+          const result = await send(wallet, {
+            fromAssetId: asset, amountAtomic: 2000000n, toAddress: wallet.addresses[asset],
+            feeRateSatPerVb: 1, sweep: false,
+          });
+          return result.ok && simulatedSubmissions === 1;
+        } finally { acceptHistory = false; }
+      },
+      states: async () => (await readWowRecovery(wallet, new AbortController().signal, 0, asset))
+        .map(row => row.phase + '/' + row.attempt),
       posts: () => posts,
       beforeRelay: () => beforeRelay,
       start: async () => {

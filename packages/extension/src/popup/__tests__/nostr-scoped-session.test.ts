@@ -9,7 +9,7 @@ import {
   setActiveIdentity, verifyNostrEventId, type UnlockedWallet,
 } from '@smirk/core';
 import {
-  loadVault, saveVault, vaultCrypto, getActiveNostrIdentityFromWallet,
+  loadVault, saveVault, vaultCrypto, getActiveNostrIdentityFromWallet, readIdentityPicker,
   resolveNostrIdentityForOrigin, exportVaultBackup, restoreVaultBackup,
 } from '../nostr-vault';
 import { deriveAppEncKeyWithUnlocked, openAppSealWithUnlocked, signNostrEventWith } from '../../dapp-popup/signers';
@@ -81,4 +81,33 @@ test('restored app keys open reference sealed boxes without the recovery phrase'
   const opened = openAppSealWithUnlocked(wallet, origin, envelope, context);
   assert.equal(Buffer.from(opened, 'base64').toString(), plaintext);
   assert.throws(() => openAppSealWithUnlocked(wallet, origin, envelope, 'other-context'));
+});
+
+test('a late identity lookup after lock reports unavailable when the account key has been cleared', async () => {
+  const { wallet } = session();
+  wallet.keys.nostr.privateKey.fill(0);
+  wallet.keys.nostr.publicKey.fill(0);
+  const retired = { fingerprint: wallet.fingerprint, keys: wallet.keys } as UnlockedWallet;
+  const result = await getActiveNostrIdentityFromWallet(retired);
+  assert.equal(result.identity, null);
+  assert.equal(result.needsUnlock, true);
+});
+
+test('picker uses public identity data and never substitutes the primary for a missing selection', async () => {
+  const { mnemonic, wallet } = session();
+  const pub = wallet.keys.nostr.publicKey;
+  const primary = deriveNostrIdentity(mnemonic, 0);
+  const initial = await readIdentityPicker(wallet.fingerprint, pub);
+  assert.equal(initial?.active, primary.pubkeyHex);
+  assert.equal(initial?.identities[0]?.npub, primary.npub);
+  assert.equal(await readIdentityPicker(wallet.fingerprint, new Uint8Array(32)), null);
+  const burner = addBurnerIdentity(await loadVault(mnemonic), vaultCrypto(mnemonic).encrypt);
+  await saveVault(mnemonic, setActiveIdentity(burner.vault, burner.identity.pubkeyHex));
+  const selected = await readIdentityPicker(wallet.fingerprint, undefined);
+  assert.equal(selected?.active, burner.identity.pubkeyHex);
+  assert.equal(selected?.identities.length, 2);
+  assert.ok(selected?.identities.every(row => Object.keys(row).every(key =>
+    ['pubkeyHex', 'npub', 'source', 'label'].includes(key))));
+  await saveVault(mnemonic, { ...burner.vault, active: 'missing' });
+  assert.equal(await readIdentityPicker(wallet.fingerprint, pub), null);
 });

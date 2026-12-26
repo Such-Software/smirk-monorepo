@@ -17,6 +17,7 @@ import {
   encrypt as cryptoEncrypt,
   decrypt as cryptoDecrypt,
   computeSeedFingerprint,
+  encodeNpub,
   initIdentityVault,
   resolveActiveIdentity,
   activeStored,
@@ -278,25 +279,31 @@ export interface PickerIdentityLite {
   source: 'derived' | 'burner' | 'imported';
 }
 
-/** List this wallet's Nostr identities for a picker (works on a warm resume: reads
- *  the unencrypted vault metadata by fingerprint). Falls back to just the default
- *  account-0 identity when no vault exists yet. */
+/** Read the roster and selection together. Rendering a picker never needs a
+ * signing key, and a missing selection must not impersonate account zero. */
+export async function readIdentityPicker(
+  fingerprint: string, publicKey: Uint8Array | undefined,
+): Promise<{ identities: PickerIdentityLite[]; active: string } | null> {
+  if (!fingerprint) return null;
+  const raw = await storage.get(VAULT_PREFIX + fingerprint);
+  if (raw != null) {
+    if (!looksLikeVault(raw) || !activeStored(raw)) return null;
+    return {
+      active: raw.active,
+      identities: raw.identities.map(({ pubkeyHex, npub, label, source }) => ({
+        pubkeyHex, npub, ...(label ? { label } : {}), source,
+      })),
+    };
+  }
+  if (publicKey?.length !== 32 || !publicKey.some(byte => byte !== 0)) return null;
+  const pubkeyHex = bytesToHex(publicKey);
+  return { active: pubkeyHex, identities: [{ pubkeyHex, npub: encodeNpub(publicKey), source: 'derived' }] };
+}
+
 export async function listNostrIdentitiesForPicker(
   wallet: UnlockedWallet,
 ): Promise<PickerIdentityLite[]> {
-  const vault = wallet.fingerprint ? await loadVaultByFingerprint(wallet.fingerprint) : null;
-  if (vault?.identities?.length) {
-    return vault.identities.map((i) => ({
-      pubkeyHex: i.pubkeyHex,
-      npub: i.npub,
-      ...(i.label ? { label: i.label } : {}),
-      source: i.source,
-    }));
-  }
-  const res = await getActiveNostrIdentityFromWallet(wallet);
-  return res.identity
-    ? [{ pubkeyHex: res.identity.pubkeyHex, npub: res.identity.npub, source: 'derived' }]
-    : [];
+  return (await readIdentityPicker(wallet.fingerprint, wallet.keys?.nostr?.publicKey))?.identities ?? [];
 }
 
 /** Result of resolving the active Nostr identity from a (possibly warm-resumed)
@@ -332,17 +339,17 @@ export async function getActiveNostrIdentityFromWallet(
       // fall through to the cached-key path below
     }
   }
-  // Compatibility fallback: account 0 is available directly in wallet.keys.
-  const account0 = wallet.keys?.nostr
-    ? nostrIdentityFromPrivkey(wallet.keys.nostr.privateKey)
-    : null;
+  // Resolve the active pointer before touching any compatibility key.
   const vault = wallet.fingerprint ? await loadVaultByFingerprint(wallet.fingerprint) : null;
   const active = vault ? activeStored(vault) : undefined;
   if (vault && !active) return { identity: null, needsUnlock: true };
   // No vault yet, or the active identity IS the default account-0 → the cached key
   // is exactly right and warm-resume-safe.
   if (!active || (active.source === 'derived' && (active.account ?? 0) === 0)) {
-    return { identity: account0, needsUnlock: account0 === null };
+    const key = wallet.keys?.nostr?.privateKey;
+    // Lock can wipe the wallet during the vault read.
+    if (!key || !key.some(byte => byte !== 0)) return { identity: null, needsUnlock: true };
+    return { identity: nostrIdentityFromPrivkey(key), needsUnlock: false };
   }
   // Active is a non-default identity (burner / imported / derived-N). Try the
   // session-cached active key first (so it survives a warm resume too); otherwise do

@@ -59,7 +59,7 @@ runs this regression before the backend suite.
 Each case uses a fresh Chromium profile and fictional outputs. A test bundle
 on an inert page writes a real encrypted reservation, stops at a specific
 checkpoint and checks that another send is blocked. After restarting Chromium,
-the packaged popup handles unlock, review, Cancel and Continue. Another restart
+the packaged popup handles unlock, review, cancellation and release. Another restart
 must show an empty recovery list. Cancel a new fee review, then interrupt
 again at the other checkpoint in the same profile. After the second release,
 the test bundle runs the checkout's send handler with the candidate WASM.
@@ -67,6 +67,21 @@ A replacement must reach the pre-broadcast callback exactly once. The test
 stops there. After restart that signed payment must still block a new send
 and refuse release. A separate signed control checks the packaged popup
 never offers a release button. Neither case exercises live settlement.
+
+For each coin, the clean-profile run also simulates one earlier successful
+submission entirely in memory. It closes the popup before consenting to a
+second payment's release and checks that both records survive. Three manual
+lock cycles must clear the session, hide the payment controls, and restore
+the identity header after unlock. The fixture supplies a new mock sign-in
+after each lock. Close again immediately after approving release. On restart
+the hold must be gone or still block duplicate sends until explicitly released.
+The earlier receipt must survive and the next replacement must sign once.
+The receipt simulates submission only. The separate core tests cover
+previously observed blocks.
+
+The tip fixture opens the “Release hold” dialog with the candidate CSS. It
+checks the dialog and controls across eight window sizes in each theme
+before testing cancellation and explicit release.
 
 The test covers both coins with a normal reservation, an interruption before
 signing after reselecting the same endpoint, and a signed payment. It checks

@@ -144,8 +144,11 @@ async function checkTipBounds(page) {
         window.probe.theme(id);
         const panel = document.querySelector('[data-testid="tip-payment-review"]');
         await document.fonts.ready;
+        const dialog = document.querySelector('[data-testid="action-dialog"]');
+        if (!dialog || dialog.scrollWidth > dialog.clientWidth + 1 ||
+          dialog.getBoundingClientRect().height > innerHeight) return false;
         return panel.scrollWidth <= panel.clientWidth + 1 &&
-          [...panel.querySelectorAll('button,summary')].every(el => {
+          [...panel.querySelectorAll('button,summary'), ...dialog.querySelectorAll('button')].every(el => {
             const rect = el.getBoundingClientRect();
             return rect.left >= 0 && rect.right <= innerWidth + 1 && rect.height >= 44;
           });
@@ -194,7 +197,10 @@ async function exercise(asset, script, phase, reselect, initial = script, fromTi
       return route.abort();
     });
     const p = await ctx.newPage();
-    p.on('pageerror', () => pageErrors++);
+    p.on('pageerror', error => {
+      pageErrors++;
+      console.error(asset, phase, 'page error at', failureSite(error) ?? 'unknown');
+    });
     p.setDefaultTimeout(12000);
     await p.goto(new URL('manifest.json', worker.url()).href);
     const id = new URL(worker.url()).host;
@@ -209,13 +215,13 @@ async function exercise(asset, script, phase, reselect, initial = script, fromTi
     );
     return p;
   }
-  async function reviewInPopup(p, phase, viaHome) {
-    await p.evaluate(() => window.probe.cache());
-    await p.goto(new URL('popup.html?ctx=tab', p.url()).href);
+  async function unlock(p) {
     await p.getByTestId('lockscreen-password-input').fill(password);
     await p.getByRole('button', { name: 'Unlock', exact: true }).click();
     await p.getByTestId('lockscreen-password-input').waitFor({ state: 'hidden' });
-    if (viaHome && phase === 'Reserved') {
+  }
+  async function openReview(p, viaHome) {
+    if (viaHome) {
       await p.getByTestId('nav-tab-home').click();
       await p.getByTestId('nav-tab-home').click();
       const panel = p.getByTestId('wallet-review');
@@ -223,14 +229,20 @@ async function exercise(asset, script, phase, reselect, initial = script, fromTi
       const entry = panel.getByTestId('review-' + asset);
       await entry.getByText('Unsigned payment', {exact:false}).waitFor();
       await entry.click();
-      console.log(asset, 'found unsigned reservation on Home after restart');
+      console.log(asset, 'found unsigned reservation on Home');
     }
     await p
       .getByTestId(asset + '-payment-recovery')
       .locator('summary')
       .click();
     await p.getByTestId(asset + '-recovery-read').click();
-    const release = p.getByTestId(asset + '-recovery-release');
+    return p.getByTestId(asset + '-recovery-release');
+  }
+  async function reviewInPopup(p, phase, viaHome) {
+    await p.evaluate(() => window.probe.cache());
+    await p.goto(new URL('popup.html?ctx=tab', p.url()).href);
+    await unlock(p);
+    const release = await openReview(p, viaHome && phase === 'Reserved');
     if (phase === 'Signed') {
       await p.getByTestId(asset + '-recovery-broadcast').waitFor();
       assert.equal(await release.count(), 0);
@@ -266,6 +278,105 @@ async function exercise(asset, script, phase, reselect, initial = script, fromTi
   }
   try {
     let p = await open(true);
+    if (phase === 'history') {
+      await p.evaluate(() => { window.pending = window.probe.priorPayment(); });
+      await p.getByTestId('action-dialog-continue').click();
+      assert.equal(await p.evaluate(() => window.pending), true);
+      const prior = ['Signed/submitted'];
+      const held = [...prior, 'PreparingStarted/none'];
+      const states = () => p.evaluate(() => window.probe.states());
+      assert.deepEqual(await states(), prior);
+      await p.evaluate(() => {
+        window.interrupt = 'PreparingStarted';
+        window.pending = window.probe.start();
+      });
+      await p.getByTestId('action-dialog-continue').click();
+      assert.equal(await p.evaluate(() => window.pending), 'stopped');
+      assert.deepEqual(await states(), held);
+      assert.equal(await p.evaluate(() => window.probe.posts()), 0);
+      console.log(asset, 'interrupted with a prior locally acknowledged payment');
+
+      // Closing the popup before consent must leave both operations intact.
+      await p.evaluate(() => window.probe.cache());
+      await p.goto(new URL('popup.html?ctx=popup', p.url()).href);
+      await unlock(p);
+      await (await openReview(p, true)).click();
+      await p.getByTestId('action-dialog-continue').waitFor();
+      await p.close();
+      await ctx.close();
+      p = await open(false);
+      assert.deepEqual(await states(), held);
+      assert.equal(await p.evaluate(() => window.probe.start()), 'blocked');
+      assert.equal(await p.evaluate(() => window.probe.posts()), 0);
+
+      // Reopen the payment, lock with the saved records visible, then unlock.
+      await p.evaluate(() => window.probe.cache());
+      await p.goto(new URL('popup.html?ctx=popup', p.url()).href);
+      await unlock(p);
+      for (let cycle = 0; cycle < 3; cycle++) {
+        const heldRelease = await openReview(p, true);
+        await heldRelease.waitFor();
+        // Lock retires the sign-in. Simulate a fresh server session without
+        // exporting any wallet data or retaining a token across the lock.
+        await p.evaluate(async () => {
+          const key = 'smirk_bootstrap_cache_v1';
+          const { fingerprint, backendUrl, bootstrap: { userId } } = (await chrome.storage.session.get(key))[key];
+          window.mockSignIn = async () => {
+            if ((await chrome.storage.session.get(key))[key]) throw Error('Lock retained the sign-in');
+            await chrome.storage.session.set({ [key]: {
+              fingerprint, backendUrl, accessToken: crypto.randomUUID(),
+              bootstrap: { userId, isNew: false }, cachedAt: Date.now(),
+            } });
+          };
+        });
+        await p.getByRole('button', {name: 'Lock wallet', exact: true}).click();
+        await p.getByTestId('lockscreen-password-input').waitFor();
+        assert.equal(await heldRelease.count(), 0);
+        await p.evaluate(() => window.mockSignIn());
+        await unlock(p);
+        await p.getByTestId('header-identity-switcher').waitFor();
+      }
+      const release = await openReview(p, true);
+      await release.click();
+      await p.getByTestId('action-dialog-continue').click();
+      // Close before waiting for the result. Either the write committed, or
+      // the original unsigned hold must still be recoverable. Never auto-send.
+      await p.close();
+      await ctx.close();
+      p = await open(false);
+      const afterClose = await states();
+      if (afterClose.length === held.length) {
+        assert.deepEqual(afterClose, held);
+        assert.equal(await p.evaluate(() => window.probe.start()), 'blocked');
+        assert.equal(await p.evaluate(() => window.probe.posts()), 0);
+        await p.evaluate(() => window.probe.cache());
+        await p.goto(new URL('popup.html?ctx=popup', p.url()).href);
+        await unlock(p);
+        const retryRelease = await openReview(p, true);
+        await retryRelease.click();
+        await p.getByTestId('action-dialog-continue').click();
+        await p.getByText(/payment released. Nothing was sent/).waitFor();
+        assert.equal(await retryRelease.count(), 0);
+        await ctx.close();
+        p = await open(false);
+        console.log(asset, 'close after consent retained the hold, explicit release succeeded');
+      } else {
+        assert.deepEqual(afterClose, prior);
+        console.log(asset, 'release committed before popup closed');
+      }
+      assert.deepEqual(await states(), prior);
+      await p.evaluate(() => { window.pending = window.probe.start(); });
+      await p.getByTestId('action-dialog-continue').click();
+      assert.equal(await p.evaluate(() => window.pending), 'stopped');
+      assert.equal(await p.evaluate(() => window.probe.beforeRelay()), 1);
+      assert.deepEqual(await states(), [...prior, 'Signed/none']);
+      assert.equal(await p.evaluate(() => window.probe.start()), 'blocked');
+      assert.equal(await p.evaluate(() => window.probe.posts()), 0);
+      assert.equal(pageErrors, 0);
+      assert.equal(relays, 0);
+      console.log(asset, 'history preserved through popup close and wallet lock, replacement signed once');
+      return;
+    }
     if (phase === 'themes') {
       await p.evaluate(() => window.probe.cache());
       await p.goto(new URL('popup.html?ctx=popup', p.url()).href);
@@ -332,9 +443,10 @@ async function exercise(asset, script, phase, reselect, initial = script, fromTi
         const css = (await readFile(join(candidate, 'popup.html'), 'utf8')).match(/href="(\/assets\/popup-[^"]+\.css)"/);
         assert(css);
         await p.addStyleTag({url: new URL(css[1], p.url()).href});
-        await checkTipBounds(p);
         const release = p.getByTestId(asset + '-recovery-release');
         await release.click();
+        await p.getByRole('button', { name: 'Release hold' }).waitFor();
+        await checkTipBounds(p);
         await p.getByTestId('action-dialog-cancel').click();
         assert.deepEqual(await p.evaluate(() => window.probe.rows()), ['Reserved']);
         await release.click();
@@ -417,6 +529,7 @@ try {
   const initial = upgrade ? await bundle(source, previous) : script;
   if (process.argv.includes('--themes')) await exercise('xmr', script, 'themes', false);
   else for (const asset of ['wow', 'xmr']) {
+    if (!upgrade) await exercise(asset, script, 'history', false);
     if (!upgrade) await exercise(asset, script, 'Reserved', false, initial, true);
     await exercise(asset, script, 'PreparingStarted', true, initial);
     await exercise(asset, script, 'Reserved', false, initial);

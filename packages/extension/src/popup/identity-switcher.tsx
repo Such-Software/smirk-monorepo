@@ -3,10 +3,9 @@ import { api, setActiveIdentity, nostrKeySource, type UnlockedWallet } from '@sm
 import { IdentityPicker, useRoute, type PickerIdentity } from '@smirk/ui';
 import { bytesToHex } from './format';
 import { nip05HomeDomain } from './nip05';
-import { storage } from './singletons';
+import { storage, walletKeystore } from './singletons';
 import {
-  listNostrIdentitiesForPicker,
-  getActiveNostrIdentityFromWallet,
+  readIdentityPicker,
   loadVault,
   saveVault,
   refreshActiveNostrKeyCache,
@@ -79,18 +78,21 @@ export function HeaderIdentitySwitcher({ wallet }: { wallet: UnlockedWallet }) {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const [list, active] = await Promise.all([
-        listNostrIdentitiesForPicker(wallet),
-        getActiveNostrIdentityFromWallet(wallet),
-      ]);
-      if (cancelled) return;
-      setIdentities(list);
-      setActivePubkey(active.identity?.pubkeyHex ?? list[0]?.pubkeyHex ?? '');
-    })();
+      const signal = walletKeystore.captureSessionSignal(wallet);
+      const picker = await readIdentityPicker(wallet.fingerprint, wallet.keys?.nostr?.publicKey);
+      if (cancelled || signal.aborted) return;
+      setIdentities(picker?.identities ?? []);
+      setActivePubkey(picker?.active ?? '');
+    })().catch(() => {
+      if (!cancelled) {
+        setIdentities([]);
+        setActivePubkey('');
+      }
+    });
     return () => {
       cancelled = true;
     };
-  }, [wallet.mnemonic, wallet.fingerprint]);
+  }, [wallet]);
 
   // Resolve the handle + the identity that owns it. A backend read, independent of
   // the seed, so it populates on a warm resume too.

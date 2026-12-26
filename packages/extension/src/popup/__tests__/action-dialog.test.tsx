@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import { readdir, readFile } from 'node:fs/promises';
 import ts from 'typescript';
 import assert from 'node:assert/strict';
-import { confirmAction, confirmPaymentFee, showMessage, useActionDialogScope } from '../action-dialog';
+import { confirmAction, confirmPaymentFee, confirmUnsignedRelease, showMessage, useActionDialogScope } from '../action-dialog';
 import { h, render } from 'preact';
 import { act } from 'preact/test-utils';
 import { miniDocument, buttonsByText, byTestId, click } from '../../../../ui/src/components/__tests__/mini-dom';
@@ -90,4 +90,20 @@ test('shared popup UI uses in-app consent rather than unsupported native dialog 
   }
  }
  await walk(root);assert.deepEqual(violations,[],'desktop popup consent must render an explicit app dialog');
+});
+
+test('unsigned release names the hold and explains when to close the window', async () => {
+  const f = fixture();
+  try {
+    const details = '1 XMR to syntheticRecipient\nMaximum fee: 0.00007 XMR';
+    const controller = new AbortController();
+    const pending = confirmUnsignedRelease(details, controller.signal);
+    const button = byTestId(f.body, 'action-dialog-continue')!;
+    assert.equal(button.textContent, 'Release hold');
+    assert.equal(document.activeElement, byTestId(f.body, 'action-dialog-cancel'));
+    assert.ok(f.body.textContent.includes(details));
+    assert.match(f.body.textContent, /Nothing will be sent. Keep this window open/);
+    controller.abort();
+    assert.equal(await pending, false);
+  } finally { f.close(); }
 });

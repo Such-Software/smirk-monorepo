@@ -886,8 +886,15 @@ async function makeOrdinaryHistorySpace(session: OperationSession): Promise<void
 async function refreshObservedOrdinary(session: OperationSession): Promise<void> {
   session.current();
   session.confirmedOrdinary.clear();
-  const rows = session.snapshot.operations.filter(row =>
-    row.kind !== privacySpendKind(row.plan.asset, 'Follower') && row.phase === 'Signed' && row.observation);
+  const rows = session.snapshot.operations.filter(row => {
+    if (row.kind === privacySpendKind(row.plan.asset, 'Follower') || row.phase !== 'Signed' || !row.observation) return false;
+    // Admission already accepts a submitted ordinary payment. Rechecking its
+    // own inclusion cannot change that decision. Keep its inputs excluded and
+    // leave explicit status checks and archival evidence reads independent.
+    if (row.kind === privacySpendKind(row.plan.asset, 'Ordinary') && row.observation.kind === 'confirmed-own'
+      && (row.signed?.attempts.some(attempt => attempt.state === 'submitted') || row.retry?.state === 'submitted')) return false;
+    return true;
+  });
   // Independent evidence reads only. Bound response memory, drain both owners
   // on failure and never reuse observations across admissions.
   const verified: string[] = [];
