@@ -48,6 +48,15 @@ Set `EXTENSION_DIST` to check an unpacked release. The test opens a disposable
 wallet at 380 × 600, selects each registered theme, checks Home and Settings
 for overflow and visits every Settings panel, including Connection options.
 
+## Onboarding on an unreliable connection
+
+Run `npm run test:onboarding-policy -w @smirk/e2e` against a built Chrome
+extension. Set `EXTENSION_DIST` to an unpacked candidate to test that build.
+The offline test delays the first response, simulates DNS failure, HTTP 503,
+a timeout and an invalid policy, then succeeds after one manual retry. Only
+anonymous reads of the selected server's capabilities are permitted. The
+test stops before entering recovery words. It cannot diagnose an ISP block.
+
 ## Interrupted XMR and WOW payments
 
 Run `npm run test:privacy-release -w @smirk/e2e` against a built Chrome

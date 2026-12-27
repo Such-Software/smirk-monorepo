@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { COMMUNITY_SERVERS } from '../server-directory';
 import { advanceBackendGeneration, backendScope } from '../backend-generation';
-import { currentOnboardingBackend, resolveOnboardingBackend, selectOnboardingBackend, readOnboardingCapabilities, onboardingRestorePolicy, createOnboardingWorkGuard, assertOnboardingWorkScope, retainOnboardingInvoice, onboardingSelectionFailure, onboardingImportPolicy } from '../onboarding-backend';
+import { currentOnboardingBackend, resolveOnboardingBackend, selectOnboardingBackend, usableOnboardingPolicy, readOnboardingCapabilities, onboardingRestorePolicy, createOnboardingWorkGuard, assertOnboardingWorkScope, retainOnboardingInvoice, onboardingSelectionFailure, onboardingImportPolicy } from '../onboarding-backend';
 
 const DEFAULT = 'https://default.example/api/v1';
 const OTHER = 'https://community.example/api/v1';
@@ -217,4 +217,21 @@ test('narrow Grin retained-origin capability enables resume without enabling cus
     features: { grin_retained_origin_v2: true }, restore: { policy: 'bounded', max_depth_days: 365 } } as unknown as import('@smirk/core').BackendCapabilities);
   assert.equal(policy.planningSupported, false);
   assert.notEqual(policy.assets.find(asset => asset.asset === 'grin')?.resumeSupported, false);
+});
+
+
+test('sign-up ignores portal pages, partial gates and malformed chains while allowing legacy servers', () => {
+  const valid = (value: unknown) => usableOnboardingPolicy(value as Parameters<typeof usableOnboardingPolicy>[0]);
+  const chains = { btc: { enabled: true } };
+  const gate = { invite_required: true, payment_required: false };
+  for (const value of [undefined, null, '<html>', {}, { chains: [] }, { chains: {} },
+    { chains: { btc: null } }, { chains, registration: null },
+    { chains, registration: { invite_required: false } },
+    { chains, registration: { ...gate, payment_required: 'false' } },
+    { chains, registration: { ...gate, registration_mode: 'bogus' } }]) {
+    assert.equal(valid(value), false);
+  }
+  assert.equal(valid({ chains }), true);
+  assert.equal(valid({ chains, registration: gate }), true);
+  assert.equal(valid({ chains, registration: { ...gate, payment_required: true, registration_mode: 'any' } }), true);
 });

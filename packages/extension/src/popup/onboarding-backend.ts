@@ -83,6 +83,17 @@ export async function readOnboardingCapabilities<T>(
   return active() && scope.current() ? { stale: false, response } : { stale: true };
 }
 
+/** A captive portal or partial response must never open registration.
+ * Older servers omit registration entirely and still describe their chains. */
+export function usableOnboardingPolicy(data: BackendCapabilities | undefined): data is BackendCapabilities {
+  if (!data?.chains || typeof data.chains !== 'object' || Array.isArray(data.chains)
+    || !Object.values(data.chains).some(chain => typeof chain?.enabled === 'boolean')) return false;
+  const reg = data.registration;
+  return reg === undefined || (!!reg && typeof reg.invite_required === 'boolean'
+    && typeof reg.payment_required === 'boolean'
+    && (reg.registration_mode === undefined || reg.registration_mode === 'all' || reg.registration_mode === 'any'));
+}
+
 export function onboardingRestorePolicy(
   current: BackendCurrent | undefined, scope: BackendScope, policy: string | undefined,
 ): BackendCurrent | undefined {

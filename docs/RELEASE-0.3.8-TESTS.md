@@ -20,6 +20,7 @@ Chrome ZIP. Set CANDIDATE and PREVIOUS_ZIP to their absolute paths.
 set -e
 (cd packages/core && node --test --import tsx --import ./src/__tests__/setup.mjs src/payments/__tests__/wow-*.test.ts)
 (cd packages/extension && node --test --import tsx --import ./src/popup/__tests__/browser-platform-loader.mjs src/popup/__tests__/wow-payment-recovery*.test.ts* src/popup/__tests__/tip-backup-funding-guard.test.ts src/popup/__tests__/nostr-scoped-session.test.ts src/popup/__tests__/action-dialog.test.tsx)
+EXTENSION_DIST="${CANDIDATE:?}" npm run test:onboarding-policy -w @smirk/e2e
 node packages/e2e/scripts/privacy-unsigned.mjs "${CANDIDATE:?}"
 node packages/e2e/scripts/privacy-unsigned.mjs --upgrade-from "${PREVIOUS_ZIP:?}" "$CANDIDATE"
 ```

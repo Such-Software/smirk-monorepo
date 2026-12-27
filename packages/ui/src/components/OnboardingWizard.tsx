@@ -171,16 +171,9 @@ export interface OnboardingWizardProps {
    * legacy behavior for hosts that don't gate on capabilities.
    */
   registrationResolved?: boolean;
-  /**
-   * Ask the host to re-run the capabilities read that sets
-   * `registrationResolved`.
-   *
-   * Without it the fail-closed branch below is a dead end: it tells the user to
-   * check their connection and try again, but pressing the button again only
-   * re-reads the same unresolved prop. The host's read is an effect keyed on
-   * onboarding state, none of which changes here, so nothing ever retries and
-   * the wallet cannot be created until the popup is reopened.
-   */
+  /** Pending reads and backoff are distinct from a completed failure. */
+  registrationChecking?: boolean;
+  /** Retry the selected server without submitting the password. */
   onRetryRegistration?: () => void;
   /**
    * Pay-to-register callbacks, required only when `registration` can reach the
@@ -330,22 +323,18 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
     }
   };
 
+  // Block import before collecting words. Create can finish backing up
+  // locally while the host checks the server, but never register early.
+  const policyNotice = props.registrationResolved === false ? (
+    <ServerCheck checking={!!props.registrationChecking}
+      url={props.backendPicker?.current?.url ?? props.backendPicker?.defaultUrl}
+      retry={props.onRetryRegistration} />
+  ) : null;
+
   // After the password, route by the backend's registration policy. Free (or an
   // absent policy) registers immediately; a gate routes to its step first.
   const handleSubmit = async (mnemonic: string, password: string, isImport: boolean) => {
-    // Fail closed: when the caller gates on a capabilities read that has NOT
-    // resolved, do not default to the free path: a gated backend would get a
-    // committed keystore that can never finish registering. Make the user retry
-    // instead of bricking the wallet. `undefined` keeps the legacy behavior.
-    if (props.registrationResolved === false) {
-      setError(
-        "Couldn't reach the backend to check its sign-up requirements. Check your connection and try again.",
-      );
-      // Actually retry it. The message is only honest if pressing the button
-      // re-runs the read; the host re-resolves and the next press proceeds.
-      props.onRetryRegistration?.();
-      return;
-    }
+    if (props.registrationResolved === false) return;
     const kind = props.registration?.kind ?? 'free';
     // A seed already registered on THIS backend bypasses gates server-side, so
     // skip the gate UI (a re-import has no invite / needs no payment). Only
@@ -449,6 +438,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
 
       {step.kind === 'import-warning' && (
         <ImportWarning
+          policyNotice={policyNotice}
           policy={props.restorePolicy}
           onContinue={() => setStep({ kind: 'import' })}
           onBack={() => setStep({ kind: 'welcome' })}
@@ -476,6 +466,7 @@ export function OnboardingWizard(props: OnboardingWizardProps) {
 
       {step.kind === 'password' && (
         <SetPassword
+          policyNotice={policyNotice}
           {...(error ? { error } : {})}
           isImport={step.isImport}
           onSubmit={(pw) => void handleSubmit(step.mnemonic, pw, step.isImport)}
@@ -1127,12 +1118,32 @@ function ImportMnemonic({
   );
 }
 
+function ServerCheck({ checking, url, retry }: {
+  checking: boolean;
+  url: string | undefined;
+  retry: (() => void) | undefined;
+}) {
+  let server = 'the selected server';
+  if (url) {
+    try { server = new URL(url).host || server; } catch { /* Never echo an invalid URL. */ }
+  }
+  return <div data-testid="onboarding-policy" style={{ overflowWrap: 'anywhere' }}>
+    <p role={checking ? 'status' : 'alert'} style={{ ...bodyTextStyle, marginBottom: 12 }}>
+      {checking ? `Checking sign-up requirements on ${server}…`
+        : `Couldn’t verify sign-up requirements on ${server}. Check your connection and retry.`}
+    </p>
+    {!checking && retry && <Button testid="onboarding-retry-policy" onClick={retry}>Retry server check</Button>}
+  </div>;
+}
+
 function SetPassword({
+  policyNotice,
   onSubmit,
   onBack,
   error,
   isImport,
 }: {
+  policyNotice: ComponentChildren;
   onSubmit: (password: string) => void;
   onBack: () => void;
   error?: string;
@@ -1144,6 +1155,7 @@ function SetPassword({
 
   const minLen = 8;
   const handleSubmit = () => {
+    if (policyNotice) return;
     if (pw1.length < minLen) {
       setLocalError(`Password must be at least ${minLen} characters.`);
       return;
@@ -1186,16 +1198,18 @@ function SetPassword({
         />
       </div>
       {(localError || error) && <FieldError>{localError ?? error}</FieldError>}
-      <Button onClick={handleSubmit} testid="onboarding-set-password-submit">{isImport ? 'Import wallet' : 'Create wallet'}</Button>
+      {policyNotice ?? <Button onClick={handleSubmit} testid="onboarding-set-password-submit">{isImport ? 'Import wallet' : 'Create wallet'}</Button>}
     </div>
   );
 }
 
 function ImportWarning({
+  policyNotice,
   policy,
   onContinue,
   onBack,
 }: {
+  policyNotice: ComponentChildren;
   policy: ImportRestorePolicy | undefined;
   onContinue: () => void;
   onBack: () => void;
@@ -1210,7 +1224,7 @@ function ImportWarning({
         padding: '12px 14px', marginBottom: 12, borderRadius: 'var(--smirk-radius, 8px)',
         border: '1px solid var(--smirk-border)', background: 'var(--smirk-bg-elevated)',
       }}>
-        <ImportRestoreSummary policy={policy} />
+        {policyNotice ?? <ImportRestoreSummary policy={policy} />}
       </div>
       <details style={{ marginBottom: 16, fontSize: 12, lineHeight: 1.5, color: 'var(--smirk-fg-muted)' }}>
         <summary style={{ cursor: 'pointer' }}>Importing from another wallet</summary>
@@ -1220,7 +1234,7 @@ function ImportWarning({
           and make sure the scan covers when you first received funds.
         </p>
       </details>
-      <Button onClick={onContinue} testid="onboarding-import-warning-continue">Continue</Button>
+      {!policyNotice && <Button onClick={onContinue} testid="onboarding-import-warning-continue">Continue</Button>}
     </div>
   );
 }

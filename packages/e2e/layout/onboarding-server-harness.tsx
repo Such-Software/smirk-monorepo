@@ -19,6 +19,12 @@ function Harness() {
   const [current, setCurrent] = useState<BackendCurrent>({ url: DEFAULT, isDefault: true });
   const [resolved, setResolved] = useState(!params.has('unresolved'));
   const [selectionError, setSelectionError] = useState<string | undefined>(params.has('unresolved') ? 'Saved server settings could not be read.' : undefined);
+  const [checking, setChecking] = useState(false);
+  const policy = params.has('policy-failure') ? {
+    registrationResolved: false,
+    registrationChecking: checking,
+    onRetryRegistration: () => { window.__onboardingActions.push('retry'); setChecking(true); },
+  } : {};
   const probe = async (url: string) => {
     const result = await connectBackend(url);
     if (!result.ok || !result.apiStyle) return { ok: false, error: result.error };
@@ -33,11 +39,13 @@ function Harness() {
   };
   if (params.has('phrase')) return <WalletGateLayout><OnboardingWizard
     extensionWelcome
+    {...policy}
     generateMnemonic={length => Array(length).fill('practice').join(' ')}
     isValidMnemonic={isValidMnemonic}
     onComplete={async () => { throw Error('No live wallet in layout tests.'); }}
   /></WalletGateLayout>;
   return <OnboardingWizard
+    {...policy}
     generateMnemonic={() => { throw new Error('Mnemonic generation is outside this fundless harness.'); }}
     isValidMnemonic={() => false}
     onComplete={async () => { throw new Error('Wallet creation is outside this fundless harness.'); }}

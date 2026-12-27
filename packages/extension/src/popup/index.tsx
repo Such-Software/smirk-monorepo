@@ -161,6 +161,7 @@ import {
   onboardingSelectionFailure,
   selectOnboardingBackend,
   readOnboardingCapabilities,
+  usableOnboardingPolicy,
   onboardingRestorePolicy,
   onboardingImportPolicy,
   createOnboardingWorkGuard,
@@ -766,10 +767,7 @@ function App() {
   // onboarding gate router (free / invite / payment / choose / sequential). Null
   // until fetched or when not onboarding; the wizard treats absent as `free`.
   const [regPlan, setRegPlan] = useState<OnboardingRegistration | null>(null);
-  // Whether the capabilities read that produces `regPlan` has actually resolved.
-  // The wizard fails closed while this is false rather than defaulting to the
-  // free path on a gated backend.
-  const [regResolved, setRegResolved] = useState(false);
+  const [regStatus, setRegStatus] = useState<'checking' | 'failed' | 'ready'>('checking');
   // True once the user has pressed Create or Import. Gates the /capabilities
   // read so a cold launch touches no network. See `onBegin` on OnboardingWizard.
   const [onboardingBegun, setOnboardingBegun] = useState(false);
@@ -1332,31 +1330,26 @@ function App() {
     // Deferring to the first real action is what keeps a cold launch at zero
     // network contact (see the `first-launch-exposure` spec).
     //
-    // Fail-closed is unaffected: the wizard still blocks on `regResolved` before
-    // committing a keystore, so a gated backend cannot be bypassed. Only the
-    // START of the read moved, not the gate.
     if (!onboardingConnectionReady || !onboardingBegun || !backendSelectionResolved) return;
     const scope = backendScope(api);
     let stale = false;
-    setRegResolved(false);
+    setRegStatus('checking');
     const load = async () => {
-      // Retry a transient capabilities failure rather than falling through to the
-      // free path: an unresolved read must leave `regResolved` false so the wizard
-      // fails closed instead of committing a keystore we can't register on a
-      // gated backend. A non-2xx (r.error) is a failed attempt, not "open".
+      // Remain in the checking state throughout backoff. A manual retry
+      // becomes available only after the selected server exhausts this run.
       for (let attempt = 0; attempt < 4 && !stale && scope.current(); attempt++) {
         try {
           const read = await readOnboardingCapabilities(scope, () => api.getCapabilities(), () => !stale);
           if (read.stale) return;
           const r = read.response;
-          if (!r.error && r.data) {
+          if (!r.error && usableOnboardingPolicy(r.data)) {
             const plan = planRegistration(r.data.registration);
             setRegPlan({
               kind: plan.kind,
               methods: plan.methods,
               ...(plan.price ? { price: plan.price } : {}),
             });
-            setRegResolved(true);
+            setRegStatus('ready');
             setOnboardingCapabilities(r.data);
             setOnboardingBackend((current) => onboardingRestorePolicy(current, scope, r.data?.restore?.policy));
             return;
@@ -1368,8 +1361,7 @@ function App() {
           await new Promise((res) => setTimeout(res, 800 * (attempt + 1)));
         }
       }
-      // Persistent failure: regResolved stays false, so the wizard blocks the
-      // password step with a retry instead of defaulting to free.
+      if (!stale && scope.current()) setRegStatus('failed');
     };
     void load();
     return () => {
@@ -2502,7 +2494,7 @@ function App() {
                   advanceBackendGeneration();
                   setRegPlan(null);
                   setOnboardingCapabilities(undefined);
-                  setRegResolved(false);
+                  setRegStatus('checking');
                   setOnboardingBegun(false);
                   setCapsRetryNonce((nonce) => nonce + 1);
                 },
@@ -2523,7 +2515,7 @@ function App() {
             advanceBackendGeneration();
             setRegPlan(null);
             setOnboardingCapabilities(undefined);
-            setRegResolved(false);
+            setRegStatus('checking');
             setOnboardingBegun(false);
             setBackendSelectionResolved(false);
             setSelectionRetryNonce((nonce) => nonce + 1);
@@ -2533,8 +2525,13 @@ function App() {
         }}
         {...(regPlan ? { registration: regPlan } : {})}
         {...(onboardingCapabilities ? { restorePolicy: onboardingImportPolicy(onboardingCapabilities) } : {})}
-        registrationResolved={regResolved}
-        onRetryRegistration={() => setCapsRetryNonce((n) => n + 1)}
+        registrationResolved={regStatus === 'ready'}
+        registrationChecking={regStatus === 'checking'}
+        onRetryRegistration={() => {
+          if (regStatus !== 'failed') return;
+          setRegStatus('checking');
+          setCapsRetryNonce((n) => n + 1);
+        }}
         payment={{
           // Create the wallet (once) + mint an invoice bound to its BTC key.
           // The SAME wallet + invoice are read back by `poll`.

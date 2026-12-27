@@ -50,7 +50,12 @@ async function enterRestoreReview(startup: StartupPrivacyBrowser, caps: object, 
     const summary = caps === legacy ? 'import-restore-policy-legacy-warning' : 'import-policy-wow';
     await expect(page.getByTestId(summary)).toBeVisible();
   } else {
-    await expect(page.getByTestId('import-restore-policy-pending')).toBeVisible();
+    const notice = page.getByTestId('onboarding-policy');
+    await expect(notice.getByRole('status')).toContainText('127.0.0.1:18443');
+    await expect(page.getByTestId('onboarding-retry-policy')).toHaveCount(0);
+    await expect(notice.getByRole('alert')).toContainText('127.0.0.1:18443');
+    await assertNoWallet(startup, capabilitiesIntercepts, expectedRequests);
+    return { page, capabilitiesIntercepts };
   }
   await page.getByTestId('onboarding-import-warning-continue').click();
   // Published zero-entropy checksum vector, not an owner phrase. Only the
@@ -102,17 +107,17 @@ test('packaged legacy policy blocks custom heights and unverified Grin resume', 
 
 test('packaged unavailable policy stays closed before any wallet creation', async ({ startup }) => {
   const { page, capabilitiesIntercepts } = await enterRestoreReview(startup, { error: 'offline public fixture' }, 503);
-  await expect(page.getByTestId('import-restore-retry-policy')).toBeVisible();
-  await expect(page.getByTestId('import-restore-retry-policy')).toBeEnabled();
-  await expect(page.locator('[data-testid^="restore-mode-"]')).toHaveCount(0);
-  await expect(page.getByTestId('import-restore-continue')).toBeDisabled();
-  await assertNoWallet(startup, capabilitiesIntercepts, 4);
-  // The largest scheduled onboarding retry delay is 2400ms. Observe a longer
-  // quiet window after the fourth refusal, with the same finite permit.
+  const assertClosed = async () => {
+    await expect(page.getByTestId('onboarding-retry-policy')).toBeVisible();
+    await expect(page.getByTestId('onboarding-retry-policy')).toBeEnabled();
+    await expect(page.getByTestId('onboarding-import-warning-continue')).toHaveCount(0);
+    await expect(page.getByTestId('onboarding-import-word-0')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="restore-mode-"]')).toHaveCount(0);
+    await expect(page.getByTestId('import-restore-continue')).toHaveCount(0);
+    await assertNoWallet(startup, capabilitiesIntercepts, 4);
+  };
+  await assertClosed();
+  // Wait longer than the longest automatic retry delay (2400 ms).
   await page.waitForTimeout(3000);
-  await expect(page.getByTestId('import-restore-retry-policy')).toBeVisible();
-  await expect(page.getByTestId('import-restore-retry-policy')).toBeEnabled();
-  await expect(page.locator('[data-testid^="restore-mode-"]')).toHaveCount(0);
-  await expect(page.getByTestId('import-restore-continue')).toBeDisabled();
-  await assertNoWallet(startup, capabilitiesIntercepts, 4);
+  await assertClosed();
 });

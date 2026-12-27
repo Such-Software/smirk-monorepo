@@ -163,6 +163,26 @@ registerWalletGateCases();
 registerNativeThemeCases();
 
 for (const viewport of [{width: 320, height: 560}, {width: 380, height: 600}, {width: 1018, height: 723}]) {
+  atViewport(viewport, `import checks the selected server before words at ${viewport.width}px`, async ({ page }) => {
+    const requests = await open(page, '?policy-failure');
+    await chooseCommunity(page);
+    await page.getByTestId('backend-connect-btn').click();
+    await page.getByTestId('backend-use-btn').click();
+    await page.getByTestId('onboarding-import-btn').click();
+    const notice = page.getByTestId('onboarding-policy');
+    await expect(notice.getByRole('alert')).toContainText('api.moon.vote');
+    await expect(page.getByTestId('onboarding-import-warning-continue')).toHaveCount(0);
+    await expect(page.getByTestId('onboarding-import-word-0')).toHaveCount(0);
+    const retry = page.getByTestId('onboarding-retry-policy');
+    await expect(retry).toBeInViewport();
+    await retry.click();
+    await expect(notice.getByRole('status')).toContainText('api.moon.vote');
+    await expect(retry).toHaveCount(0);
+    expect(await notice.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    expect(requests).toEqual([`GET ${COMMUNITY}/capabilities`]);
+    expect(await page.evaluate(() => window.__onboardingActions)).toEqual([`use:${COMMUNITY}`, `begin:${COMMUNITY}`, 'retry']);
+  });
+
   atViewport(viewport, `phrase sizes fit at ${viewport.width}px`, async ({page}) => {
     const start = () => page.goto(pathToFileURL(pageFile).href + '?phrase');
     const fits = async () => {
@@ -171,7 +191,7 @@ for (const viewport of [{width: 320, height: 560}, {width: 380, height: 600}, {w
       ]);
       expect.soft(overflow).toEqual([0, 0]);
     };
-    await start();
+    await page.goto(pathToFileURL(pageFile).href + '?phrase&policy-failure');
     const size = page.getByTestId('phrase-size');
     await expect(size).toHaveValue('12');
     await size.selectOption('24');
@@ -202,6 +222,20 @@ for (const viewport of [{width: 320, height: 560}, {width: 380, height: 600}, {w
     });
     await page.getByTestId('onboarding-create-continue').click();
     await expect(page.getByTestId('onboarding-password-input')).toBeVisible();
+
+    // An unresolved registration gate cannot submit, including via Enter.
+    const password = page.getByTestId('onboarding-password-input');
+    const confirm = page.getByTestId('onboarding-password-confirm-input');
+    await password.fill('test-only');
+    await confirm.fill('test-only');
+    await confirm.press('Enter');
+    await expect(page.getByTestId('onboarding-set-password-submit')).toHaveCount(0);
+    await expect(page.getByTestId('onboarding-retry-policy')).toBeVisible();
+    await page.getByTestId('onboarding-retry-policy').click();
+    await confirm.press('Enter');
+    await expect(page.getByTestId('onboarding-policy').getByRole('status')).toBeVisible();
+    await expect(password).toHaveValue('test-only');
+    expect(await page.evaluate(() => window.__onboardingActions)).toEqual(['retry']);
 
     // Public all-zero BIP39 test vectors. No mnemonic leaves the browser.
     for (const length of [12, 24]) {
