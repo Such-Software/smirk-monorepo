@@ -51,6 +51,35 @@ draft request for a stable handle. The fixture rejects that draft before
 funding. On an admitted BasicSwap build, run the script again with
 `--native-funding` to check the restored BTC and LTC funding previews separately.
 
+## Tip settlement and sender recovery
+
+Set `SMIRK_EIGEN_REGTEST_BITCOIND` and `SMIRK_REGTEST_LITECOIND` to
+absolute paths to trusted local Bitcoin Core and Litecoin Core daemons.
+The tests start disposable regtest nodes with peer connections disabled.
+Use the built wallet WASM and Node 24. From the repository root run
+
+```sh
+set -e
+export SMIRK_EIGEN_REGTEST_BITCOIND="${SMIRK_EIGEN_REGTEST_BITCOIND:?Bitcoin Core path required}"
+export SMIRK_REGTEST_LITECOIND="${SMIRK_REGTEST_LITECOIND:?Litecoin Core path required}"
+npm test -w @smirk/extension
+```
+
+Check both person-tip scenarios for each node and the four Bitcoin swap
+tests. A run without the corresponding binary skips those cases.
+
+- The sender funds one tip. An unrelated acknowledgement prompts another
+  attempt to attach the same transaction. The recipient opens the encrypted
+  delivery after a relay replay. Check mined sender change, spent tip, net
+  recipient credit and one sweep after a lost receipt and wallet relock.
+- With the relay offline, verify one sender recovery from the local backup
+  after relock. Repeating recovery must produce no second broadcast.
+
+These tests use real wallet signing and local nodes with simulated operator
+APIs, relay, storage and fee approval. The Grin check verifies a signed WASM
+output locally. XMR and WOW tests simulate the scanner, proof and signer.
+Keep installed-client and live operator checks separate.
+
 ## Coverage by feature
 
 | Area | Unit and integration checks | End-to-end evidence for each shipping platform |

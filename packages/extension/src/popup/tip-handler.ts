@@ -80,54 +80,30 @@ import { wasmAgeSealer } from './tip-age-sealer';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
 
 /**
- * Retry `api.attachSocialTipFunding` with exponential backoff.
- * Critical: the on-chain broadcast has already happened by the time
- * we call this, so a transient network glitch on the attach
- * round-trip would otherwise orphan the funding from the backend's
- * view (tip stays as draft with no `funding_txid`, doesn't appear
- * in Sent Tips). Server-side dedupes on `(tip_id, funding_txid)` so
- * retries are safe to issue.
- *
- * Three attempts at 1s, 3s, 9s: total worst-case ~13s before surfacing
- * to the user. If all attempts fail the on-chain funds are still
- * recoverable: the local backup carries the tip key so the user can
- * clawback via the on-chain sweep path, but the tip won't appear in
- * Sent Tips until the attach eventually succeeds.
+ * After broadcast retry only the original idempotent (tip, transaction)
+ * pair. An acknowledgement for another draft cannot authorize delivery.
+ * If the session changes, keep the backup for recovery on the original server.
  */
 async function attachFundingWithRetry(
   tipId: string,
   txid: string,
-  binding?: { readonly signal: AbortSignal; current(): void },
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const delays = [1_000, 3_000, 9_000];
-  let lastErr: string | undefined;
-  for (let attempt = 0; attempt < delays.length; attempt++) {
-    if (attempt > 0) {
-      await new Promise((resolve) => setTimeout(resolve, delays[attempt - 1]!));
-    }
+  binding: { readonly signal: AbortSignal; current(): void },
+): Promise<boolean> {
+  for (const delay of [0, 1_000, 3_000]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     try {
-      binding?.current();
-      const r = binding
-        ? await api.attachSocialTipFunding(tipId, txid, { signal: binding.signal, assertCurrent: binding.current, timeoutMs: 10_000, maxResponseBytes: 16_384 })
-        : await api.attachSocialTipFunding(tipId, txid);
-      binding?.current();
-      if (!r.error && r.data && (!binding || (r.data.tip_id === tipId &&
-          (r.data.status === 'pending_confirmation' || r.data.status === 'pending')))) return { ok: true };
-      lastErr = r.error ?? 'unknown';
-      console.warn(
-        `[tip] attach_funding attempt ${attempt + 1}/${delays.length} failed: ${lastErr}`,
-      );
-    } catch (e) {
-      lastErr = e instanceof Error ? e.message : String(e);
-      console.warn(
-        `[tip] attach_funding attempt ${attempt + 1}/${delays.length} threw: ${lastErr}`,
-      );
+      binding.current();
+      const response = await api.attachSocialTipFunding(tipId, txid, {
+        signal: binding.signal, assertCurrent: binding.current, timeoutMs: 10_000, maxResponseBytes: 16_384,
+      });
+      binding.current();
+      if (!response.error && response.data?.tip_id === tipId &&
+          (response.data.status === 'pending_confirmation' || response.data.status === 'pending')) return true;
+    } catch {
+      try { binding.current(); } catch { return false; }
     }
   }
-  return {
-    ok: false,
-    error: lastErr ?? 'attach_funding failed after retries',
-  };
+  return false;
 }
 
 /** Broadcast metadata the shell needs to record a `pendingOutgoing`
@@ -263,6 +239,9 @@ async function createBtcLtcTip(
   onBroadcast?: (e: TipBroadcastEvent) => void | Promise<void>,
 ): Promise<TipSubmitOutcome> {
   const asset = fields.assetId as 'btc' | 'ltc';
+  const signal = walletKeystore.captureSessionSignal(wallet);
+  const scope = captureSendFeeScope(wallet, asset, signal);
+  const backendUrl = api.getBaseUrl();
 
   // 1. Resolve the recipient's key FOR THIS ASSET if the tip is targeted.
   // Previously this was always the BTC key, whatever was being sent.
@@ -293,6 +272,7 @@ async function createBtcLtcTip(
   //    recover. The draft sits server-side and can be cancelled
   //    explicitly via `api.cancelSocialTip(tip_id)` (we do that on
   //    broadcast failure below).
+  scope.current();
   const draft = await api.createSocialTip({
     ...(fields.isPublic ? {} : { platform: fields.platform, username: fields.username }),
     asset,
@@ -304,6 +284,7 @@ async function createBtcLtcTip(
     // NO funding_txid: backend creates status='draft'.
     sender_anonymous: fields.senderAnonymous,
   });
+  scope.current();
   if (draft.error || !draft.data) {
     return {
       ok: false,
@@ -334,7 +315,9 @@ async function createBtcLtcTip(
   // A fee-estimate outage must not strand the tip: fall back to a safe floored
   // rate instead of aborting (and orphaning the draft). Fund safety is intact
   // either way, since the tx is built + broadcast below only after this resolves.
+  scope.current();
   const feeRates = await chainProviders.utxo(asset).estimateFee();
+  scope.current();
   const estimatedNormal =
     !feeRates.error && feeRates.data?.model === 'rate-estimate' ? feeRates.data.normal : null;
   const feeRateSatPerVb = resolveFeeRateOrFallback(estimatedNormal);
@@ -342,7 +325,6 @@ async function createBtcLtcTip(
   // A candidate survives an interrupted relay call. Only a known
   // pre-submission failure is safe to cancel and re-arm.
   let candidate: string | undefined;
-  const backendUrl = api.getBaseUrl();
   const uncertain = (): TipSubmitOutcome => ({ ok: false, recoveryTipId: tipId,
     error: 'Funding could not be confirmed. Review this tip in Sent Tips before making another payment.' });
   let sendResult: Awaited<ReturnType<typeof send>>;
@@ -354,9 +336,10 @@ async function createBtcLtcTip(
       feeRateSatPerVb,
       sweep: false,
       beforeBroadcast: async txid => {
-        if (api.getBaseUrl() !== backendUrl) throw new Error('The tip server changed before submission.');
+        scope.current();
         await recordTipFundingCandidate(backup, txid, backendUrl);
         candidate = txid;
+        scope.current();
       },
     });
   } catch (error) {
@@ -365,10 +348,12 @@ async function createBtcLtcTip(
   }
   if (!sendResult.ok) {
     if (candidate || sendResult.submissionUnknown) return uncertain();
+    scope.current();
     await api.cancelSocialTip(tipId).catch(() => undefined);
     return { ok: false, error: sendResult.error };
   }
-  if (!candidate || candidate !== sendResult.txid || api.getBaseUrl() !== backendUrl) return uncertain();
+  if (!candidate || candidate !== sendResult.txid) return uncertain();
+  try { scope.current(); } catch { return uncertain(); }
 
   // 6a. Fire onBroadcast so the shell records a pendingOutgoing entry
   //     BEFORE we try to attach-funding. Even if attach-funding fails,
@@ -393,8 +378,8 @@ async function createBtcLtcTip(
   //    network errors here recover automatically via the retry
   //    helper. If all retries fail the funds are on-chain and the
   //    key is in the local backup, so the user clawback path is available.
-  const attach = await attachFundingWithRetry(tipId, sendResult.txid).catch(() => null);
-  if (!attach?.ok) return uncertain();
+  const attached = await attachFundingWithRetry(tipId, sendResult.txid, { current: scope.current, signal });
+  if (!attached) return uncertain();
 
   return {
     ok: true,
@@ -698,8 +683,7 @@ async function createXmrWowTip(
   }
 
   // 7. Retry only the attachment of the same tip and signed transaction.
-  const attach = await attachment;
-  if (!attach.ok) {
+  if (!await attachment) {
     return {
       ok: false,
       recoveryTipId: tipId,

@@ -656,13 +656,13 @@ export async function claimPublicTip(
     };
   }
 
-  // Echo asset id + amount on the success result so the calling
-  // screen can render "Claimed N BTC" without a second tip lookup.
+  // The public record describes the funded tip. Only the sweep knows
+  // what the wallet receives after fees, including an earlier proven sweep.
   return {
     ok: true,
     txid: sweep.txid,
     assetId: asset,
-    amountAtomic: BigInt(t.amount),
+    ...(sweep.amountAtomic !== undefined ? { amountAtomic: sweep.amountAtomic } : {}),
     ...(sweep.confirming ? { confirming: true } : {}),
   } satisfies ClaimResult;
 }
@@ -1599,7 +1599,7 @@ async function sweepGrin(
   // don't have stable txids the way UTXO chains do, but the kernel
   // excess is unique per kernel and is what the explorer indexes on
   // (e.g., https://grincoin.org/kernel/<excess>).
-  return { ok: true, txid: result.kernel_excess_hex };
+  return { ok: true, txid: result.kernel_excess_hex, assetId: 'grin', amountAtomic: voucher.amount - BigInt(fee) };
 }
 
 /** Mint an RFC 4122 v4 UUID. Mirrors `randomBytesHexUuidLike` in

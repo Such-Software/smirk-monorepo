@@ -341,3 +341,87 @@ test('changing backends during scan registration blocks all signing and funding'
   assert.equal(f.effects.funded, 0);
   assert.ok(f.storage.records.has(PREFIX+'synthetic-tip'));
 });
+
+for (const asset of ['btc', 'ltc'] as const) {
+  test(asset + ' tip refuses a server change during draft creation, even at the same URL', async t => {
+    await prepareSyntheticPrivacySpendFixture(t, []);
+    await walletKeystore.destroy();
+    const wallet = await walletKeystore.createWallet({
+      mnemonic: generateMnemonicPhrase(), password: crypto.randomUUID(), iterations: 1000,
+    });
+    t.after(() => walletKeystore.destroy());
+    let generation = api.getBackendGeneration();
+    t.mock.method(api, 'getBackendGeneration', () => generation);
+    const draft = t.mock.method(api, 'createSocialTip', async () => {
+      generation++;
+      return { status: 200, data: { tip_id: 'stale-tip' } };
+    });
+    const estimate = t.mock.method(chainProviders.utxo(asset), 'estimateFee', async () => {
+      throw Error('Reached changed server');
+    });
+    const cancel = t.mock.method(api, 'cancelSocialTip', async () => {
+      throw Error('Cannot cancel on a different server');
+    });
+    const outcome = await dispatchSocialTip({
+      wallet, senderUserId: 'fixture',
+      fields: { assetId: asset, amountAtomic: 20000n, isPublic: true,
+        platform: 'smirk', username: '', senderAnonymous: false },
+    });
+    assert.equal(outcome.ok, false);
+    assert.equal(draft.mock.callCount(), 1);
+    assert.equal(estimate.mock.callCount(), 0);
+    assert.equal(cancel.mock.callCount(), 0);
+  });
+}
+
+test('Grin voucher claim reports the net value recovered from the signed output', async t => {
+  const { createPublicTipPayload, encodeGrinVoucher, generateUrlFragmentKey } = await import('@smirk/core');
+  const { grin } = await import('@smirk/wasm');
+  const { claimPublicTip } = await import('../tip-claim-handler');
+  const { setGrinOverlayScope } = await import('../grin-flows');
+  const { grinExtendedKey, grinKeySource } = await import('../session-signing');
+  await prepareSyntheticPrivacySpendFixture(t, []);
+  await walletKeystore.destroy();
+  const wallet = await walletKeystore.createWallet({
+    mnemonic: generateMnemonicPhrase(), password: crypto.randomUUID(), iterations: 1000,
+  });
+  setGrinOverlayScope(wallet.fingerprint);
+  t.after(async () => { setGrinOverlayScope(null); await walletKeystore.destroy(); });
+  const amount = 1_000_000_000n;
+  const blind = grin.randomSecretNonce();
+  const commit = grin.pedersenCommit(amount, blind);
+  const proof = grin.bulletProofCreate(amount, blind, grin.randomSecretNonce(), grin.randomSecretNonce());
+  const fragment = generateUrlFragmentKey();
+  const encrypted = createPublicTipPayload(encodeGrinVoucher({ amount, blind, commit, proof, features: 0 }), fragment.bytes);
+  const id = crypto.randomUUID();
+  t.mock.method(globalThis, 'fetch', async () => { throw Error('Unexpected network request'); });
+  t.mock.method(api, 'getCapabilities', async () => ({ status: 200, data: { restore: {} } }));
+  t.mock.method(api, 'getPublicSocialTip', async () => ({ status: 200, data: {
+    id, asset: 'grin', amount: Number(amount), status: 'pending', is_public: true,
+    tip_address: commit, encrypted_key: encrypted, funding_confirmations: 10,
+    confirmations_required: 1, is_claimable: true,
+  } }));
+  t.mock.method(api, 'claimSocialTip', async () => ({ status: 200, data: { success: true } }));
+  t.mock.method(api, 'confirmTipSweep', async (_id: string, txid: string) =>
+    ({ status: 200, data: { sweep_txid: txid, status: 'claiming' } }));
+  const provider = chainProviders.grin();
+  t.mock.method(provider, 'scan', async () =>
+    ({ status: 200, data: { outputs: [], total_balance: 0, last_pmmr_index: 0 } }));
+  t.mock.method(provider, 'getHeight', async () => ({ status: 200, data: { height: 100 } }));
+  let recovered: bigint | undefined;
+  const broadcast = t.mock.method(provider, 'broadcast', async ({ tx }: { tx: object }) => {
+    const body = (tx as { body: { outputs: {commit:string; proof:string}[] } }).body;
+    assert.equal(body.outputs.length, 1);
+    const output = body.outputs[0]!;
+    assert.ok(grin.bulletProofVerify(output.commit, output.proof));
+    const ext = JSON.parse(grinExtendedKey(grinKeySource(wallet)));
+    const decoded = JSON.parse(grin.recoverOutput(ext.extended_private_key_hex, output.commit, output.proof));
+    recovered = BigInt(decoded.value);
+    return { status: 200, data: { success: true } };
+  });
+  const result = await claimPublicTip(wallet, 'fixture', id, fragment.encoded);
+  assert.ok(result.ok, result.ok ? undefined : result.error);
+  assert.equal(broadcast.mock.callCount(), 1);
+  assert.equal(recovered, amount - 12_500_000n);
+  assert.equal(result.amountAtomic, recovered);
+});

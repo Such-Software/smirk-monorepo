@@ -145,10 +145,11 @@ function stubLws(
   outputs: LwsUnspentOutput[],
   ownHistory: LwsHistoryEntry[],
   submitData: unknown = { success: true, status: 'ok' },
+  asset: 'wow' | 'xmr' = 'wow',
 ): LwsRecord {
   const rec: LwsRecord = { broadcasts: [], deactivations: 0, historyReads: [], decoyFetches: 0 };
   const provider = {
-    asset: 'wow',
+    asset,
     async listOutputs(address: string) {
       assert.equal(address, TIP_ADDRESS);
       return { data: { outputs, per_byte_fee: 10, fee_mask: 10_000 }, status: 200 };
@@ -156,7 +157,7 @@ function stubLws(
     async getHistory(address: string) {
       rec.historyReads.push(address);
       return {
-        data: { asset: 'wow', transactions: ownHistory, scanned_height: 1, blockchain_height: 1 },
+        data: { asset, transactions: ownHistory, scanned_height: 1, blockchain_height: 1 },
         status: 200,
       };
     },
@@ -178,7 +179,7 @@ function stubLws(
       return { data: { success: true, message: 'ok' }, status: 200 };
     },
   } as unknown as LwsChainProvider;
-  chainProviders.setLws('wow', provider);
+  chainProviders.setLws(asset, provider);
   return rec;
 }
 
@@ -194,6 +195,7 @@ function paidOwnWallet(txid: string, received: string): LwsHistoryEntry {
 }
 
 let restoreLws: LwsChainProvider;
+let restoreXmr: LwsChainProvider;
 let signed: number;
 const mocks: Array<{ mock: { restore(): void } }> = [];
 
@@ -202,6 +204,7 @@ beforeEach(async () => {
   admittedWallet = await walletKeystore.createWallet({ mnemonic: generateMnemonicPhrase(), password: 'test-only', iterations: 1_000 });
   admittedWallet.addresses.wow = OWN_ADDRESS;
   restoreLws = chainProviders.lws('wow');
+  restoreXmr = chainProviders.lws('xmr');
   signed = 0;
   mocks.push(mock.method(walletKeystore, 'assertUnlockedWallet', () => undefined));
   mocks.push(
@@ -219,6 +222,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   chainProviders.setLws('wow', restoreLws);
+  chainProviders.setLws('xmr', restoreXmr);
   while (mocks.length > 0) mocks.pop()!.mock.restore();
   await walletKeystore.destroy();
 });
@@ -337,6 +341,45 @@ test('an earlier sweep that never paid this wallet is swept as usual', async () 
   assert.equal(lws.broadcasts.length, 1);
 });
 
+for (const asset of ['wow', 'xmr'] as const) {
+  test(asset + ' link claim credits the quoted net amount and retries the report without re-signing', async () => {
+    const id = crypto.randomUUID();
+    const fragment = generateUrlFragmentKey();
+    const encrypted = createPublicTipPayload(new Uint8Array(32).fill(4), fragment.bytes);
+    const lws = stubLws([tipOutput(0)], [], undefined, asset);
+    mocks.push(mock.method(monero, 'proveTipKeyImage', fakeProof));
+    mocks.push(mock.method(api, 'getPublicSocialTip', async () => ({
+      data: {
+        id, asset, amount: 300_000_000_000, status: 'pending', created_at: '2026-10-08T00:00:00Z',
+        is_public: true, encrypted_key: encrypted, tip_address: TIP_ADDRESS,
+        funding_confirmations: 20, confirmations_required: 10, is_claimable: true,
+      },
+      status: 200,
+    })));
+    const claim = mock.method(api, 'claimSocialTip', async () => ({
+      data: { success: true, encrypted_key: encrypted, tip_address: TIP_ADDRESS }, status: 200,
+    }));
+    mocks.push(claim);
+    const reports: { txid: string; proofs: string[] }[] = [];
+    mocks.push(mock.method(api, 'confirmTipSweep', async (_id: string, txid: string, images?: TipSweepKeyImage[]) => {
+      reports.push({ txid, proofs: images?.map(k => k.proof) ?? [] });
+      if (reports.length === 1) throw Error('Lost receipt');
+      return { data: { sweep_txid: txid, status: 'claiming' }, status: 200 };
+    }));
+    const submit = () => claimPublicTip(makeWallet(), 'fixture', id, fragment.encoded);
+    const first = await submit();
+    assert.ok(first.ok, first.ok ? '' : first.error);
+    assert.equal(first.amountAtomic, 299_999_000_000n);
+    const second = await submit();
+    assert.ok(second.ok && second.confirming && second.txid === first.txid);
+    assert.equal(claim.mock.callCount(), 1);
+    assert.equal(signed, 1);
+    assert.equal(lws.broadcasts.length, 1);
+    const receipt = { txid: first.txid, proofs: ['proof-' + id] };
+    assert.deepEqual(reports, [receipt, receipt]);
+  });
+}
+
 test('reopening a link tip claimed by an older wallet shows "claim sent, confirming" and reports the proof', async () => {
   const fragment = generateUrlFragmentKey();
   const tipSpendKey = new Uint8Array(32).fill(4);
@@ -375,8 +418,9 @@ test('reopening a link tip claimed by an older wallet shows "claim sent, confirm
   );
 
   const r = await claimPublicTip(makeWallet(), 'user-1', 'tip-9', fragment.encoded);
-  assert.equal(r.ok, true, r.ok ? '' : r.error);
-  if (r.ok) assert.equal(r.confirming, true);
+  assert.ok(r.ok, r.ok ? '' : r.error);
+  assert.equal(r.amountAtomic, 299_990_000_000n);
+  assert.equal(r.confirming, true);
   assert.equal(reports.length, 1);
   assert.equal(reports[0]!.txid, EARLIER_SWEEP);
   assert.deepEqual(reports[0]!.keyImages?.map((k) => k.proof), ['proof-tip-9']);
