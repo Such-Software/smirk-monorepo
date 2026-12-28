@@ -170,6 +170,8 @@ export interface FeeTiers {
 }
 
 export interface SendWizardProps {
+  payByHandle?: (assetId: string) => void;
+  payAssets?: readonly string[];
   wizardId?: string;
   canCheckpoint?: (asset: string, wizards: Readonly<Record<string, WizardState>>) => boolean;
   paymentScope?: { wallet: string; server: string; apiStyle: string };
@@ -470,6 +472,8 @@ export function SendWizard(props: SendWizardProps) {
         <EnterAddress
           assetId={fields.fromAssetId}
           {...(fields.toAddress ? { initial: fields.toAddress } : {})}
+          {...(props.payByHandle && props.payAssets?.includes(fields.fromAssetId)
+            ? { payByHandle: props.payByHandle } : {})}
           validateAddress={props.validateAddress}
           onContinue={async (addr) => {
             await wizard.setField('toAddress', addr);
@@ -773,11 +777,13 @@ function PickAsset({
 // ============================================================================
 
 function EnterAddress({
+  payByHandle,
   assetId,
   initial,
   validateAddress,
   onContinue,
 }: {
+  payByHandle?: (assetId: string) => void;
   assetId: string;
   initial?: string;
   validateAddress: (assetId: string, addr: string) => string | null | Promise<string | null>;
@@ -816,6 +822,11 @@ function EnterAddress({
   return (
     <div>
       <StepTitle>Where to?</StepTitle>
+      {payByHandle && !text && !manualSlatepack && !validating &&
+        <button type="button" data-testid="send-pay-handle" onClick={() => payByHandle(assetId)}
+          style={{ ...rowButtonStyle(false), marginBottom: 10, minHeight: 44, fontSize: 15 }}>
+          Pay a Nostr handle <span aria-hidden="true" style={{ marginLeft: 'auto' }}>›</span>
+        </button>}
       {supportsManualSlatepack && (
         <div
           style={{

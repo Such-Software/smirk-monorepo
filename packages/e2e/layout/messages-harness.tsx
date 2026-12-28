@@ -1,5 +1,7 @@
 import { render } from 'preact';
 import { useState } from 'preact/hooks';
+import { SocialPayProvider, useSocialPay } from '../../extension/src/popup/social-pay';
+import { TipMaker } from '../../ui/src/components/TipMaker';
 import { MessagesRoute } from '../../extension/src/popup/routes/messages';
 import { InboxTab, type InboxTabProps } from '../../ui/src/components/InboxTab';
 import { applyTheme } from '../../ui/src/themes/apply';
@@ -22,6 +24,10 @@ const item = { slateId: 'synthetic-slate', counterpartyUserId: null, amountAtomi
 const wallet = { fingerprint: 'fundless-ui-test' } as never;
 function InboxHarness() {
   const [section, setSection] = useState<InboxTabProps['section']>('messages');
+  const intent = useSocialPay()?.intent;
+  if (intent) return <TipMaker pay={intent} assetIds={['btc']} resolveBalance={() => 15000n}
+    parseAmount={() => null} onExit={() => {}} resolveRecipient={async () => { throw Error('Unexpected lookup'); }}
+    onSubmit={async () => { throw Error('Unexpected funding'); }} />;
   return <InboxTab section={section} onSelect={setSection} onRefresh={() => {}}
     items={[{ ...item, kind: 'pending_to_sign', relayId: 'one' },
       { ...item, kind: 'pending_to_finalize', relayId: 'two' }]}
@@ -32,4 +38,4 @@ function InboxHarness() {
     <MessagesRoute wallet={wallet} />
   </InboxTab>;
 }
-render(<InboxHarness />, document.getElementById('root')!);
+render(<SocialPayProvider enabled><InboxHarness /></SocialPayProvider>, document.getElementById('root')!);

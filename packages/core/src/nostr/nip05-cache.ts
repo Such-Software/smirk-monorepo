@@ -70,7 +70,9 @@ export function createNip05Resolver(deps: {
         }
       }
 
+      if (opts.force) cache.delete(key);
       const res = await resolveNip05(identifier, {
+        ...(opts.force ? { force: true } : {}),
         homeDomain,
         ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
       });

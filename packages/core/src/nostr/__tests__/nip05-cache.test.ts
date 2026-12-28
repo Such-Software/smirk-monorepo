@@ -107,3 +107,23 @@ test('an unresolvable name returns the error, does not pin', async () => {
   assert.equal(res.ok, false);
   assert.equal(await pins.get('ghost@goblin.st'), null);
 });
+
+test('forced payment check bypasses both caches and a changed binding removes the old memory hit', async () => {
+  const calls: RequestInit[] = [];
+  let key = PK_A;
+  const resolver = createNip05Resolver({ pins: memPins(), fetchImpl: async (_, options) => {
+    calls.push(options!);
+    return Response.json({ names: { alice: key } });
+  } });
+  const name = 'alice@smirk.test';
+  assert.ok((await resolver.resolve(name)).ok);
+  key = PK_B;
+  const fresh = await resolver.resolve(name, { force: true });
+  assert.ok(fresh.ok && fresh.keyChanged);
+  assert.equal(calls[1]?.cache, 'no-store');
+  assert.equal(calls[1]?.credentials, 'omit');
+  assert.equal(calls[1]?.redirect, 'error');
+  const again = await resolver.resolve(name);
+  assert.ok(again.ok && again.keyChanged);
+  assert.equal(calls.length, 3);
+});

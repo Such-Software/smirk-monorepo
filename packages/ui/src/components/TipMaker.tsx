@@ -46,6 +46,8 @@ export interface TipRecipient {
   display: string;
   /** Full, pinned key for a name resolved by the wallet. */
   npub?: string;
+  /** Canonical identifier to check again immediately before funding. */
+  handle?: string;
 }
 
 export type ResolveTipRecipient = (
@@ -97,6 +99,8 @@ export interface TipMakerProps {
   /** Resolve the recipient field to an npub. Omitted, the composer offers
    *  link tips only. */
   resolveRecipient?: ResolveTipRecipient;
+  /** Pay always needs a recipient. A signed author cannot be edited. */
+  pay?: { recipient?: TipRecipient };
   /** Format an atomic amount as USD ("$1.23"), or null when no price. */
   formatUsd?: (assetId: string, amountAtomic: bigint) => string | null;
   /** Submit the tip. The shell funds it and, for a person tip, delivers it. */
@@ -131,7 +135,7 @@ export function looksLikeTipRecipient(raw: string): boolean {
 type RecipientState =
   | { kind: 'empty' }
   | { kind: 'checking' }
-  | { kind: 'ok'; recipient: TipRecipient }
+  | { kind: 'ok'; recipient: TipRecipient; text: string }
   | { kind: 'error'; error: string };
 
 export function TipMaker(props: TipMakerProps) {
@@ -159,7 +163,11 @@ export function TipMaker(props: TipMakerProps) {
   }, [visibleAssetIds, props.resolveBalance, props.prefilledAssetId]);
 
   const [recipientText, setRecipientText] = useState('');
-  const [recipientState, setRecipientState] = useState<RecipientState>({ kind: 'empty' });
+  const [resolved, setRecipientState] = useState<RecipientState>({ kind: 'empty' });
+  const fixed = props.pay?.recipient;
+  const recipientState: RecipientState = fixed
+    ? { kind: 'ok', recipient: fixed, text: '' }
+    : resolved.kind === 'ok' && resolved.text !== recipientText.trim() ? { kind: 'checking' } : resolved;
   const [assetId, setAssetId] = useState<string>(defaultAssetId);
   const [amountText, setAmountText] = useState('');
   const [memo, setMemo] = useState('');
@@ -199,7 +207,7 @@ export function TipMaker(props: TipMakerProps) {
       try {
         const r = await resolve(text);
         if (cancelled) return;
-        setRecipientState(r.ok ? { kind: 'ok', recipient: r.recipient } : { kind: 'error', error: r.error });
+        setRecipientState(r.ok ? { kind: 'ok', recipient: r.recipient, text } : { kind: 'error', error: r.error });
       } catch (e) {
         if (!cancelled) {
           setRecipientState({ kind: 'error', error: e instanceof Error ? e.message : 'Could not find that recipient' });
@@ -220,11 +228,11 @@ export function TipMaker(props: TipMakerProps) {
   const usd = parsedAmount && parsedAmount > 0n && props.formatUsd ? props.formatUsd(assetId, parsedAmount) : null;
 
   const insufficientFunds = parsedAmount !== null && parsedAmount > balance;
-  const isPersonTip = recipientText.trim().length > 0;
+  const isPersonTip = !!props.pay || recipientText.trim().length > 0;
   const recipientReady = !isPersonTip || recipientState.kind === 'ok';
   const canSubmit =
     !submitting &&
-    !!assetId &&
+    visibleAssetIds.includes(assetId) &&
     parsedAmount !== null &&
     parsedAmount > 0n &&
     !insufficientFunds &&
@@ -232,7 +240,7 @@ export function TipMaker(props: TipMakerProps) {
     memo.length <= MEMO_MAX;
 
   const submit = async () => {
-    if (inFlight.current || blocked || recovery || result) return;
+    if (!canSubmit || inFlight.current || blocked || recovery || result) return;
     setError(null);
     if (!parsedAmount || !assetId) return;
     const recipient = recipientState.kind === 'ok' ? recipientState.recipient : null;
@@ -298,21 +306,21 @@ export function TipMaker(props: TipMakerProps) {
   const asset = assetId ? mustGetAsset(assetId) : null;
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+    <fieldset disabled={submitting} style={{ minWidth: 0, border: 0, padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: 14 }}>
       <header style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
         <button onClick={props.onExit} disabled={submitting} style={navBtn}>
           Cancel
         </button>
-        <span style={{ opacity: 0.6 }}>Tip</span>
+        <span style={{ opacity: 0.6 }}>{props.pay ? 'Pay' : 'Tip'}</span>
         <span style={{ width: 60 }} />
       </header>
 
-      <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, textAlign: 'center' }}>Send a tip</h2>
+      <h2 style={{ margin: 0, fontSize: 18, fontWeight: 700, textAlign: 'center' }}>{props.pay ? 'Pay by encrypted tip' : 'Send a tip'}</h2>
 
       {props.resolveRecipient && (
         <div>
           <Label>To</Label>
-          <input
+          {!fixed && <input
             type="text"
             data-testid="tip-recipient-input"
             value={recipientText}
@@ -321,7 +329,7 @@ export function TipMaker(props: TipMakerProps) {
             autoComplete="off"
             spellcheck={false}
             style={inputStyle}
-          />
+          />}
           <RecipientHint state={recipientState} empty={!isPersonTip} />
         </div>
       )}
@@ -431,16 +439,14 @@ export function TipMaker(props: TipMakerProps) {
       >
         {submitting
           ? 'Sending…'
-          : isPersonTip && recipientState.kind === 'ok'
-          ? `Send to ${recipientState.recipient.display}`
-          : 'Create tip link'}
+          : isPersonTip ? 'Review tip' : 'Create tip link'}
       </button>
-    </div>
+    </fieldset>
   );
 }
 
 function RecipientHint({ state, empty }: { state: RecipientState; empty: boolean }) {
-  const style = { fontSize: 11, marginTop: 4 };
+  const style = { fontSize: 14, marginTop: 4, overflowWrap: 'anywhere' as const };
   if (empty) {
     return (
       <div data-testid="tip-recipient-hint" style={{ ...style, color: 'var(--smirk-fg-muted)' }}>
@@ -454,7 +460,7 @@ function RecipientHint({ state, empty }: { state: RecipientState; empty: boolean
   if (state.kind === 'ok') {
     return (
       <div data-testid="tip-recipient-hint" style={{ ...style, color: 'var(--smirk-positive)' }}>
-        Only {state.recipient.display} can claim this tip.
+        {state.recipient.handle ?? state.recipient.display}
         {state.recipient.npub && <div dir="ltr" style={{ fontSize: 13, overflowWrap: 'anywhere' }}>{state.recipient.npub}</div>}
       </div>
     );
@@ -511,7 +517,7 @@ function TipSuccess({
       </div>
       <div data-testid="tip-success-detail" style={{ fontSize: 12, color: 'var(--smirk-fg-muted)', lineHeight: 1.5 }}>
         {deliveryWarning ? 'Private delivery is unconfirmed.' : recipient
-          ? `Delivered privately to ${recipient.display}. It shows up in their Inbox, ready to claim once funding confirms.`
+          ? `Encrypted tip sent to ${recipient.display}. They can claim it after funding confirms.`
           : 'Anyone with the link can claim it.'}
       </div>
 

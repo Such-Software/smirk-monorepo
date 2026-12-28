@@ -55,7 +55,7 @@ export function homeDomainFromApiBase(apiBase: string): string {
 /** Resolve a NIP-05 identifier to a pubkey + relay hints. Never throws. */
 export async function resolveNip05(
   identifier: string,
-  opts: { homeDomain?: string; fetchImpl?: typeof fetch } = {},
+  opts: { homeDomain?: string; fetchImpl?: typeof fetch; force?: boolean } = {},
 ): Promise<Nip05Result> {
   const homeDomain = opts.homeDomain ?? 'smirk.cash';
   const doFetch = opts.fetchImpl ?? fetch;
@@ -65,7 +65,10 @@ export async function resolveNip05(
   const url = `https://${domain}/.well-known/nostr.json?name=${encodeURIComponent(name)}`;
   let json: { names?: Record<string, string>; relays?: Record<string, string[]> };
   try {
-    const res = await doFetch(url);
+    const res = await doFetch(url, {
+      credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+      ...(opts.force ? { cache: 'no-store' } : {}),
+    });
     if (!res.ok) return { ok: false, error: 'unreachable' };
     json = await res.json();
   } catch {

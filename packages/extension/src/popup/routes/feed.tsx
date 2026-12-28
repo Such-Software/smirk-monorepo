@@ -30,6 +30,7 @@ import {
   type FeedPreferences,
   type ReadFeed,
 } from '../feed-sources';
+import { PayByKey } from '../social-pay';
 import { PublicRoom } from './public-room';
 import { publishReviewedNote } from '../feed-publish';
 import { IdentityPicker, type PickerIdentity } from '@smirk/ui';
@@ -59,12 +60,13 @@ export function FeedNote({ note, nowMs, name }: { note: DisplayNote; nowMs: numb
         gap: 4,
       }}
     >
-      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8125rem', color: 'var(--smirk-fg-muted)' }}>
-        <details style={{ minWidth: 0 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', fontSize: '0.8125rem', color: 'var(--smirk-fg-muted)' }}>
+        <details style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
           <summary style={{ cursor: 'pointer', paddingBlock: 4 }}><bdi>{name || who}</bdi></summary>
           <code style={{ overflowWrap: 'anywhere' }}>{note.npub}</code>
         </details>
-        <span>{feedTimeAgo(note.createdAt, nowMs)}</span>
+        <span style={{ flexShrink: 0 }}>{feedTimeAgo(note.createdAt, nowMs)}</span>
+        <PayByKey pubkeyHex={note.pubkeyHex} />
       </div>
       <div
         style={{ fontSize: '1rem', lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}

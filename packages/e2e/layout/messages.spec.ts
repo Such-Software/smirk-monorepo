@@ -38,6 +38,22 @@ async function aliceMessage(page: Page, text = 'Original home message') {
   return page.evaluate(text => window.__messagesHarness.emit('alice', text, { senderNip05: 'alice@home.example' }), text);
 }
 
+for (const width of [320, 380, 1018]) {
+  atViewport({ width, height: 600 }, `Pay in a DM fixes the peer without storing a name or message at ${width}px`, async ({ page }) => {
+    const id = await aliceMessage(page, 'private fixture');
+    const actor = await page.evaluate(() => window.__messagesHarness.actors.alice.npub);
+    const pay = item(page, id).getByTestId('pay-by-key');
+    await expect(pay).toBeVisible();
+    await pay.click();
+    await expect(page.getByTestId('tip-recipient-hint')).toContainText(actor);
+    await expect(page.getByTestId('tip-recipient-input')).toHaveCount(0);
+    await expect(page.getByTestId('tip-submit-btn')).toBeDisabled();
+    const route = await page.evaluate(() => JSON.parse(document.body.dataset.lastRoute!));
+    expect(route).toEqual({ current: 'home/pay', params: { id: expect.stringMatching(/^[a-f0-9-]{36}$/) } });
+    expect(await page.evaluate(() => document.body.scrollWidth <= innerWidth + 1)).toBe(true);
+  });
+}
+
 test('home name verifies its author; Reply quotes, cancels, binds recipient and preserves sent parent', async ({ page }) => {
   const id = await aliceMessage(page);
   const row = item(page, id);

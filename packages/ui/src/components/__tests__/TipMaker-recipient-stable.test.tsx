@@ -168,3 +168,56 @@ test('a retained funding result removes submit and repeated clicks cannot create
   assert.equal(byTestId(root,'tip-submit-btn'),null);
   assert.match(root.textContent,/retained-tip-id/);
 });
+
+test('pay never offers a bearer link, even after clearing or replacing a resolved handle', async () => {
+  let sends = 0;
+  root = miniDocument.createElement('div');
+  render(h(TipMaker, {
+    ...props(async () => ({ ok: true, recipient: { pubkeyHex: 'ab'.repeat(32), display: 'alice' } })),
+    pay: {}, onSubmit: async () => { sends++; return { ok: false, error: 'unexpected' }; },
+  }), root as unknown as Element);
+  await settle();
+  const recipient = byTestId(root, 'tip-recipient-input')!;
+  const submit = () => byTestId(root!, 'tip-submit-btn')!;
+  type(byTestId(root, 'tip-amount-input')!, '1');
+  await settle();
+  assert.ok(isDisabled(submit()));
+  type(recipient, 'alice');
+  await settle();
+  await afterDebounce();
+  assert.equal(isDisabled(submit()), false);
+  type(recipient, 'bob');
+  await settle();
+  assert.ok(isDisabled(submit()));
+  type(recipient, '');
+  await settle();
+  assert.ok(isDisabled(submit()));
+  click(submit());
+  await settle();
+  assert.equal(sends, 0);
+});
+
+test('a signed author is fixed, bypasses name resolution and enters review only once', async () => {
+  const recipient = { pubkeyHex: 'ab'.repeat(32), display: 'author', npub: NPUB };
+  const targets: string[] = [];
+  let lookups = 0;
+  root = miniDocument.createElement('div');
+  render(h(TipMaker, {
+    ...props(async () => { lookups++; throw Error('no lookup expected'); }),
+    pay: { recipient },
+    onSubmit: async fields => {
+      targets.push(fields.recipient!.pubkeyHex);
+      return { ok: false, error: 'canceled' };
+    },
+  }), root as unknown as Element);
+  await settle();
+  assert.equal(byTestId(root, 'tip-recipient-input'), null);
+  assert.match(byTestId(root, 'tip-recipient-hint')!.textContent, /author/);
+  type(byTestId(root, 'tip-amount-input')!, '0.00005');
+  await settle();
+  const button = byTestId(root, 'tip-submit-btn')!;
+  click(button); click(button);
+  await settle();
+  assert.deepEqual(targets, [recipient.pubkeyHex]);
+  assert.equal(lookups, 0);
+});

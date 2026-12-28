@@ -30,6 +30,27 @@ A confirmation dialog proves only that the user can review the next payment.
 A signed fixture proves local progress through signing. Only an independently
 observed recipient credit and reconciled sender history establish settlement.
 
+## Pay by handle and multi-device recovery
+
+Run the packaged XMR and WOW payment review and restart cases in isolation with
+`node packages/e2e/scripts/privacy-unsigned.mjs --pay-only "$CANDIDATE"`.
+Run `npm run test:layout -w @smirk/e2e` for feed authors, replies and DM peers.
+
+For the multi-device checks, use a disposable checkout with its own build
+directory. The loopback build must never be distributed.
+
+```sh
+set -e
+VITE_SMIRK_BACKEND_URL=http://127.0.0.1:19742/api/v1 npm run build:chrome -w @smirk/extension
+node --import tsx packages/e2e/scripts/coordinated-receive-devices.mts
+```
+
+The fixture checks BTC, LTC, XMR and WOW receive and restore. On BTC and LTC
+it also requires zero draft requests after cancel or a changed key, and one
+draft request for a stable handle. The fixture rejects that draft before
+funding. On an admitted BasicSwap build, run the script again with
+`--native-funding` to check the restored BTC and LTC funding previews separately.
+
 ## Coverage by feature
 
 | Area | Unit and integration checks | End-to-end evidence for each shipping platform |

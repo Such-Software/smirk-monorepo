@@ -3,6 +3,7 @@
  * shells call `sendDm` / `subscribeDms` without threading relays through.
  */
 
+import { secp256k1 } from '@noble/curves/secp256k1';
 import { decodeNpub, resolveNip05, type NostrIdentity } from '../nostr';
 import { MAX_FOREIGN_RELAYS, messagingProvider, messagingRelays, publicDmRelays } from './registry';
 import { wrapToDirectMessage } from './nostr';
@@ -22,6 +23,17 @@ function chatLimiter(): DmChatLimiter {
 export function dmChatStatus(identityPubkey: string) { return chatLimiter().status(identityPubkey); }
 
 const dedup = (a: string[]): string[] => [...new Set(a.filter(Boolean))];
+
+/** Check the delivery key before committing funds to an encrypted tip. */
+export function isNostrRecipientKey(hex: string): boolean {
+  if (!/^[0-9a-f]{64}$/.test(hex)) return false;
+  try {
+    secp256k1.ProjectivePoint.fromHex('02' + hex).assertValidity();
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** Accept an npub (bech32) or a raw x-only hex; return x-only hex. */
 export function recipientToHex(recipient: string): string {

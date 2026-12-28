@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { chromium, expect, type BrowserContext, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import {
-  createKeystore, deriveAddresses, deriveAllKeys, deriveBip84ReceiveXpub, generateMnemonicPhrase,
+  encodeNpub, hexToBytes, createKeystore, deriveAddresses, deriveAllKeys, deriveBip84ReceiveXpub, generateMnemonicPhrase,
   utxoAddressAt, wowSubaddress, xmrSubaddress,
 } from '@smirk/core';
 import { assertPrivateCapture, failureSite } from '../capture-policy.mjs';
@@ -48,6 +48,8 @@ const usedHigh = new Map<Asset, number>();
 let allocatorScope = randomUUID();
 let loseNextBtc = false, refuseNextBtc = false, fixtureFault = false;
 const requests = new Map<string,number>();
+const tipDrafts: string[] = [];
+let mutations = 0;
 const http = createServer(async (req,res) => {
  const path = new URL(req.url!,'http://127.0.0.1').pathname;
  const old = path.startsWith('/old/');
@@ -62,6 +64,14 @@ const http = createServer(async (req,res) => {
   res.end(JSON.stringify(value));
  };
  try {
+  if (req.method === 'POST' && (route.includes('/tips/social') || route.includes('broadcast'))) {
+    mutations++;
+    assert.equal(route, '/tips/social');
+    assert.equal(body.amount, 2000);
+    assert.ok(!['username','platform','recipient','memo','pubkey'].some(field => Object.hasOwn(body,field)));
+    tipDrafts.push(body.asset);
+    return send({error:'Fixture stops before funding'}, 400);
+  }
   const receive = Object.fromEntries(assets.map(asset=>[asset,{
     ...(btcLtc(asset)?{activity_multi:true,max_addresses:32}:{version:1,max_minor:199}),
     ...(old?{}:{allocation_version:2,allocation_scope:allocatorScope,allocation_max_index:btcLtc(asset)?999:199}),
@@ -69,7 +79,7 @@ const http = createServer(async (req,res) => {
   if (route==='/capabilities') return send({
     contract_version:2,instance_name:old?'Legacy fixture':'Coordinated fixture',
     chains:{...Object.fromEntries(assets.map(asset=>[asset,{enabled:true,network:'mainnet'}])),grin:{enabled:false,network:null}},
-    features:{prices:true},restore:{policy:'existing-only',max_depth_days:null},receive,
+    features:{prices:true,tips:true},restore:{policy:'existing-only',max_depth_days:null},receive,
   });
   if (route==='/auth/check-restore') return send({ exists:true, keys_valid:true, user_id:'fixture-wallet', xmr_start_height:1, wow_start_height:1 });
   if (route==='/auth/extension') return send({ access_token:randomUUID(),refresh_token:randomUUID(), expires_in:3600,user:{id:'fixture-wallet'},is_new:false });
@@ -199,6 +209,60 @@ const issue=({page}:Device)=>page.getByTestId('receive-new-address-btn');
 // --native-funding is a strict run for a build with peer authoring enabled.
 // Ordinary local builds omit that package, so exercise actual coin selection
 // via a send to a synthetic address and stop before approval or signing.
+// Exercise the packaged payment dialog with a synthetic balance. The second
+// lookup changes the key. No tip draft, signing request or broadcast may follow.
+async function checkHandleReplacement(page: Page, asset: 'btc' | 'ltc') {
+  const before = mutations;
+  const first = '33'.repeat(32), changed = '44'.repeat(32);
+  let lookups = 0;
+  const destination = 'https://pay.example.test/.well-known/nostr.json?name=alice';
+  await page.route(destination, async route => {
+    assert.equal(route.request().method(), 'GET');
+    assert.equal(route.request().postDataBuffer(), null);
+    assert.equal(route.request().headers().authorization, undefined);
+    await route.fulfill({
+      json: { names: { alice: ++lookups === 1 ? first : changed } },
+      headers: { 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=300' },
+    });
+  });
+  await page.getByTestId('send-pay-handle').click();
+  await page.getByTestId('tip-recipient-input').fill('alice@pay.example.test');
+  const key = encodeNpub(hexToBytes(first));
+  await expect(page.getByTestId('tip-recipient-hint')).toContainText(key);
+  await page.getByTestId('tip-amount-input').fill('0.00002');
+  const review = page.getByTestId('tip-submit-btn');
+  await review.click();
+  const dialog = page.getByTestId('action-dialog');
+  await expect(dialog).toContainText(key);
+  await expect(dialog).toContainText('0.00002 ' + asset.toUpperCase());
+  await page.getByTestId('action-dialog-cancel').click();
+  await expect(page.getByTestId('tip-error')).toContainText('Nothing was sent');
+  assert.equal(lookups, 1);
+  await review.click();
+  await page.getByRole('button', {name: 'Send tip', exact: true}).click();
+  await expect(page.getByTestId('tip-error')).toContainText('could not be verified');
+  assert.equal(lookups, 2);
+  assert.equal(mutations, before);
+  // A stable handle should reach the existing tip draft transport exactly once.
+  let stable = 0;
+  await page.route(destination.replace('alice', 'bob'), async route => {
+    stable++;
+    await route.fulfill({json: {names: {bob: first}}, headers: {'access-control-allow-origin': '*'}});
+  });
+  await page.getByTestId('tip-recipient-input').fill('bob@pay.example.test');
+  await expect(page.getByTestId('tip-recipient-hint')).toContainText('bob@pay.example.test');
+  await review.click();
+  await expect(dialog).toContainText(key);
+  await page.getByRole('button', {name:'Send tip', exact:true}).click();
+  await expect(page.getByTestId('tip-error')).toContainText('No on-chain action');
+  assert.equal(stable, 2);
+  assert.equal(mutations, before + 1);
+  assert.equal(tipDrafts[before], asset);
+  await page.getByRole('button', {name:'Cancel',exact:true}).click();
+  await expect(page.getByTestId('send-address-input')).toHaveValue('');
+  console.log(asset.toUpperCase(), 'canceled and changed-handle reviews stopped before funding and restored the address step');
+}
+
 async function checkRestoredFunding(dev:Device) {
  if (requireNative) {
    const {page} = dev;
@@ -228,6 +292,7 @@ async function checkRestoredFunding(dev:Device) {
      await expect(page.getByTestId('asset-row-'+asset+'-balance')).toHaveText(asset==='btc'?'0.00012345':'0.0001');
      await page.getByTestId('home-action-send').click();
      await page.getByTestId('send-asset-'+asset).click();
+     await checkHandleReplacement(page,asset);
      await page.getByTestId('send-address-input').fill(address(asset,1));
      await page.getByTestId('send-address-continue').click();
      await page.getByTestId('send-amount-input').fill('0.00007');

@@ -15,7 +15,15 @@ test.beforeAll(async () => {
     stdin: {
       contents: `import { render } from 'preact';
         import { FeedRoute } from ${JSON.stringify(screen)};
-        render(<FeedRoute wallet={{ fingerprint: 'disposable-feed-fixture' }} caps={null} />, document.body);`,
+        import { SocialPayProvider, useSocialPay } from ${JSON.stringify(resolve(here, '../../extension/src/popup/social-pay.tsx'))};
+        function Screen() {
+          const intent = useSocialPay()?.intent;
+          return <>
+            <FeedRoute wallet={{ fingerprint: 'disposable-feed-fixture' }} caps={null} />
+            {intent && <output data-testid="review-key">{intent.recipient.pubkeyHex}</output>}
+          </>;
+        }
+        render(<SocialPayProvider enabled><Screen /></SocialPayProvider>, document.body);`,
       loader: 'tsx',
       resolveDir: here,
     },
@@ -29,7 +37,13 @@ test.beforeAll(async () => {
       setup(builder) {
         builder.onResolve({ filter: /^@smirk\/ui$/ }, () => ({ path: 'ui', namespace: 'feed-fixture' }));
         builder.onLoad({ filter: /^ui$/, namespace: 'feed-fixture' }, () => ({
-          contents: "export function IdentityPicker() { throw Error('Outside the read-feed fixture.'); }",
+          resolveDir: here,
+          contents: `import { useState } from 'preact/hooks';
+            export function IdentityPicker() { throw Error('Outside the read-feed fixture.'); }
+            export function useRoute() {
+              const [route, setRoute] = useState({ current: 'feed' });
+              return { route, navigate: async (current, params) => setRoute({ current, params }) };
+            }`,
         }));
         builder.onResolve({ filter: /^@smirk\/core$/ }, () => ({
           path: 'core', namespace: 'feed-fixture',
@@ -40,7 +54,10 @@ test.beforeAll(async () => {
           contents: `
             export const api = { getBaseUrl: () => 'https://backend.example.test/api', getWalletApiStyle: () => 'namespaced' };
             export { BASICSWAP_DEFAULT_RELAYS } from ${JSON.stringify(resolve(core, 'swaps/basicswap/relay-presets.ts'))};
-            export { decodeNpub } from ${JSON.stringify(resolve(core, 'nostr/identity.ts'))};
+            export { isNostrRecipientKey } from ${JSON.stringify(resolve(core, 'messaging/dm.ts'))};
+            export { hexToBytes } from '@noble/hashes/utils';
+            export { shortNpub } from ${JSON.stringify(resolve(core, 'nostr/authority.ts'))};
+            export { encodeNpub, decodeNpub } from ${JSON.stringify(resolve(core, 'nostr/identity.ts'))};
             export { NostrClient } from ${JSON.stringify(resolve(core, 'nostr/client.ts'))};
             export { postingRequirement, feedSourcesFromCapability, toDisplayNote, NostrNotes } from ${JSON.stringify(resolve(core, 'nostr/notes.ts'))};
           `,
@@ -158,5 +175,10 @@ test('signed profiles label posts and related replies open together', async ({ p
   await page.getByText('1 reply', { exact: true }).click();
   await expect(page.getByText(reply.content)).toBeVisible();
   await expect(page.locator('summary bdi').filter({ hasText: /^npub/ })).toBeVisible();
+  const card = page.getByTestId('feed-note');
+  await card.filter({ hasText: root.content }).getByTestId('pay-by-key').click();
+  await expect(page.getByTestId('review-key')).toHaveText(root.pubkey);
+  await card.filter({ hasText: reply.content }).getByTestId('pay-by-key').click();
+  await expect(page.getByTestId('review-key')).toHaveText(reply.pubkey);
   expect(requests).toEqual([1, 0]);
 });

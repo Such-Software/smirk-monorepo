@@ -19,7 +19,7 @@ const upgrade = args[0] === '--upgrade-from';
 if (upgrade && (!args[1] || args.length > 3)) {
   throw Error('Use --upgrade-from <release Chrome zip> [candidate extension directory]');
 }
-const candidate = resolve((upgrade ? args[2] : args.find(arg => arg !== '--themes')) ||
+const candidate = resolve((upgrade ? args[2] : args.find(arg => arg !== '--themes' && arg !== '--pay-only')) ||
   process.env.EXTENSION_DIST || join(root, 'packages/extension/dist'));
 const candidateVersion = JSON.parse(await readFile(join(root, 'packages/extension/manifest.json'), 'utf8')).version;
 const temp = await mkdtemp(join(tmpdir(), 'smirk-unsigned-'));
@@ -190,7 +190,7 @@ async function exercise(asset, script, phase, reselect, initial = script, fromTi
       const url = route.request().url();
       if (url.endsWith('/capabilities'))
         return route.fulfill({
-          json: { contract_version: 1, chains: { xmr: { enabled: true }, wow: { enabled: true } }, features: {} },
+          json: { contract_version: 1, chains: { xmr: { enabled: true }, wow: { enabled: true } }, features: { tips: true } },
           headers: { 'access-control-allow-origin': '*' },
         });
       if (url.includes('submit_tx')) relays++;
@@ -278,6 +278,27 @@ async function exercise(asset, script, phase, reselect, initial = script, fromTi
   }
   try {
     let p = await open(true);
+    if (phase === 'pay') {
+      await p.evaluate(() => window.probe.cache());
+      await p.goto(new URL('popup.html?ctx=popup', p.url()).href);
+      await unlock(p);
+      await p.getByTestId('send-pay-handle').click();
+      await p.getByTestId('tip-recipient-input').waitFor();
+      assert.equal(await p.getByTestId('tip-submit-btn').isDisabled(), true);
+      assert.equal(await p.getByTestId('tip-anonymous-toggle').count(), 0);
+      await p.getByTestId('tip-recipient-input').fill('33'.repeat(32));
+      await p.getByTestId('tip-recipient-hint').getByText(/^npub1/).waitFor();
+      await p.reload();
+      const lost = p.getByText('Payment unavailable.', { exact: false });
+      const lock = p.getByTestId('lockscreen-password-input');
+      await lock.or(lost).waitFor();
+      if (await lock.isVisible()) await unlock(p);
+      await lost.waitFor();
+      assert.equal(await p.getByTestId('tip-submit-btn').count(), 0);
+      assert.equal(pageErrors + relays, 0);
+      console.log(asset, 'Send opens Pay, lost context refuses link fallback');
+      return;
+    }
     if (phase === 'history') {
       await p.evaluate(() => { window.pending = window.probe.priorPayment(); });
       await p.getByTestId('action-dialog-continue').click();
@@ -529,6 +550,8 @@ try {
   const initial = upgrade ? await bundle(source, previous) : script;
   if (process.argv.includes('--themes')) await exercise('xmr', script, 'themes', false);
   else for (const asset of ['wow', 'xmr']) {
+    if (!upgrade) await exercise(asset, script, 'pay', false);
+    if (args.includes('--pay-only')) continue;
     if (!upgrade) await exercise(asset, script, 'history', false);
     if (!upgrade) await exercise(asset, script, 'Reserved', false, initial, true);
     await exercise(asset, script, 'PreparingStarted', true, initial);

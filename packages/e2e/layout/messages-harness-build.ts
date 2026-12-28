@@ -14,14 +14,22 @@ export async function buildMessagesHarness() {
   const aliases: Plugin = { name: 'fundless-messages-seams', setup(b) {
     b.onResolve({ filter: /^@smirk\/(core|ui)$/ }, args => ({ path: args.path, namespace: 'messages-facade' }));
     b.onLoad({ filter: /.*/, namespace: 'messages-facade' }, args => ({ resolveDir: here, loader: 'ts', contents: args.path === '@smirk/ui'
-      ? `export * from ${source('../../ui/src/components/IdentityPicker.tsx')}; export * from ${source('../../ui/src/components/CopyableNpub.tsx')};`
+      ? `import { useState } from 'preact/hooks';
+         export function useRoute() {
+           const [route, setRoute] = useState({ current: 'inbox' });
+           return { route, navigate: async (current, params) => {
+             document.body.dataset.lastRoute = JSON.stringify({current,params});
+             setRoute({current,params});
+           } };
+         } export * from ${source('../../ui/src/components/IdentityPicker.tsx')}; export * from ${source('../../ui/src/components/CopyableNpub.tsx')};`
       : `export { api } from ${JSON.stringify(stub)};
          export * from ${source('../../core/src/messaging/registry.ts')};
          export * from ${source('../../core/src/messaging/dm.ts')};
          export * from ${source('../../core/src/messaging/chat-policy.ts')};
          export * from ${source('../../core/src/messaging/sender.ts')};
+         export { hexToBytes } from '@noble/hashes/utils';
          export { encodeNpub } from ${source('../../core/src/nostr/identity.ts')};
-         export { formatNostrAuthority } from ${source('../../core/src/nostr/authority.ts')};` }));
+         export { shortNpub, formatNostrAuthority } from ${source('../../core/src/nostr/authority.ts')};` }));
     b.onResolve({ filter: /^\.\.\/(singletons|operation-auth|nostr-vault|nip05|ui-shared)$/ }, args =>
       args.importer.endsWith('/routes/messages.tsx') ? { path: stub } : undefined);
   } };

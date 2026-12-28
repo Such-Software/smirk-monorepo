@@ -457,7 +457,7 @@ export async function browserDate(page: Page, ms: number): Promise<string> {
 async function typeRecipient(lane: TipLane, page: Page, entry: RecipientEntry): Promise<void> {
   await lane.footage.fill(page.getByTestId('tip-recipient-input'), entry.text, 'Type the recipient');
   // The hint names exactly who can claim: resolution happened, to this display form.
-  await expect(page.getByTestId('tip-recipient-hint')).toContainText(`Only ${entry.display} can claim`, {
+  await expect(page.getByTestId('tip-recipient-hint')).toContainText(entry.display.startsWith('@') ? entry.display.slice(1) + '@' : entry.display, {
     timeout: 60_000,
   });
 }
@@ -502,8 +502,8 @@ export async function composeTip(lane: TipLane, w: LiveWallet, plan: TipPlan): P
 
   const submit = page.getByTestId('tip-submit-btn');
   await expect(submit).toBeEnabled({ timeout: 30_000 });
-  // The submit button names who the tip goes to.
-  await expect(submit).toHaveText(person ? `Send to ${person.entry.display}` : 'Create tip link');
+  // Review the full key before authorizing a person tip.
+  await expect(submit).toHaveText(person ? 'Review tip' : 'Create tip link');
   await lane.footage.result(page, 'Composer filled in');
 
   const submittedAtMs = Date.now();
@@ -535,14 +535,18 @@ export async function composeTip(lane: TipLane, w: LiveWallet, plan: TipPlan): P
       },
       () => null,
     );
-  await lane.footage.tap(submit, person ? 'Send the tip' : 'Create the tip link', { settle: false });
+  await lane.footage.tap(submit, person ? 'Review the tip' : 'Create the tip link', { settle: false });
+  if (person) {
+    await expect(page.getByTestId('action-dialog')).toContainText(person.wallet.npub);
+    await lane.footage.tap(page.getByRole('button', { name: 'Send tip', exact: true }), 'Send the tip', { settle: false });
+  }
   const heading = page.getByTestId('tip-success-heading');
   const refused = page.getByTestId('tip-error');
   await confirmIfAsked(lane, w, heading.or(refused));
 
   await expect(heading.or(refused)).toBeVisible({ timeout: 10 * MINUTE });
   await expect(refused, 'the tip was refused').toHaveCount(0);
-  await expect(heading).toHaveText(person ? 'Tip sent' : 'Tip link created');
+  await expect(heading).toHaveText(person ? plan.deliveryFails ? 'Tip funded' : 'Tip sent' : 'Tip link created');
   await expect(page.locator('#root')).toContainText(`${plan.amount} ${TICKER[plan.asset]}`);
   const prefix = ((await page.getByTestId('tip-id-label').textContent()) ?? '').match(/[0-9a-f-]{12}/i)?.[0] ?? '';
   expect(prefix, 'the success screen names the tip id').toMatch(/^[0-9a-f-]{12}$/i);
@@ -561,7 +565,7 @@ export async function composeTip(lane: TipLane, w: LiveWallet, plan: TipPlan): P
     await expect(shareUrl).toBeVisible();
     link = await readLink(lane, shareUrl, prefix);
   } else if (person) {
-    await expect(page.getByTestId('tip-success-detail')).toContainText(`Delivered privately to ${person.entry.display}`);
+    await expect(page.getByTestId('tip-success-detail')).toContainText(`Encrypted tip sent to ${person.entry.display}`);
     const warning = page.getByTestId('tip-delivery-warning');
     if (await warning.isVisible().catch(() => false)) {
       // The relay refused the private delivery of a funded tip. That fails this
@@ -586,7 +590,7 @@ export async function composeTip(lane: TipLane, w: LiveWallet, plan: TipPlan): P
     await expect(page.getByTestId('tip-share-pending')).toHaveCount(0);
     await expect(page.getByTestId('tip-copy-link-btn')).toBeVisible();
   }
-  await lane.footage.result(page, person ? 'Tip sent' : 'Tip link created');
+  await lane.footage.result(page, person ? plan.deliveryFails ? 'Tip funded' : 'Tip sent' : 'Tip link created');
   await lane.footage.tap(page.getByTestId('tip-success-done-btn'), 'Done');
 
   const tipId = (await created) ?? (await findTipIdByPrefix(lane, w, prefix));

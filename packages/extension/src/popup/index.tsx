@@ -188,6 +188,7 @@ import {
   NONLOGS_WIZARD_ID,
   type SwapInFlight,
   TipMaker,
+  formatAmountWithTicker,
   applyTheme,
   defaultTheme,
   getTheme,
@@ -203,7 +204,8 @@ import {
   copyText,
 } from '@smirk/ui';
 import { listAssets } from '@smirk/assets';
-import { resolveTipRecipient, shortNpubFromHex } from './tip-recipient';
+import { SocialPayProvider, useSocialPay } from './social-pay';
+import { confirmTipRecipient, resolveTipRecipient, shortNpubFromHex } from './tip-recipient';
 import { receiveAllocationPolicy } from './receive-coordination';
 import { hasReceiveHistory, receiveDisplay, ReceiveHistory } from './receive-history';
 import { issueUtxoReceiveAddress, readUtxoScan, utxoReceiveLimit } from './receive-utxo';
@@ -212,7 +214,7 @@ import { send } from './send-handler';
 import { DeskPublisher, WalletReview } from './wallet-review';
 import { WowPaymentRecoveryPanel } from './wow-payment-recovery-panel';
 import { authorizeOperation, assertOperationSession } from './operation-auth';
-import { confirmAction, showMessage, useActionDialogScope } from './action-dialog';
+import { confirmAction, confirmPersonTip, showMessage, useActionDialogScope } from './action-dialog';
 import { bootstrapAuthInExtension } from './jobs/bootstrap-in-extension';
 import { canHostOnboarding, onboardingUrl, openOnboardingTab } from './onboarding-surface';
 import { isActionPopup } from './surface';
@@ -3021,6 +3023,7 @@ function App() {
     <StateProvider store={store} router={router}>
       {IS_DESKTOP && <DeskPublisher wallet={walletState.wallet} session={session}
         swap={!!(activeSwapLink || nativeManager || restoreReview)} />}
+      <SocialPayProvider enabled={capHasTips(caps)} key={walletState.wallet.fingerprint + ':' + api.getBaseUrl()}>
       <AppShell
         layout={ACTION_POPUP ? 'popup' : 'auto'}
         onPopOut={() => openPopOut(walletState?.kind === 'unlocked' ? walletState.wallet : undefined)}
@@ -3242,6 +3245,7 @@ function App() {
             : {}),
         }}
       />
+      </SocialPayProvider>
     </StateProvider>
   );
 }
@@ -3301,8 +3305,11 @@ function HomeRouter({
   const unit = capAllowsPrices(caps) ? displayUnit(sessionState.ui.denomination) : 'Off';
   const estimate = (id: string, amount: bigint) => equivalent(unit, session?.prices, [[id, amount]]);
   const showTip = capHasTips(caps);
+  const pay = useSocialPay();
+  const tipAssets = () => visibleAssetIds(sessionState, listAssets(), caps)
+    .filter(asset => asset.socialTipping && !skippedAsset(asset.id)).map(asset => asset.id);
   const balancesHidden = sessionState.ui.balanceHidden;
-  const actionDialog = useActionDialogScope(wallet, route.current, api.getBaseUrl());
+  const actionDialog = useActionDialogScope(wallet, route.current, api.getBaseUrl(), pay?.intent?.id);
   const assertDialogCurrent = () => {
     if (!actionDialog.isCurrent()) throw new Error('The wallet or screen changed while confirmation was open.');
     assertOperationSession(wallet);
@@ -3381,6 +3388,9 @@ function HomeRouter({
         <WowPaymentRecoveryPanel key={activeSendAsset} wallet={wallet} asset={activeSendAsset}
           panelRef={recoveryPanel} onReleased={() => setReleaseRevision(n => n + 1)} />}
       <SendWizard
+        {...(pay && !activitySlateId ? {
+          payByHandle: (asset: string) => pay.open({ asset }), payAssets: tipAssets(),
+        } : {})}
         key={activitySlateId ?? wizardId}
         wizardId={wizardId}
         paymentScope={paymentScope}
@@ -4300,21 +4310,27 @@ function HomeRouter({
   // `home/tip/<assetId>` arrives from a per-asset detail screen's Tip
   // button and pre-selects that asset, much less surprising than
   // landing on whatever asset has the biggest balance.
-  if (route.current === 'home/tip' || route.current.startsWith('home/tip/')) {
-    const tipPrefilledAsset = route.current.startsWith('home/tip/')
-      ? route.current.substring('home/tip/'.length)
-      : undefined;
+  const paying = route.current === 'home/pay';
+  if (paying || route.current === 'home/tip' || route.current.startsWith('home/tip/')) {
+    const intent = paying ? pay?.intent : undefined;
+    const available = tipAssets();
+    if (paying && (!intent || !available.length || (intent.asset && !available.includes(intent.asset)))) {
+      return <section><p role="status">Payment unavailable. Return to the recipient to start again.</p>
+        <Button onClick={() => void navigate('home')}>Back to wallet</Button></section>;
+    }
+    const tipPrefilledAsset = intent?.asset ?? (route.current.startsWith('home/tip/')
+      ? route.current.substring('home/tip/'.length) : undefined);
     const tipRoute = route.current;
     return (
       <TipMaker
+        key={intent?.id ?? tipRoute}
+        {...(intent ? { pay: intent } : {})}
         renderPaymentRecovery={asset => <WowPaymentRecoveryPanel key={asset} wallet={wallet} asset={asset} tipReview />}
         // Tip composer respects both the per-asset socialTipping
         // capability (future assets can opt out of being tip-able)
         // and the user's hide-list. See SendWizard for the
         // capability + visibility double-gating pattern.
-        assetIds={visibleAssetIds(sessionState, listAssets(), caps)
-          .filter((a) => a.socialTipping && !skippedAsset(a.id))
-          .map((a) => a.id)}
+        assetIds={intent?.asset ? [intent.asset] : available}
         {...(tipPrefilledAsset ? { prefilledAssetId: tipPrefilledAsset } : {})}
         // All 5 assets wired: BTC/LTC fresh-keypair, XMR/WOW
         // fresh-primary-keypair + LWS registration, Grin
@@ -4336,8 +4352,28 @@ function HomeRouter({
         resolveRecipient={resolveTipRecipient}
         formatUsd={estimate}
         onSubmit={async (fields) => {
+          const target = fields.recipient;
+          if (paying && (!target || (intent?.recipient && target.pubkeyHex !== intent.recipient.pubkeyHex)
+            || (intent?.asset && intent.asset !== fields.assetId))) {
+            return { ok: false, error: 'Check the recipient and asset again.' };
+          }
+          const scope = backendScope(api);
+          if (target) {
+            if (!target.npub || !available.includes(fields.assetId)) return { ok: false, error: 'Payment unavailable.' };
+            const amount = formatAmountWithTicker(fields.amountAtomic, fields.assetId);
+            const approved = await confirmPersonTip(
+              `${amount} to ${target.npub}\n${target.handle ?? 'Nostr public key'}\nThe recipient must claim this tip. Network fees apply.`, actionDialog.signal);
+            if (!approved) return { ok: false, error: 'Tip canceled. Nothing was sent.' };
+            if (!scope.current() || !actionDialog.isCurrent() || !await confirmTipRecipient(target)) {
+              return { ok: false, error: 'Recipient could not be verified. Check the full key before trying again.' };
+            }
+          }
           if (restoreContext) assertRestoreAssetReady(restoreContext, api, fields.assetId);
           await ensureWasmInit();
+          if (target) {
+            if (!scope.current() || !actionDialog.isCurrent()) return { ok: false, error: 'Payment context changed.' };
+            assertDialogCurrent();
+          }
           // Grin voucher tips are scan-based (non-custodial): thread the view-only
           // rewind hash + the client pending overlay so createGrinTip can select
           // inputs and reserve child indices.
@@ -4389,7 +4425,7 @@ function HomeRouter({
           if (outcome.ok || outcome.recoveryTipId) markResultShown(router, tipRoute);
           return outcome;
         }}
-        onExit={() => void navigate('home')}
+        onExit={() => void navigate(intent?.origin ?? 'home')}
         resolveIcon={resolveIcon}
       />
     );

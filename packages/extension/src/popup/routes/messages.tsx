@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { PayByKey } from '../social-pay';
 import { uiDrafts } from '../singletons';
 import {
   api,
@@ -593,7 +594,8 @@ export function MessagesRoute({ wallet }: { wallet: UnlockedWallet }) {
                   <div data-testid="message-text" style={{ fontSize: 16, marginTop: 6, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
                     {m.text}
                   </div>
-                  <div class="dm-actions">
+                  <div class="dm-actions" style={{ flexWrap: 'wrap' }}>
+                    {peer && peer !== identity?.pubkeyHex && status !== 'sending' && <PayByKey pubkeyHex={peer} />}
                     <CopyableNpub value={m.fromNpub} display="Copy npub" testid="message-copy-npub" />
                     <button type="button" class="inbox-secondary" data-testid="message-reply-btn"
                       disabled={!m.rumorId || status === 'sending'} onClick={() => startReply(m)}>Reply</button>

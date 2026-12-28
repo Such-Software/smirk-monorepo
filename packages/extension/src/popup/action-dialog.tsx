@@ -107,6 +107,10 @@ export function confirmAction(message: string, signal?: AbortSignal): Promise<bo
   return requestAction(message, true, signal);
 }
 
+export function confirmPersonTip(details: string, signal: AbortSignal): Promise<boolean> {
+  return requestAction(details, true, signal, { title: 'Send an encrypted tip?', proceed: 'Send tip' }, true);
+}
+
 export function confirmUnsignedRelease(details: string, signal: AbortSignal): Promise<boolean> {
   return requestAction(details + '\nNothing will be sent. Keep this window open until release is confirmed.', true, signal,
     { title: 'Release unsigned payment?', proceed: 'Release hold' }, true);

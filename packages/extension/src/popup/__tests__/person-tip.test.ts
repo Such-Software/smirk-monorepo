@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 
 import { encodeNpub, generateBurnerIdentity, hexToBytes, type Nip05Resolver } from '@smirk/core';
 import type { TipSubmitFields, TipSubmitOutcome } from '@smirk/ui';
-import { resolveTipRecipient } from '../tip-recipient';
+import { confirmTipRecipient, resolveTipRecipient } from '../tip-recipient';
 import { deliverPersonTipOutcome } from '../tip-person';
 
 const bob = generateBurnerIdentity();
@@ -135,4 +135,36 @@ test('recipient: a domain key change cannot silently retarget a tip', async () =
   const result = await resolveTipRecipient('alice@smirk.test', { resolve, homeDomain: 'smirk.test' });
   assert.equal(result.ok, false);
   if (!result.ok) assert.match(result.error, /different key/);
+});
+
+test('pay binds a bare name to the original domain, rejects stale and unreachable names', async () => {
+  const result = await resolveTipRecipient('@Bob', {
+    homeDomain: 'smirk.test', resolve: fakeResolve({ 'bob@smirk.test': bob.pubkeyHex }),
+  });
+  assert.ok(result.ok);
+  assert.equal(result.recipient.handle, 'bob@smirk.test');
+  let forced = false;
+  assert.equal(await confirmTipRecipient(result.recipient, async (name, opts) => {
+    forced = opts?.force === true && name === 'bob@smirk.test';
+    return fakeResolve({ 'bob@smirk.test': bob.pubkeyHex })(name, opts);
+  }), true);
+  assert.equal(forced, true);
+  assert.equal(await confirmTipRecipient(result.recipient, fakeResolve({
+    'bob@smirk.test': generateBurnerIdentity().pubkeyHex,
+  })), false);
+  assert.equal(await confirmTipRecipient(result.recipient, async () => { throw Error('offline'); }), false);
+});
+
+test('paying an author never queries a profile and refuses an unusable or mismatched key', async () => {
+  let calls = 0;
+  const resolve: Nip05Resolver['resolve'] = async () => { calls++; throw Error('unexpected'); };
+  const byKey = await resolveTipRecipient(bob.pubkeyHex, { resolve });
+  assert.ok(byKey.ok);
+  assert.equal(await confirmTipRecipient(byKey.recipient, resolve), true);
+  assert.equal(await confirmTipRecipient({ ...byKey.recipient, npub: 'bad' }, resolve), false);
+  assert.equal((await resolveTipRecipient('ff'.repeat(32), { resolve })).ok, false);
+  assert.equal((await resolveTipRecipient('alice@smirk.test', {
+    resolve: fakeResolve({ 'alice@smirk.test': 'ff'.repeat(32) }), homeDomain: 'smirk.test',
+  })).ok, false);
+  assert.equal(calls, 0);
 });

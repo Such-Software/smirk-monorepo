@@ -280,19 +280,21 @@ test('npub tip whose delivery fails → funded, warned, and the share link offer
   await page.getByTestId('tip-asset-dropdown').click();
   await page.getByTestId('tip-asset-option-btc').click();
   await page.getByTestId('tip-recipient-input').fill(recipient.npub);
-  await expect(page.getByTestId('tip-recipient-hint')).toContainText(`Only ${display} can claim this tip`);
+  await expect(page.getByTestId('tip-recipient-hint')).toContainText(recipient.npub);
   // A person tip carries a message; a link tip cannot.
   await expect(page.getByTestId('tip-memo-input')).toBeVisible();
   await page.getByTestId('tip-memo-input').fill(memo);
   await page.getByTestId('tip-amount-input').fill('0.00002');
   await page.getByTestId('tip-expiry-30d').click();
   const submit = page.getByTestId('tip-submit-btn');
-  await expect(submit).toHaveText(`Send to ${display}`);
+  await expect(submit).toHaveText('Review tip');
   await expect(submit).toBeEnabled();
   await submit.click();
 
+  await expect(page.getByTestId('action-dialog')).toContainText(recipient.npub);
+  await page.getByRole('button', { name: 'Send tip', exact: true }).click();
   // Funds left the wallet before delivery ran, so this is a funded tip.
-  await expect(page.getByTestId('tip-success-heading')).toHaveText('Tip sent', { timeout: 30_000 });
+  await expect(page.getByTestId('tip-success-heading')).toHaveText('Tip funded', { timeout: 30_000 });
   await expect(page.getByTestId('tip-error')).toHaveCount(0);
   const warning = page.getByTestId('tip-delivery-warning');
   await expect(warning).toContainText(display);

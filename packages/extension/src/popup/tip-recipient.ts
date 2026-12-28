@@ -3,7 +3,7 @@
  * the claim key: an npub, a 64-char hex key, a `name@domain` Nostr address,
  * or a bare Smirk username looked up on this instance's NIP-05 domain.
  */
-import { encodeNpub, hexToBytes, recipientToHex, type Nip05Resolver, shortNpub } from '@smirk/core';
+import { isNostrRecipientKey, encodeNpub, hexToBytes, recipientToHex, type Nip05Resolver, shortNpub } from '@smirk/core';
 import type { TipRecipient } from '@smirk/ui';
 import { nip05HomeDomain, nip05Resolver } from './nip05';
 
@@ -31,7 +31,8 @@ export async function resolveTipRecipient(
   if (raw.startsWith('npub1') || /^[0-9a-fA-F]{64}$/.test(raw)) {
     try {
       const pubkeyHex = recipientToHex(raw);
-      return { ok: true, recipient: { pubkeyHex, display: shortNpubFromHex(pubkeyHex) } };
+      if (!isNostrRecipientKey(pubkeyHex)) return { ok: false, error: 'Invalid recipient key.' };
+      return { ok: true, recipient: { pubkeyHex, display: shortNpubFromHex(pubkeyHex), npub: encodeNpub(hexToBytes(pubkeyHex)) } };
     } catch {
       return { ok: false, error: 'That npub is not valid' };
     }
@@ -43,6 +44,24 @@ export async function resolveTipRecipient(
   const r = await resolve(raw, { homeDomain });
   if (!r.ok) return { ok: false, error: NIP05_ERRORS[r.error] ?? 'Could not find that recipient' };
   if (r.keyChanged) return { ok: false, error: 'This name now points to a different key. Verify the recipient and enter their npub.' };
+  if (!isNostrRecipientKey(r.resolution.pubkeyHex)) return { ok: false, error: 'Invalid recipient key.' };
+  const handle = raw.includes('@') ? raw.toLowerCase() : raw.toLowerCase() + '@' + homeDomain.toLowerCase();
   const display = raw.includes('@') ? raw.toLowerCase() : `@${raw.toLowerCase()}`;
-  return { ok: true, recipient: { pubkeyHex: r.resolution.pubkeyHex, display, npub: encodeNpub(hexToBytes(r.resolution.pubkeyHex)) } };
+  return { ok: true, recipient: { pubkeyHex: r.resolution.pubkeyHex, display, handle, npub: encodeNpub(hexToBytes(r.resolution.pubkeyHex)) } };
+}
+
+/** Recheck an explicitly entered handle after approval. Never re-resolve an
+ * author by a mutable display name, or send on an unavailable directory. */
+export async function confirmTipRecipient(
+  recipient: TipRecipient, resolve: Resolve = nip05Resolver.resolve,
+): Promise<boolean> {
+  if (!isNostrRecipientKey(recipient.pubkeyHex)
+    || recipient.npub !== encodeNpub(hexToBytes(recipient.pubkeyHex))) return false;
+  if (recipient.handle === undefined) return true;
+  try {
+    const reply = await resolve(recipient.handle, { force: true });
+    return reply.ok && !reply.keyChanged && reply.resolution.pubkeyHex === recipient.pubkeyHex;
+  } catch {
+    return false;
+  }
 }
