@@ -65,6 +65,13 @@ export async function isolatedBitcoinNode(t: TestContext, binary: string) {
     throw Error('An isolated regtest node is required.');
   await rpc('createwallet', ['fixture']);
   const miner = await rpc<string>('getnewaddress', [], true);
-  await rpc('generatetoaddress', [110, miner]);
+  // Mature coinbase outputs in batches. Two local nodes mining 110 blocks
+  // at once can exceed the per-request timeout on a busy disk. Never retry
+  // a generation request whose outcome is unknown.
+  for (let batch = 0; batch < 11; batch++) {
+    const mined = await rpc<string[]>('generatetoaddress', [10, miner]);
+    if (mined.length !== 10) throw Error('Incomplete regtest mining batch.');
+  }
+  if (await rpc<number>('getblockcount') !== 110) throw Error('Unexpected regtest starting height.');
   return { rpc, mine: () => rpc('generatetoaddress', [1, miner]) };
 }
