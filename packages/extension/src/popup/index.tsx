@@ -115,7 +115,7 @@ import { PAYMENT_PENDING_SENTINEL } from '../background/jobs/types';
 import { setPendingRegistrationInvoice } from './pending-registration-invoice';
 import { EthereumRow } from './routes/ethereum-row';
 import { EthereumAccount } from './routes/ethereum-account';
-import { available, displayUnit, equivalent, units } from './equivalents';
+import { available, balanceState, balanceStateLabel, displayUnit, equivalent, homeTotal, homeTotalLabel, units } from './equivalents';
 import { parseAmount, bytesToHex, hexToBytes } from './format';
 import { verifyKeyImage } from './key-image';
 import {
@@ -4496,18 +4496,14 @@ function HomeRouter({
   const balances = session?.balances;
   const prices = session?.prices;
   const visible = visibleAssetIds(sessionState, listAssets(), caps);
-  const totalDisplay = (() => {
-    if (unit === 'Off') return 'Native balances';
-    if (!balances || session?.error) return null;
-    const amounts: [string, bigint][] = [];
-    for (const { id } of visible) {
-      const b = balances[id as keyof Balances];
-      if (skippedAsset(id)) continue;
-      if (!available(b)) return null;
-      amounts.push([id, b.confirmed + b.pending + (b.locked ?? 0n)]);
-    }
-    return equivalent(unit, prices, amounts, false);
-  })();
+  const total = homeTotal(
+    balances ? visible.filter(a => !skippedAsset(a.id)).map(a => ({
+      id: a.id, ticker: a.ticker, balance: balances[a.id as keyof Balances],
+    })) : [],
+    !!session?.error,
+  );
+  const totalDisplay = unit === 'Off' ? 'Native balances'
+    : equivalent(unit, prices, total.amounts, false);
 
   // Collect any asset that LWS reports as still catching up. These
   // are the wallets where the displayed balance is provisional until
@@ -4523,8 +4519,8 @@ function HomeRouter({
     <HomeTab
       balance={{
         totalDisplay,
-        denominationLabel: unit === 'Off' ? 'Equivalents off' : totalDisplay ? unit :
-          session?.refreshing ? 'Updating ' + unit : unit + ' total unavailable',
+        denominationLabel: unit === 'Off' ? 'Equivalents off'
+          : homeTotalLabel(unit, !!totalDisplay, session?.refreshing ?? false, total),
         hidden: balancesHidden,
         onToggleHidden: toggleBalancesHidden,
         ...(!balancesHidden && capAllowsPrices(caps) ? {
@@ -4594,6 +4590,7 @@ function HomeRouter({
             ? 0n
             : rawConfirmed - availableDeduction;
         const displayedLocked = rawLocked + expectedLocked;
+        const rowState = balanceState(b, !!session?.error);
         const rowEstimate = !balancesHidden && available(b) && !session?.error &&
           !skippedAsset(a.id) && unit !== a.ticker && displayedConfirmed !== 0n
           ? estimate(a.id, displayedConfirmed) : null;
@@ -4602,9 +4599,8 @@ function HomeRouter({
           balanceAtomic: displayedConfirmed,
           ...(rowEstimate ? { fiatDisplay: '≈ ' + rowEstimate } : {}),
           ...(skippedAsset(a.id) ? { unavailableLabel: 'Not restored' }
-            : !b || b.error || !b.observedAt ? { unavailableLabel: session?.refreshing ? 'Updating' : 'Unavailable' }
-            : b.scanProgress ? { unavailableLabel: 'Scanning' }
-            : !available(b) || session?.error ? { unavailableLabel: 'Last known' } : {}),
+            : rowState === 'unknown' ? { unavailableLabel: session?.refreshing ? 'Updating' : 'Unavailable' }
+            : rowState !== 'observed' ? { unavailableLabel: balanceStateLabel[rowState] } : {}),
           ...(b && b.pending > 0n ? { pendingAtomic: b.pending } : {}),
           ...(displayedLocked > 0n ? { lockedAtomic: displayedLocked } : {}),
           ...(sendingAmount > 0n ? { sendingAtomic: sendingAmount } : {}),

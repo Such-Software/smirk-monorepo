@@ -1,4 +1,4 @@
-import { available, displayUnit, equivalent } from '../equivalents';
+import { available, balanceState, balanceStateLabel, displayUnit, equivalent } from '../equivalents';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import {
   api,
@@ -253,8 +253,8 @@ export function AssetDetailRoute({
   const fiatDisplay = current && capAllowsPrices(peekCapabilities())
     ? equivalent(unit, session?.prices, [[assetId, balance.confirmed + balance.pending + (balance.locked ?? 0n)]])
     : null;
-  const unavailable = !balance?.observedAt || balance.error ? 'Unavailable'
-    : balance.scanProgress ? 'Scanning' : 'Last known';
+  const state = balanceState(balance, !!session?.error);
+  const unavailable = balanceStateLabel[state === 'observed' ? 'last-known' : state];
 
   return (
     <AssetDetailScreen

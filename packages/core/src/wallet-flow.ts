@@ -321,6 +321,12 @@ export interface AssetBalance {
   /** Local time of this observation, preserved when a refresh fails. */
   observedAt?: number;
   /**
+   * The server answered that it is still reading this wallet's history. Set
+   * with `error`, so a last-known amount is kept, and shown as scanning even
+   * when no progress figure could be read.
+   */
+  syncing?: true;
+  /**
    * LWS scan progress for this asset (XMR/WOW/Grin). The
    * displayed balance may be stale until the scanner catches up.
    * Undefined for assets that don't use LWS or when the scan is current.
@@ -1085,6 +1091,7 @@ async function fetchGrinBalance(
       confirmed: 0n,
       pending: 0n,
       error: 'Grin is still scanning your history. Your balance will appear when the scan finishes.',
+      syncing: true,
       ...(scanProgress ? { scanProgress } : {}),
     };
   }

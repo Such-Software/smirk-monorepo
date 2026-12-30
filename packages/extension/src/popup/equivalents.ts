@@ -13,6 +13,54 @@ export function available(b?: Observation): b is Observation {
     && b.observedAt <= Date.now() && Date.now() - b.observedAt <= 10 * 60_000;
 }
 
+/** What a balance row can honestly show. */
+export type BalanceState = 'observed' | 'last-known' | 'scanning' | 'unknown';
+
+/**
+ * `scanning` comes first: a server that is still reading this wallet's history
+ * reports an error with the read, and that is progress, not a broken coin.
+ */
+export function balanceState(b: Observation | undefined, sessionFailed = false): BalanceState {
+  if (!b) return 'unknown';
+  if (b.scanProgress || b.syncing) return 'scanning';
+  if (b.error || !b.observedAt) return 'unknown';
+  return !available(b) || sessionFailed ? 'last-known' : 'observed';
+}
+
+export const balanceStateLabel: Record<Exclude<BalanceState, 'observed'>, string> = {
+  'last-known': 'Last known', scanning: 'Scanning', unknown: 'Unavailable',
+};
+
+/**
+ * The Home total adds exactly the rows that show a number. A coin with no
+ * number is named in the label instead of blanking the whole total, and a
+ * carried-over number marks the total as last known.
+ */
+export function homeTotal(
+  rows: ReadonlyArray<{ id: string; ticker: string; balance: Observation | undefined }>,
+  sessionFailed = false,
+): { amounts: [string, bigint][]; without: string[]; lastKnown: boolean } {
+  const amounts: [string, bigint][] = [];
+  const without: string[] = [];
+  let lastKnown = false;
+  for (const { id, ticker, balance: b } of rows) {
+    const state = balanceState(b, sessionFailed);
+    if (!b || state === 'unknown' || state === 'scanning') { without.push(ticker); continue; }
+    if (state === 'last-known') lastKnown = true;
+    amounts.push([id, b.confirmed + b.pending + (b.locked ?? 0n)]);
+  }
+  return { amounts, without, lastKnown };
+}
+
+/** The line under the Home total. `shown` is false when there is no number. */
+export function homeTotalLabel(unit: string, shown: boolean, refreshing: boolean,
+  total: { without: readonly string[]; lastKnown: boolean }): string {
+  if (!shown) return refreshing ? 'Updating ' + unit : unit + ' total unavailable';
+  const without = total.without.length > 2 ? total.without.length + ' coins' : total.without.join(', ');
+  return [unit, total.lastKnown ? 'last known' : '', without ? 'without ' + without : '']
+    .filter(Boolean).join(' · ');
+}
+
 // Only approximate values cross the bigint boundary. Never used for signing.
 export function equivalent(unit: string, prices: Prices | null | undefined,
   amounts: ReadonlyArray<readonly [string, bigint]>, withUnit = true): string | null {
