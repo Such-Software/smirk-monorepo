@@ -1,6 +1,6 @@
 # Changelog
 
-> Status: stable · Updated 2026-12-24 · Applies to: Smirk client source
+> Status: stable · Updated 2026-12-30 · Applies to: Smirk client source
 
 All notable user-facing changes to Smirk Wallet.
 
@@ -13,7 +13,15 @@ the public wallet build.
 Backend changes that don't affect wallet behavior land separately in
 the public `smirk-backend-core` repo and aren't echoed here.
 
-## [0.3.7] - Candidate
+## [0.3.8] - Candidate
+
+- Pay a Nostr handle or a signed post's author with an encrypted tip. Review the recipient, fee and total debit first.
+- Home keeps its total when one coin has not been read and names the coin it leaves out. A coin the server is still scanning says Scanning.
+- A claimed tip reports the amount that arrived after the network fee. Bitcoin and Litecoin tips wait for their own funding acknowledgement.
+- Import checks the selected server's policy before asking for recovery words. A pending check is distinct from a failed one.
+- Reopening an interrupted Monero or Wownero payment explains what can be released and skips history reads it does not need.
+
+## [0.3.7]
 
 - Review saved WOW and XMR payments from the tip form. You can release an eligible unsigned reservation before starting a new tip. Signed payments stay protected.
 - Check the recipient, maximum fee and total debit before sending. Follow preparation and submission on screen. Home brings unfinished payments, tips and swaps together.
