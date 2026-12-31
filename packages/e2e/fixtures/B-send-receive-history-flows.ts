@@ -1274,6 +1274,25 @@ async function inboxSlates(w: LiveWallet, section: 'To sign' | 'To finalize'): P
   return new Set([...text.matchAll(/slate ([0-9a-f]{8})…/g)].map((m) => m[1]!));
 }
 
+/**
+ * Snapshot a section only once it has stopped growing. Slates from earlier runs
+ * arrive from the relays after the Inbox first opens; one that lands after the
+ * snapshot would pass for this run's payment when its amount is the same.
+ */
+async function settledInboxSlates(lane: LiveLane, w: LiveWallet, section: 'To sign' | 'To finalize'): Promise<Set<string>> {
+  await openInbox(w);
+  let seen = await inboxSlates(w, section);
+  for (let same = 0, round = 0; same < 2 && round < 8; round++) {
+    await w.footage.tap(w.page.getByRole('button', { name: 'Refresh', exact: true }), 'Refresh the Inbox');
+    await w.footage.pollWait(10_000, 'Letting earlier slates arrive');
+    const next = await inboxSlates(w, section);
+    same = next.size === seen.size ? same + 1 : 0;
+    seen = next;
+  }
+  lane.progress(`${w.name}: ${seen.size} earlier ${section} slate(s) set aside (${[...seen].join(', ') || 'none'})`);
+  return seen;
+}
+
 async function openInbox(w: LiveWallet): Promise<void> {
   await tabRoot(w, 'inbox', w.page.getByTestId('inbox-tab'), 'Inbox tab');
   await w.footage.tap(w.page.getByTestId('inbox-grin-btn'), 'Open Grin');
@@ -1471,10 +1490,8 @@ export async function grinLeg(lane: LiveLane, leg: GrinLeg): Promise<GrinSent> {
   let toSignBefore = new Set<string>();
   let toFinalizeBefore = new Set<string>();
   if (leg.via !== 'pasted') {
-    await openInbox(recipient);
-    toSignBefore = await inboxSlates(recipient, 'To sign');
-    await openInbox(sender);
-    toFinalizeBefore = await inboxSlates(sender, 'To finalize');
+    toSignBefore = await settledInboxSlates(lane, recipient, 'To sign');
+    toFinalizeBefore = await settledInboxSlates(lane, sender, 'To finalize');
   }
 
   // The allowlist gate holds for Grin too: the pasted leg names the wallet the
