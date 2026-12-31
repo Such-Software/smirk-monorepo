@@ -269,7 +269,9 @@ if (LIVE_LANE) {
         if (!live.book.has(name, 'grin', 'npub')) await readNpub(live, live.wallets[name]);
       }
       await ensureDestinations(live, 'grin', WALLET_NAMES);
-      for (const leg of await requirePlan(live, 'grin')) {
+      // E2E_GRIN_LEGS=address (comma separated) reruns chosen delivery paths in a new run.
+      const only = (process.env.E2E_GRIN_LEGS ?? '').split(',').filter(Boolean);
+      for (const leg of (await requirePlan(live, 'grin')).filter((l) => !only.length || only.includes(l.via!))) {
         // Built, exchanged, finalized; the recipient's total grows by the amount.
         const sent = await grinLeg(live, { id: leg.id, from: leg.from, to: leg.to, amount: leg.amount, via: leg.via! });
         await grinSettled(live, sent);

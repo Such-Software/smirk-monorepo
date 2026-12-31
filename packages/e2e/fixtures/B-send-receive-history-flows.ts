@@ -1489,7 +1489,7 @@ export async function grinLeg(lane: LiveLane, leg: GrinLeg): Promise<GrinSent> {
   const senderBefore = headerTotal(await openCoin(lane, sender, 'grin'));
   let toSignBefore = new Set<string>();
   let toFinalizeBefore = new Set<string>();
-  if (leg.via !== 'pasted') {
+  if (leg.via === 'npub') {
     toSignBefore = await settledInboxSlates(lane, recipient, 'To sign');
     toFinalizeBefore = await settledInboxSlates(lane, sender, 'To finalize');
   }
@@ -1500,7 +1500,9 @@ export async function grinLeg(lane: LiveLane, leg: GrinLeg): Promise<GrinSent> {
   await openCoin(lane, sender, 'grin');
   const feeAtomic = await grinCompose(lane, sender, leg, amountAtomic, destination);
 
-  if (leg.via === 'pasted') {
+  // Only an npub is delivered for the user. A slatepack encrypted to a grin1 address is handed
+  // over by hand, like the plain one: the wallet does not look an address up on the server.
+  if (leg.via !== 'npub') {
     // In process only: the S1 is read from the sender's page and typed into the
     // recipient's Paste screen; the reply goes back the same way.
     const s1 = ((await sender.page.locator('details button').first().textContent()) ?? '').trim();

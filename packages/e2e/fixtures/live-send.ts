@@ -137,7 +137,7 @@ export const CHAIN_RING: readonly RingEdge[] = [
   { from: 'carol', to: 'alice' },
 ];
 
-/** Grin's ring: one edge per delivery path (Nostr npub, pasted slatepack, grin1 address). */
+/** Grin's ring: one edge per path (Nostr npub delivered; plain slatepack and grin1 address handed over). */
 export const GRIN_RING: readonly RingEdge[] = [
   { from: 'carol', to: 'alice', via: 'npub' },
   { from: 'alice', to: 'bob', via: 'pasted' },
