@@ -407,11 +407,17 @@ export function validateWowNativeSummary(raw: unknown, snapshot: WalletWowLedger
 export function transitionWowSpendRecord(row: WowSpendRecord, phase: WowSpendPhase,
   preparation: WowSpendPreparation | null = row.preparation, signed: WowSignedIntent | null = row.signed): WowSpendRecord {
   const allowed: Record<WowSpendPhase, readonly WowSpendPhase[]> = {
-    Reserved: ['PreparingStarted', 'ReleasedBeforePreparation'], PreparingStarted: ['Prepared', 'ReleasedBeforeSigning'], Prepared: ['SigningStarted'],
-    SigningStarted: ['Signed'], Signed: [], ReleasedBeforePreparation: [], ReleasedBeforeSigning: [],
+    Reserved: ['PreparingStarted', 'ReleasedBeforePreparation'], PreparingStarted: ['Prepared', 'ReleasedBeforeSigning'],
+    Prepared: ['SigningStarted', 'ReleasedBeforeSigning'], SigningStarted: ['Signed', 'ReleasedBeforeSigning'],
+    Signed: [], ReleasedBeforePreparation: [], ReleasedBeforeSigning: [],
   };
   if (!allowed[row.phase].includes(phase)) return wowLedgerFail('operation_transition');
-  if (phase === 'ReleasedBeforeSigning' && (row.kind !== privacySpendKind(row.plan.asset,'Ordinary') || row.preparation !== null || row.signed !== null)) return wowLedgerFail('operation_transition');
+  if (phase === 'ReleasedBeforeSigning') {
+    // No signed bytes were ever saved, so nothing can be submitted. The unsigned
+    // recipe is discarded with the hold; a released row can never be signed.
+    if (row.kind !== privacySpendKind(row.plan.asset,'Ordinary') || row.signed !== null || signed !== null) return wowLedgerFail('operation_transition');
+    return { ...row, phase, preparation: null, signed: null };
+  }
   if (phase === 'Prepared' ? !preparation || row.preparation !== null : preparation !== row.preparation) return wowLedgerFail('preparation_transition');
   if (phase === 'Signed' ? !signed || row.signed !== null : signed !== row.signed) return wowLedgerFail('signed_transition');
   return { ...row, phase, preparation, signed };

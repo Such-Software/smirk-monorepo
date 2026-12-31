@@ -180,6 +180,34 @@ test('tip recovery never signs or relays a saved recipient, even when the transa
   assert.deepEqual(calls, ['check']);
 });
 
+for (const phase of ['Prepared', 'SigningStarted'] as const) {
+  test('a ' + phase + ' payment that was never signed offers release, in Send and in tip review', async () => {
+    const unsigned = { ...row, phase, transaction32: null };
+    for (const tipReview of [false, true]) {
+      const Panel = await panel(async () => [unsigned], async () => null);
+      act(() => render(h(Panel, { wallet: {}, tipReview }), root as unknown as Element));
+      await flush();
+      click(byTestId(root, 'wow-recovery-read')!);
+      await flush();
+      assert.ok(byTestId(root, 'wow-recovery-release'));
+      assert.equal(byTestId(root, 'wow-recovery-broadcast'), null);
+      if (tipReview) {
+        assert.equal(byTestId(root, 'wow-recovery-sign'), null);
+        assert.ok(root.textContent.includes('never signed'));
+      }
+      act(() => render(null, root as unknown as Element));
+    }
+  });
+}
+test('a signed payment never offers release', async () => {
+  const Panel = await panel(async () => [row, { ...row, operation32: '6'.repeat(64), attempt: 'unknown' }], async () => null);
+  act(() => render(h(Panel, { wallet: {} }), root as unknown as Element));
+  await flush();
+  click(byTestId(root, 'wow-recovery-read')!);
+  await flush();
+  assert.equal(byTestId(root, 'wow-recovery-release'), null);
+});
+
 for (const asset of ['xmr', 'wow'] as const) {
   test(asset + ' failed read after release never claims success or repeats the action', async () => {
     const interrupted = { ...row, kind: asset === 'xmr' ? 'OrdinaryXmr' : 'OrdinaryWow',

@@ -23,6 +23,12 @@ test('tracked Monero CLSAG wire and synthetic selected-source block bind XMR onl
    blocks:[{height:1,hash:firstInfo.hash,blob:first},{height:10,hash:tipInfo.hash,blob:tip}],outputs:[],ring:[]};
  const saved={transaction32:parsed.transaction32,wireDigest32:wowLedgerDigest(Buffer.from(wire,'hex')),wireHex:wire};
  assert.equal(verifyPrivacyOrdinaryInclusion('xmr',saved,evidence).confirmations,10);
+ // A pruned node no longer serves the bytes: an empty blob proves inclusion by id alone,
+ // while wrong bytes, a missing blob or a block without this id still refuse.
+ assert.equal(verifyPrivacyOrdinaryInclusion('xmr',saved,{...evidence,transaction_blob:''}).confirmations,10);
+ assert.throws(()=>verifyPrivacyOrdinaryInclusion('xmr',saved,{...evidence,transaction_blob:wire.slice(0,-2)+'00'}));
+ assert.throws(()=>verifyPrivacyOrdinaryInclusion('xmr',saved,{...evidence,transaction_blob:undefined as unknown as string}));
+ assert.throws(()=>verifyPrivacyOrdinaryInclusion('xmr',{...saved,transaction32:'ab'.repeat(32)},{...evidence,transaction_blob:'',transaction:'ab'.repeat(32)}));
  assert.equal(verifyPrivacyOrdinaryConflict('xmr',parsed.keyImages32,evidence).chainworkVerified,false);
  assert.throws(()=>verifyPrivacyOrdinaryInclusion('wow',saved,evidence));
  assert.throws(()=>verifyPrivacyOrdinaryInclusion('xmr',saved,{...evidence,asset:undefined}));

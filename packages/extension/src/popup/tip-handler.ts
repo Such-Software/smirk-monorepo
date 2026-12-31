@@ -71,6 +71,7 @@ import {
   type AssetType,
 } from '@smirk/core';
 import { captureSendFeeScope } from './send-fee-consent';
+import { releaseUnsignedTo } from './wow-payment-recovery';
 import { send } from './send-handler';
 import { WowLedgerRefusal } from '@smirk/core/internal/wallet-authority';
 import type { RestoreContext } from '@smirk/core';
@@ -546,7 +547,7 @@ async function createXmrWowTip(
   // current wallet before creating another draft. Never hold the gate across tip I/O.
   const blocked = (): TipSubmitOutcome => ({
     ok: false, reviewPayment: asset,
-    error: `Review the saved ${asset.toUpperCase()} payment in this wallet. Canceling a tip draft does not release it.`,
+    error: `An earlier ${asset.toUpperCase()} payment is unfinished. Finish or release it below, then send this tip.`,
   });
   const gate = WalletKeystore.privacySpendGateFor(wallet, asset);
   try {
@@ -635,6 +636,17 @@ async function createXmrWowTip(
   let candidateTxid: string | undefined;
   const uncertain = (): TipSubmitOutcome => ({ ok: false, recoveryTipId: tipId,
     error: 'Funding could not be confirmed. Review this tip in Sent Tips before making another payment.' });
+  // A tip that failed before anything was signed leaves nothing behind: free the
+  // funds held for its address, then cancel the empty draft. The address is new
+  // and unique to this tip, so no other payment can match it. Best effort only;
+  // an unfinished hold stays visible in saved payments.
+  const discardUnfunded = async (): Promise<void> => {
+    try {
+      if (!await releaseUnsignedTo(wallet, asset, tipKeys.address, signal)) return;
+      scope.current();
+      await api.cancelSocialTip(tipId);
+    } catch { /* The draft and any hold remain listed for manual review. */ }
+  };
   let sendResult: Awaited<ReturnType<typeof send>>;
   try {
     sendResult = await send(wallet, {
@@ -652,10 +664,12 @@ async function createXmrWowTip(
     });
   } catch (error) {
     if (candidateTxid) return uncertain();
+    await discardUnfunded();
     throw error;
   }
   if (!sendResult.ok || !candidateTxid || sendResult.txid !== candidateTxid) {
     if (candidateTxid || sendResult.ok) return uncertain();
+    await discardUnfunded();
     if (sendResult.refusalCode === 'ordinary_operation_unresolved') return blocked();
     return { ok: false, error: sendResult.error };
   }

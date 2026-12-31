@@ -17,7 +17,12 @@ export function verifyPrivacyOrdinaryInclusion(
     ||typeof saved.wireHex!=='string'||!saved.wireHex.length||saved.wireHex.length>WOW_LEDGER_MAX_WIRE*2
     ||!/^(?:[0-9a-f]{2})+$/.test(saved.wireHex)||wowLedgerDigest(hexToBytes(saved.wireHex))!==saved.wireDigest32)
     return fail('ordinary_confirmation_wire');
-  if(!evidence||evidence.transaction_blob!==saved.wireHex)return fail('ordinary_confirmation_source');
+  // A pruned node drops a mined transaction's full bytes about 5,500 blocks behind the
+  // tip and the server then reports an empty blob. The caller has already derived this
+  // transaction id from the saved bytes, so block membership by id is the proof.
+  // Bytes that are present must still match exactly.
+  if(!evidence||typeof evidence.transaction_blob!=='string'
+    ||(evidence.transaction_blob!==''&&evidence.transaction_blob!==saved.wireHex))return fail('ordinary_confirmation_source');
   return verifyPrivacyOrdinaryBlockMembership(asset,saved.transaction32,evidence);
 }
 /** The parsed source blocks prove membership only within the selected node's chain view. */

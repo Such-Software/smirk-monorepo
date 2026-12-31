@@ -114,10 +114,28 @@ test('only an interrupted ordinary unsigned preparation can release its hold bef
   assert.equal(validateWowLedgerSnapshot({...snapshot,operations:[released,another]},snapshot.namespace).operations.length,2);
   for(const kind of ['ControlledWow','FollowerWow'] as const)
     assert.throws(()=>transitionWowSpendRecord({...started,kind},'ReleasedBeforeSigning'));
-  for(const phase of ['Reserved','Prepared','SigningStarted','Signed'] as const)
+  for(const phase of ['Reserved','Signed'] as const)
     assert.throws(()=>transitionWowSpendRecord({...started,phase},'ReleasedBeforeSigning'));
   assert.throws(()=>transitionWowSpendRecord(released,'PreparingStarted'));
   assert.throws(()=>validateWowLedgerSnapshot({...snapshot,operations:[{...released,kind:'ControlledWow'}]},snapshot.namespace));
+});
+test('a prepared hold that was never signed releases and discards its recipe; a signed one cannot', () => {
+  const { snapshot, row, recipe, wire, summary } = fixture();
+  const prep = { algorithm32: summary.algorithm32, completeContext32: summary.completeContext32, digest32: summary.preparationDigest32, recipeHex: Buffer.from(recipe).toString('hex'), feeAtoms: summary.fee, keyImages: summary.keyImages32, unsignedDigest32: summary.unsignedDigest32 };
+  const prepared = transitionWowSpendRecord(transitionWowSpendRecord(row, 'PreparingStarted'), 'Prepared', prep), signing = transitionWowSpendRecord(prepared, 'SigningStarted');
+  for (const held of [prepared, signing]) {
+    const released = transitionWowSpendRecord(held, 'ReleasedBeforeSigning');
+    assert.equal(released.phase, 'ReleasedBeforeSigning'); assert.equal(released.preparation, null); assert.equal(released.signed, null);
+    assert.equal(validateWowLedgerSnapshot({ ...snapshot, operations: [released] }, snapshot.namespace).operations[0]!.phase, 'ReleasedBeforeSigning');
+    for (const phase of ['Reserved', 'PreparingStarted', 'Prepared', 'SigningStarted', 'Signed'] as const)
+      assert.throws(() => transitionWowSpendRecord(released, phase, prep));
+    for (const kind of ['ControlledWow', 'FollowerWow'] as const)
+      assert.throws(() => transitionWowSpendRecord({ ...held, kind }, 'ReleasedBeforeSigning'));
+  }
+  const signedIntent = { wireHex: Buffer.from(wire).toString('hex'), txid: h('public txid'), wireDigest32: wowLedgerDigest(wire), preparationDigest32: prep.digest32, attempts: [] };
+  const signed = transitionWowSpendRecord(signing, 'Signed', prep, signedIntent);
+  assert.throws(() => transitionWowSpendRecord(signed, 'ReleasedBeforeSigning'));
+  assert.throws(() => transitionWowSpendRecord(signing, 'ReleasedBeforeSigning', prep, signedIntent));
 });
 test('full preparation survives SigningStarted and Signed; terminal states cannot author again', () => {
   const { snapshot, row, recipe, wire, summary } = fixture();

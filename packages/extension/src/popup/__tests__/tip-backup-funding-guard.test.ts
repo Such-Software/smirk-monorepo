@@ -288,6 +288,25 @@ test('a lost relay acknowledgment retains the signed funding candidate and never
   assert.equal(f.storage.removals.length,0);
 });
 
+test('a tip that fails before signing never blocks the next tip, and its draft is kept when holds cannot be read', async t => {
+  // This fixture has no saved payment records, so the wallet cannot prove that nothing is
+  // held for the tip address. It then leaves the draft for review instead of canceling it.
+  // The release path with saved records is covered in wow-payment-recovery.test.ts.
+  const feeUi=installFeeConsentDom(); t.after(()=>feeUi.close());
+  const f=await wowDispatcher(t);
+  t.mock.method(monero, 'signTransaction', () => JSON.stringify({ success: false, error: 'synthetic signing failure' }));
+  const failed=await f.dispatch();
+  assert.ok(!failed.ok && !failed.recoveryTipId, 'nothing was signed, so there is nothing to recover');
+  assert.equal(f.effects.broadcasts,0);
+  assert.equal(f.effects.funded,0);
+  assert.equal(f.effects.canceled,0);
+  t.mock.method(monero, 'signTransaction', () => JSON.stringify({ success: true, data: { tx_hex: '00', tx_hash: 'a'.repeat(64), fee: 1_000_000 } }));
+  const next=await f.dispatch();
+  assert.equal(next.ok,true);
+  assert.equal(f.effects.broadcasts,1);
+  assert.equal(f.effects.funded,1);
+});
+
 test('a changed funding candidate readback stops before any relay call', async t => {
   const feeUi=installFeeConsentDom(); t.after(()=>feeUi.close());
   const f=await wowDispatcher(t,{change:row=>{if(row.fundingTxid)delete row.fundingTxid;}});

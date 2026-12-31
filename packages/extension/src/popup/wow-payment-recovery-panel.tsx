@@ -93,7 +93,8 @@ export function WowPaymentRecoveryPanel({wallet, asset='wow', panelRef, onReleas
       {row.feeAtomic!==null?<p>Fee: {formatAmountWithTicker(BigInt(row.feeAtomic),asset)}</p>:<p>Maximum fee: {formatAmountWithTicker(BigInt(row.maxFeeAtomic),asset)}</p>}
       {row.transaction32&&<p>Transaction: {row.transaction32}</p>}
       {row.kind===(asset==='wow'?'ControlledWow':'ControlledXmr')?<p>This payment requires its original authorization.</p>:
-       tipReview && ['Prepared','SigningStarted','Signed'].includes(row.phase) && row.attempt==='none'?<p>Review this saved payment in Send before continuing. Do not send it twice.</p>:
+       tipReview && row.phase==='Signed' && row.attempt==='none'?<p>Review this saved payment in Send before continuing. Do not send it twice.</p>:
+       tipReview && ['Prepared','SigningStarted'].includes(row.phase)?<p>This payment was never signed. Release it to free its funds.</p>:
        row.attempt==='confirmed'?<p>Last check found this payment on chain.</p>:
        row.attempt==='conflict'?<p>Last check found another transaction spending these inputs.</p>:
        row.phase==='Signed'&&row.attempt==='submitted'?<p>The server accepted this payment. Check its current block inclusion below.</p>:
@@ -101,7 +102,7 @@ export function WowPaymentRecoveryPanel({wallet, asset='wow', panelRef, onReleas
        row.phase==='PreparingStarted'?<p>Preparation was interrupted before signing.</p>:
        row.phase==='SigningStarted'?<p>Signing was interrupted. You can continue this saved payment.</p>:
        row.phase==='Signed'?<p>Signed payment saved, not yet submitted.</p>:<p>Payment is not yet signed.</p>}
-      {row.kind===(asset==='wow'?'OrdinaryWow':'OrdinaryXmr')&&['Reserved','PreparingStarted'].includes(row.phase)&&<button type="button" style={{minHeight:44, maxWidth:'100%', whiteSpace:'normal'}} data-testid={`${asset}-recovery-release`} disabled={busy||confirming} aria-live="polite" onClick={()=>void action(row,'release')}>{busy && releasing.current ? 'Releasing…' : 'Release unsigned payment'}</button>}
+      {row.kind===(asset==='wow'?'OrdinaryWow':'OrdinaryXmr')&&['Reserved','PreparingStarted','Prepared','SigningStarted'].includes(row.phase)&&row.transaction32===null&&<button type="button" style={{minHeight:44, maxWidth:'100%', whiteSpace:'normal'}} data-testid={`${asset}-recovery-release`} disabled={busy||confirming} aria-live="polite" onClick={()=>void action(row,'release')}>{busy && releasing.current ? 'Releasing…' : 'Release unsigned payment'}</button>}
       {!tipReview&&row.kind===(asset==='wow'?'OrdinaryWow':'OrdinaryXmr')&&['Reserved','Prepared','SigningStarted'].includes(row.phase)&&<button type="button" data-testid={`${asset}-recovery-sign`} disabled={busy||confirming} onClick={()=>void action(row,'prepare-sign','Prepare and sign this saved payment?')}>Prepare and sign</button>}
       {!tipReview&&row.kind===(asset==='wow'?'OrdinaryWow':'OrdinaryXmr')&&row.phase==='Signed'&&row.attempt==='none'&&<button type="button" data-testid={`${asset}-recovery-broadcast`} disabled={busy||confirming} onClick={()=>void action(row,'broadcast','Submit this signed payment?')}>Submit signed payment</button>}
       {!tipReview&&row.kind===(asset==='wow'?'OrdinaryWow':'OrdinaryXmr')&&row.phase==='Signed'&&['intent','unknown'].includes(row.attempt)&&<button type="button" data-testid={`${asset}-recovery-retry`} disabled={busy||confirming} onClick={()=>void action(row,'retry','Resubmit the exact saved signed payment?')}>Resubmit exact payment</button>}

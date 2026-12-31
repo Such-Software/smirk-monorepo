@@ -12,6 +12,12 @@ test('source blocks contain the exact saved public test wire without claiming ch
   assert.equal(result.transaction32,f.saved.transaction32);assert.equal(result.sourceAnchor32,f.evidence.tip_hash);
   assert.ok(result.confirmations>=10);assert.equal(result.chainworkVerified,false);
 });
+test('a pruned source proves inclusion by transaction id and still refuses a block without it',()=>{
+  const f=fixture();f.evidence.transaction_blob='';
+  assert.ok(verifyWowOrdinaryInclusion(f.saved,f.evidence).confirmations>=10);
+  const absent=fixture();absent.evidence.transaction_blob='';absent.evidence.blocks[0]=creditFixtureBlock(100,['ab'.repeat(32)]);
+  assert.throws(()=>verifyWowOrdinaryInclusion(absent.saved,absent.evidence));
+});
 test('changed wire, identity, block membership, tip, duplicate source or immature depth refuse',()=>{
   const mutations:Array<(f:ReturnType<typeof fixture>)=>void>=[
     f=>{f.saved.transaction32='a'.repeat(64);},f=>{f.saved.wireDigest32='a'.repeat(64);},

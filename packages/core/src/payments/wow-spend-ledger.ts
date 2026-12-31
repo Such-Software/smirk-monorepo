@@ -359,7 +359,10 @@ function ordinaryOperationRow(session: OperationSession, reference: WowSpendOper
 function assertNoUnresolvedOrdinary(session: OperationSession): void {
   session.current();
   if (session.snapshot.operations.some(row => row.kind !== privacySpendKind(row.plan.asset,'Follower') && row.phase !== 'ReleasedBeforePreparation' && row.phase !== 'ReleasedBeforeSigning'
-    && (row.phase !== 'Signed' || !row.signed?.attempts.some(attempt => attempt.state === 'submitted') && row.retry?.state !== 'submitted' && !session.confirmedOrdinary?.has(row.id32)))) return fail('ordinary_operation_unresolved');
+    // A saved observation was verified against chain evidence when it was written,
+    // so it settles the row for good. Proving it again on every payment fails once
+    // the node prunes the transaction, and that used to block all later payments.
+    && (row.phase !== 'Signed' || !row.signed?.attempts.some(attempt => attempt.state === 'submitted') && row.retry?.state !== 'submitted' && !row.observation && !session.confirmedOrdinary?.has(row.id32)))) return fail('ordinary_operation_unresolved');
 }
 function assertControlledWow(session: OperationSession, admitted: AdmittedSend, recipient: string, amount: string, sweep: boolean): AdmittedSend {
   const owned = assertAdmittedSendOwner(admitted), context = owned.context;
@@ -884,36 +887,10 @@ async function makeOrdinaryHistorySpace(session: OperationSession): Promise<void
   await persistOperationSnapshot(session, next);
 }
 async function refreshObservedOrdinary(session: OperationSession): Promise<void> {
+  // Saved observations already settle their rows, so admission makes no evidence
+  // reads. Explicit status checks still read the chain and record what they find.
   session.current();
   session.confirmedOrdinary.clear();
-  const rows = session.snapshot.operations.filter(row => {
-    if (row.kind === privacySpendKind(row.plan.asset, 'Follower') || row.phase !== 'Signed' || !row.observation) return false;
-    // Admission already accepts a submitted ordinary payment. Rechecking its
-    // own inclusion cannot change that decision. Keep its inputs excluded and
-    // leave explicit status checks and archival evidence reads independent.
-    if (row.kind === privacySpendKind(row.plan.asset, 'Ordinary') && row.observation.kind === 'confirmed-own'
-      && (row.signed?.attempts.some(attempt => attempt.state === 'submitted') || row.retry?.state === 'submitted')) return false;
-    return true;
-  });
-  // Independent evidence reads only. Bound response memory, drain both owners
-  // on failure and never reuse observations across admissions.
-  const verified: string[] = [];
-  for (let i = 0; i < rows.length; i += 2) {
-    session.current();
-    const batch = await Promise.allSettled(rows.slice(i, i + 2).map(async row => {
-      const observation = row.observation!;
-      const evidence = observation.kind === 'confirmed-own'
-        ? await observeOrdinaryInclusion(session, row)
-        : await observeOrdinaryConflict(session, row, observation.transaction32);
-      return evidence ? row.id32 : null;
-    }));
-    session.current();
-    for (const result of batch) {
-      if (result.status === 'rejected') throw result.reason;
-      if (result.value) verified.push(result.value);
-    }
-  }
-  for (const id of verified) session.confirmedOrdinary.add(id);
 }
 async function broadcastCachedSigned(session: OperationSession, reference: WowSpendOperationRef): Promise<WowSignedBroadcastSummary> {
   let row = operationRow(session, reference); const follower = followerRow(session, row, 'broadcast'); validateCachedSigned(session, row);
@@ -1370,7 +1347,7 @@ export class WalletWowSpendGate {
           row.retry?.state ?? row.signed?.attempts.at(-1)?.state ?? 'none' }));
     session.current(); return Object.freeze(rows);
   }
-  /** Retire only an interrupted ordinary reservation. This produces no spend
+  /** Retire an ordinary hold that was never signed. This produces no spend
    * reference and grants no authority to prepare, sign or submit. */
   releaseUnsignedOrdinary(admission: WowSpendAdmission, expected: WowOrdinaryRecoverySummary): Promise<void> {
     const session = this.operationSession(admission);
@@ -1379,8 +1356,10 @@ export class WalletWowSpendGate {
       const row = session.snapshot.operations.find(item => item.id32 === operation32);
       if (!row || row.planDigest32 !== planDigest32 || row.phase !== phase || row.kind !== kind)
         return fail('ledger_snapshot_changed');
+      // Any phase before a signed transaction is saved. Submission reads only saved
+      // signed bytes, so an unsigned hold has nothing that could reach the network.
       if (row.kind !== privacySpendKind(this.asset, 'Ordinary') || row.plan.asset !== this.asset ||
-          (phase !== 'Reserved' && phase !== 'PreparingStarted') || row.preparation !== null || row.signed !== null)
+          !['Reserved', 'PreparingStarted', 'Prepared', 'SigningStarted'].includes(phase) || row.signed !== null)
         return fail('release_after_preparation');
       const origin = row.authorityHistory.at(-1)!;
       const current = session.authority(session.snapshot.revision + 1);

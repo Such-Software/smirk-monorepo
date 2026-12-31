@@ -5,18 +5,20 @@ import ts from 'typescript';
 
 async function fixture(asset:'wow'|'xmr'='wow'){
  const text=await readFile(new URL('../wow-payment-recovery.ts',import.meta.url),'utf8'),tree=ts.createSourceFile('recovery.ts',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
- const declarations=tree.statements.filter(node=>ts.isFunctionDeclaration(node)&&['readWowRecovery','actOnWowRecovery'].includes(node.name?.text??''));
- const code=ts.transpileModule(declarations.map(node=>node.getText(tree).replace(/^export /,'')).join('\n')+'\nreturn {readWowRecovery,actOnWowRecovery}',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
+ const declarations=tree.statements.filter(node=>ts.isFunctionDeclaration(node)&&['readWowRecovery','actOnWowRecovery','releaseUnsignedTo'].includes(node.name?.text??'')
+  ||ts.isVariableStatement(node)&&node.getText(tree).includes('UNSIGNED_PHASES'));
+ const code=ts.transpileModule(declarations.map(node=>node.getText(tree).replace(/^export /,'')).join('\n')+'\nreturn {readWowRecovery,actOnWowRecovery,releaseUnsignedTo}',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
  let closeHook=()=>{};const wallet={},controller=new AbortController(),signal=controller.signal,events:string[]=[],reference={},admission={asset,mode:'ledger',async close(){events.push('close');closeHook();}};
  let current=true,row:any={operation32:'1'.repeat(64),planDigest32:'2'.repeat(64),kind:asset==='wow'?'OrdinaryWow':'OrdinaryXmr',phase:'Reserved',recipient:'WW',amountAtomic:'42',maxFeeAtomic:'10',feeAtomic:null,transaction32:null,attempt:'none'};
- const gate={async enter(value:unknown){assert.equal(value,wallet);events.push('enter');return admission;},listOrdinaryRecovery(_admission:unknown,page=0,id?:string){assert.ok(Number.isSafeInteger(page)&&page>=0);if(id!==undefined)assert.equal(id,row.operation32);events.push('read');return [Object.freeze({...row})];},
+ let rows:any[]|null=null;
+ const gate={async enter(value:unknown){assert.equal(value,wallet);events.push('enter');return admission;},listOrdinaryRecovery(_admission:unknown,page=0,id?:string){assert.ok(Number.isSafeInteger(page)&&page>=0);if(id!==undefined)assert.equal(id,row.operation32);events.push('read');return rows?rows.map(value=>Object.freeze({...value})):[Object.freeze({...row})];},
   async resumeOrdinary(_admission:unknown,id:string){assert.equal(id,row.operation32);events.push('resume');return reference;},
-  async releaseUnsignedOrdinary(owner:unknown,expected:unknown){assert.equal(owner,admission);assert.deepEqual(expected,row);events.push('release');},async prepareAndSignExact(){events.push('sign');},
+  async releaseUnsignedOrdinary(owner:unknown,expected:any){assert.equal(owner,admission);if(rows){assert.ok(rows.some(value=>value.operation32===expected.operation32));rows=rows.filter(value=>value.operation32!==expected.operation32);}else assert.deepEqual(expected,row);events.push('release');},async prepareAndSignExact(){events.push('sign');},
   async broadcastSignedOnce(){events.push('broadcast');return {state:'submitted'};},async retryOrdinarySigned(){events.push('retry');return {state:'unknown'};},async observeOrdinarySigned(){events.push('check');return {state:'confirmed'};}};
  const api=new Function('WalletKeystore','assertOperationSession','ensureWasmInit','authorizeOperation','assertPrivacySpendAdmission',code)(
   {privacySpendGateFor:(value:unknown,selected:string)=>{assert.equal(value,wallet);assert.equal(selected,asset);return gate;}},(value:unknown)=>{if(!current||value!==wallet)throw Error('wallet changed');},
   async()=>{events.push('wasm');},async()=>{events.push('authorize');},(value:unknown,received:unknown,selected:string)=>{assert.equal(value,admission);assert.equal(received,wallet);assert.equal(selected,asset);assert.equal(admission.asset,asset);});
- return {api,wallet,signal,controller,admission,events,get row(){return {...row};},setRow(value:any){row=value;},revoke(){current=false;},onClose(fn:()=>void){closeHook=fn;}};
+ return {api,wallet,signal,controller,admission,events,get row(){return {...row};},setRow(value:any){row=value;},setRows(value:any[]){rows=value;},setMode(value:string){admission.mode=value;},revoke(){current=false;},onClose(fn:()=>void){closeHook=fn;}};
 }
 test('reading saved rows has no signing or network action and retires admission',async()=>{
  const f=await fixture();assert.equal((await f.api.readWowRecovery(f.wallet,f.signal))[0].operation32,f.row.operation32);
@@ -35,6 +37,34 @@ test('release, broadcast and selected-server check are separate and reject unsui
   assert.ok(f.events.includes(event));assert.ok(!f.events.includes('sign'));if(action!=='broadcast')assert.ok(!f.events.includes('broadcast'));if(action!=='retry')assert.ok(!f.events.includes('retry'));
  }
  const f=await fixture();f.setRow({...f.row,kind:'ControlledWow'});await assert.rejects(f.api.actOnWowRecovery(f.wallet,f.row,'release',f.signal));assert.deepEqual(f.events,[]);
+});
+
+test('a prepared payment that was never signed can be released; a signed one cannot',async()=>{
+ for(const phase of ['Reserved','PreparingStarted','Prepared','SigningStarted'] as const){
+  const f=await fixture();f.setRow({...f.row,phase});await f.api.actOnWowRecovery(f.wallet,f.row,'release',f.signal);
+  assert.deepEqual(f.events,['authorize','wasm','enter','read','release','close']);
+ }
+ const signed=await fixture();signed.setRow({...signed.row,phase:'Signed',transaction32:'3'.repeat(64)});
+ await assert.rejects(signed.api.actOnWowRecovery(signed.wallet,signed.row,'release',signed.signal));assert.deepEqual(signed.events,[]);
+ const inconsistent=await fixture();inconsistent.setRow({...inconsistent.row,phase:'Prepared',transaction32:'3'.repeat(64)});
+ await assert.rejects(inconsistent.api.actOnWowRecovery(inconsistent.wallet,inconsistent.row,'release',inconsistent.signal));assert.deepEqual(inconsistent.events,[]);
+});
+test('a failed tip releases only unsigned holds for its own address',async()=>{
+ const base=(await fixture()).row,tip='WWtip',other={...base,operation32:'4'.repeat(64),recipient:'WWother',phase:'Prepared'};
+ for(const phase of ['Reserved','PreparingStarted','Prepared','SigningStarted'] as const){
+  const f=await fixture();f.setRows([{...base,recipient:tip,phase},other]);
+  assert.equal(await f.api.releaseUnsignedTo(f.wallet,'wow',tip,f.signal),true);
+  assert.deepEqual(f.events.filter(event=>event==='release'),['release']);assert.ok(!f.events.includes('authorize'));
+  assert.equal(f.events.filter(event=>event==='enter').length,f.events.filter(event=>event==='close').length);
+ }
+ const none=await fixture();none.setRows([other]);assert.equal(await none.api.releaseUnsignedTo(none.wallet,'wow',tip,none.signal),true);assert.ok(!none.events.includes('release'));
+ // A signed payment to the tip address means funds may move: keep everything.
+ const signed=await fixture();signed.setRows([{...base,recipient:tip,phase:'Signed',transaction32:'3'.repeat(64)},{...base,operation32:'5'.repeat(64),recipient:tip,phase:'Prepared'}]);
+ assert.equal(await signed.api.releaseUnsignedTo(signed.wallet,'wow',tip,signed.signal),false);assert.ok(!signed.events.includes('release'));
+ const controlled=await fixture();controlled.setRows([{...base,recipient:tip,kind:'ControlledWow',phase:'Prepared'}]);
+ assert.equal(await controlled.api.releaseUnsignedTo(controlled.wallet,'wow',tip,controlled.signal),false);assert.ok(!controlled.events.includes('release'));
+ const legacy=await fixture();legacy.setMode('legacy');assert.equal(await legacy.api.releaseUnsignedTo(legacy.wallet,'wow',tip,legacy.signal),false);
+ const canceled=await fixture();canceled.controller.abort();assert.equal(await canceled.api.releaseUnsignedTo(canceled.wallet,'wow',tip,canceled.signal),false);assert.deepEqual(canceled.events,[]);
 });
 
 test('wallet revocation during lock retirement withholds both read and action results',async()=>{
@@ -66,13 +96,13 @@ for(const asset of ['wow','xmr'] as const)test(`${asset} recovery binds admissio
 
 for (const asset of ['xmr', 'wow'] as const) {
   test(asset + ' release checks the exact authorized reservation without resuming spend authority', async () => {
-    for (const phase of ['Reserved', 'PreparingStarted']) {
+    for (const phase of ['Reserved', 'PreparingStarted', 'Prepared', 'SigningStarted']) {
       const f = await fixture(asset);
       f.setRow({...f.row,phase});
       await f.api.actOnWowRecovery(f.wallet,f.row,'release',f.signal,asset);
       assert.deepEqual(f.events,['authorize','wasm','enter','read','release','close']);
     }
-    for (const phase of ['Prepared','SigningStarted','Signed']) {
+    for (const phase of ['Signed']) {
       const f = await fixture(asset);
       f.setRow({...f.row,phase});
       await assert.rejects(f.api.actOnWowRecovery(f.wallet,f.row,'release',f.signal,asset));
