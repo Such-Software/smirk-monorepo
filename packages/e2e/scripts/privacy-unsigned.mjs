@@ -111,6 +111,15 @@ async function bundle(root, ext) {
         name: 'interrupt-before-preparation',
         setup(b) {
           b.onResolve({ filter: /smirk_wasm\.js$/ }, () => ({ path: join(pkg, 'smirk_wasm.js') }));
+          // An interruption stands for a popup that died at that point, so nothing ran
+          // afterward. The cleanup scenario is the one case where the popup survives.
+          b.onLoad({ filter: /wow-payment-recovery\.ts$/ }, async ({ path }) => {
+            const source = await readFile(path, 'utf8');
+            const entry = 'export async function releaseUnsignedTo(wallet: UnlockedWallet, asset: NativePrivacyAsset, recipient: string, signal: AbortSignal): Promise<boolean> {';
+            assert.equal(source.split(entry).length, 2);
+            return { loader: 'ts', contents: source.replace(entry, entry +
+              "if((globalThis as {interrupt?:string;popupSurvives?:boolean}).interrupt&&!(globalThis as {popupSurvives?:boolean}).popupSurvives)throw Error('Synthetic interruption');") };
+          });
           b.onLoad({ filter: /wow-spend-ledger\.ts$/ }, async ({ path }) => {
             const source = await readFile(path, 'utf8');
             const point = "const result = nativeOperation(session, 'prepare', row);";
@@ -297,6 +306,21 @@ async function exercise(asset, script, phase, reselect, initial = script, fromTi
       assert.equal(await p.getByTestId('tip-submit-btn').count(), 0);
       assert.equal(pageErrors + relays, 0);
       console.log(asset, 'Send opens Pay, lost context refuses link fallback');
+      return;
+    }
+    if (phase === 'cleanup') {
+      // The popup survives this failure, so the tip must free its hold and cancel its draft.
+      await p.evaluate(() => {
+        window.interrupt = 'PreparingStarted';
+        window.pending = window.probe.failTip();
+      });
+      await p.getByTestId('action-dialog-continue').click();
+      assert.equal(await p.evaluate(() => window.pending), 'cleaned');
+      assert.deepEqual(await p.evaluate(() => window.probe.rows()), []);
+      assert.equal(await p.evaluate(() => window.probe.posts()), 0);
+      assert.equal(pageErrors, 0);
+      assert.equal(relays, 0);
+      console.log(asset, 'failed tip released its hold and canceled its draft');
       return;
     }
     if (phase === 'history') {
@@ -553,6 +577,7 @@ try {
     if (!upgrade) await exercise(asset, script, 'pay', false);
     if (args.includes('--pay-only')) continue;
     if (!upgrade) await exercise(asset, script, 'history', false);
+    if (!upgrade) await exercise(asset, script, 'cleanup', false);
     if (!upgrade) await exercise(asset, script, 'Reserved', false, initial, true);
     await exercise(asset, script, 'PreparingStarted', true, initial);
     await exercise(asset, script, 'Reserved', false, initial);

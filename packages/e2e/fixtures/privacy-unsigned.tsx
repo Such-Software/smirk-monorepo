@@ -120,6 +120,16 @@ async function open(password: string, asset: NativePrivacyAsset, create: boolean
         await api.cancelSocialTip('fixture');
         return draftOpen ? 'open' : 'stopped';
       },
+      failTip: async () => {
+        initialTip = true;
+        (globalThis as { popupSurvives?: boolean }).popupSurvives = true;
+        const result = await dispatchSocialTip({ wallet, senderUserId: 'fixture',
+          fields: { assetId: asset, amountAtomic: 1000000n, isPublic: true, username: '',
+                    platform: 'smirk', senderAnonymous: false } });
+        initialTip = false;
+        if (result.ok || drafts !== 1) throw Error('Expected one failed tip');
+        return draftOpen ? 'open' : 'cleaned';
+      },
       themes: () => listThemes().map(theme => theme.id),
       theme: (id: string) => applyTheme(listThemes().find(theme => theme.id === id)!),
       tip: () => {
