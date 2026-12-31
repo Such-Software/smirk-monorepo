@@ -1395,9 +1395,7 @@ async function grinCompose(
   const fee = /Network fee ([\d.]+) Total deducted/.exec(summary);
   const feeAtomic = fee ? toAtomic('grin', fee[1]!) : undefined;
   if (feeAtomic !== undefined) expect(feeAtomic <= SPEND_CAPS.grin.feeCap, 'the Grin fee is under the cap').toBe(true);
-  if (leg.via !== 'pasted') {
-    await expect(page.locator('#root'), 'the slate went out over a channel').toContainText('relay posted', { timeout: 30_000 });
-  }
+  // Delivery over a channel is proven where it lands: the recipient's Inbox shows the slate to sign.
   await sender.footage.result('Slatepack built and shared');
   return feeAtomic;
 }
@@ -1504,7 +1502,6 @@ export async function grinLeg(lane: LiveLane, leg: GrinLeg): Promise<GrinSent> {
     await sender.footage.settled('Reply pasted, ready to finalize');
   } else {
     await actOnInbox(lane, recipient, 'To sign', leg.amount, toSignBefore);
-    await expect(recipient.page.locator('#root')).toContainText('Reply posted to the Smirk relay', { timeout: 120_000 });
     await signIncoming(recipient, amountAtomic);
     await actOnInbox(lane, sender, 'To finalize', leg.amount, toFinalizeBefore);
     await expect(sender.page.locator('#root')).toContainText('Share slatepack', { timeout: 60_000 });
