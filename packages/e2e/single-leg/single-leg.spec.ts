@@ -2,7 +2,7 @@ import { waitForReview } from './review.js';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { deriveAllKeys } from '../../core/src/hd.js';
-import { ltcAddress, wowAddress } from '../../core/src/address.js';
+import { ltcAddress, wowAddress, xmrAddress } from '../../core/src/address.js';
 import { test, expect, readWalletPhrase, type LiveLane, type LiveWallet } from '../fixtures/B-send-receive-history-wallets.js';
 import { LANE } from '../fixtures/B-send-receive-history-dirs.js';
 import { goHome, openDetail, closeDetail, readCoinHeader } from '../fixtures/B-send-receive-history-flows.js';
@@ -16,7 +16,9 @@ function primary(wallet: LiveWallet, asset: Asset) {
   try {
     const keys = deriveAllKeys(words.join(' '), '', 3);
     try {
-      return asset === 'ltc' ? ltcAddress(keys.ltc.publicKey) : wowAddress(keys.wow.publicSpendKey, keys.wow.publicViewKey);
+      return asset === 'ltc' ? ltcAddress(keys.ltc.publicKey)
+        : asset === 'xmr' ? xmrAddress(keys.xmr.publicSpendKey, keys.xmr.publicViewKey)
+        : wowAddress(keys.wow.publicSpendKey, keys.wow.publicViewKey);
     } finally {
       for (const group of Object.values(keys))
         for (const value of Object.values(group)) if (value instanceof Uint8Array) value.fill(0);
@@ -90,7 +92,8 @@ async function reconcile(live: LiveLane, asset: Asset, txid: string, destination
   const {recipient, amount} = terms[asset];
   const amountAtomic = toAtomic(asset, amount);
   const ticker = asset.toUpperCase();
-  const displayQuantum = asset === 'wow' ? 1000n : 1n; // Coin headers truncate to eight places.
+  // Coin headers truncate to eight places: WOW has 11 decimals, XMR has 12.
+  const displayQuantum = asset === 'wow' ? 1000n : asset === 'xmr' ? 10_000n : 1n;
   const deadline = Date.now() + 3 * 60 * 60_000;
   const remaining = new Set([live.wallets[recipient], live.wallets.alice]);
   while (remaining.size) {
@@ -139,7 +142,7 @@ async function reconcile(live: LiveLane, asset: Asset, txid: string, destination
 test('one controlled payment from Alice with verified primary destination', async ({live}) => {
   test.setTimeout(4 * 60 * 60_000);
   const asset = process.env.E2E_SINGLE_LEG;
-  check(asset === 'ltc' || asset === 'wow', 'Choose exactly one asset');
+  check(asset === 'ltc' || asset === 'wow' || asset === 'xmr', 'Choose exactly one asset');
   const send = process.env.E2E_SINGLE_MODE === 'send';
   check(send ? live.moneyAllowed().ok : process.env.E2E_SINGLE_MODE === 'dry' && !live.moneyAllowed().ok,
     'Money gates disagree with requested mode');

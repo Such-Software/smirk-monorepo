@@ -75,7 +75,8 @@ const GRIN_TIP_FRESH_MS = 5 * 60_000;
 /** A recipient that first looks this long after a broadcast cannot blame the chain for missing the pending state. */
 const PENDING_LOOK_WINDOW_MS = 5 * 60_000;
 
-const USD_TEXT = /^(≈ \$[\d,]+\.\d{2} USD|Less than \$0\.01 USD)$/;
+// The wallet prints an equivalent as "≈ $12.34" or "≈ <$0.01" since 0.3.5.
+const USD_TEXT = /^≈ (\$[\d,]+\.\d{2}|<\$0\.01)$/;
 const TXID = /^[0-9a-f]{64}$/;
 const KERNEL = /^0[89][0-9a-f]{64}$/;
 
@@ -199,7 +200,7 @@ export async function readCoinHeader(w: LiveWallet, asset: LiveAsset): Promise<C
   const block = (await balance.locator('xpath=..').innerText()).replace(/\s+/g, ' ');
   const pending = new RegExp(`Pending: ([\\d.]+) ${ticker}`).exec(block);
   const locked = new RegExp(`Locked: ([\\d.]+) ${ticker}`).exec(block);
-  const usd = /(≈ \$[\d,]+\.\d{2} USD|Less than \$0\.01 USD)/.exec(block);
+  const usd = /(≈ (?:\$[\d,]+\.\d{2}|<\$0\.01))/.exec(block);
   return {
     confirmed: toAtomic(asset, m[1]!),
     pending: pending ? toAtomic(asset, pending[1]!) : 0n,
