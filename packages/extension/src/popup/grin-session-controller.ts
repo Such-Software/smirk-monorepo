@@ -588,6 +588,14 @@ export class GrinSessionController {
     if (record?.role === 'initiator' && peer?.channel === 'nostr' && peer.senderPubkeyHex === identity)
       return peer.pubkeyHex?.toLowerCase();
   }
+  /** A reply carries no amount, so the Inbox takes it from the exchange this wallet started. */
+  async initiatedAmount(slateId: string): Promise<number | undefined> {
+    this.assertCurrent();
+    if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(slateId)) return;
+    const record = await this.store.find({ namespace: this.codec.namespace, slateId });
+    this.assertCurrent();
+    if (record?.role === 'initiator') return grinSessionSummary(record).amount;
+  }
   async finalize(options: GrinFinalizeExchange): Promise<GrinSessionSummary> {
     this.assertCurrent(); let record = await this.withSelection(async () => {
       const current = await this.store.read(options.sessionRef); this.assertRecordRoute(current);

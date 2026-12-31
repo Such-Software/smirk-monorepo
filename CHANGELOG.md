@@ -21,6 +21,7 @@ the public `smirk-backend-core` repo and aren't echoed here.
 - Import checks the selected server's policy before asking for recovery words. A pending check is distinct from a failed one.
 - Reopening an interrupted Monero or Wownero payment explains what can be released and skips history reads it does not need.
 - An older Monero or Wownero payment no longer blocks new payments and tips. The wallet re-proved every saved payment before each send, and that proof stopped working once the server's node pruned the transaction.
+- A Grin reply waiting in the Inbox to be finalized shows the amount of the payment instead of 0.
 - A Monero or Wownero tip that fails before signing frees its funds and cancels its empty draft. Any payment that was never signed can be released from saved payments.
 
 ## [0.3.7]

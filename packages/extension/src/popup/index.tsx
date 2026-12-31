@@ -540,12 +540,21 @@ async function fetchGrinInbox(
         const channels = buildSlatepackChannels({ grin: api, userId, identity: resolved.identity });
         const identity = resolved.identity.pubkeyHex;
         let controller: Promise<GrinSessionController> | undefined;
+        const started = new Map<string, number>();
         const { items: inbound, failures } = await readAllInboundDetailed(channels, async slateId => {
           owner.current();
           controller ??= GrinSessionController.open({ keystore: walletKeystore, wallet });
-          return (await controller).expectedNostrPeer(slateId, identity);
+          const peer = await (await controller).expectedNostrPeer(slateId, identity);
+          if (peer) {
+            const amount = await (await controller).initiatedAmount(slateId);
+            if (amount) started.set(slateId, amount);
+          }
+          return peer;
         }).finally(async () => { await controller?.then(c => c.close(), () => undefined); });
         owner.current();
+        // A reply over Nostr names no amount: show the one this wallet saved when it started the payment.
+        for (const item of inbound)
+          if (item.stage === 'to-finalize' && !item.amountNanogrin) item.amountNanogrin = started.get(item.slateId) ?? 0;
         // An unreadable transport is an error, not an empty inbox: the Inbox shows this
         // only when there is nothing to list, so partial results are never hidden.
         const error = failures.length
