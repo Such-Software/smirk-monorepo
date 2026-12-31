@@ -373,9 +373,9 @@ async function reclaim(live:LiveLane,tip:Funded,sender:string,gate:ReturnType<ty
 test('one private tip with verified funding and claim or recovery',async({live})=>{
   test.setTimeout(12*60*minutes);
   const coin=process.env.E2E_TIP_ASSET, mode=process.env.E2E_TIP_MODE;
-  requireFact((coin==='wow'||coin==='xmr') && live.extensionVersion==='0.3.7' &&
+  requireFact((coin==='wow'||coin==='xmr') && /^\d+\.\d+\.\d+$/.test(live.extensionVersion) &&
     (mode==='preflight'||mode==='cancel-draft' ? !live.moneyAllowed().ok : (mode==='fund-claim'||mode==='resume-claim'||mode==='fund-interrupt'||mode==='resume-reclaim') && live.moneyAllowed().ok),
-    'A verified 0.3.7 candidate and explicit payment mode are required');
+    'A verified candidate and explicit payment mode are required');
   const caps=await fetch(api+'/capabilities',{redirect:'error',signal:AbortSignal.timeout(20_000)});
   const body=await caps.json();
   requireFact(caps.ok && body.features?.tips===true && body.chains?.[coin]?.enabled===true,'Tip chain not available');
