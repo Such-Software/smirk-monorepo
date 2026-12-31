@@ -559,8 +559,11 @@ export class BroadcastMonitor {
 /** The refusal a CLSAG ring assembly gives when the sampled pool repeats an index. */
 export const DUPLICATE_DECOY_REFUSAL = /Could not assemble a full ring|Failed to create Decoys|invalid Decoys/i;
 
-/** The wallet's own Grin tip request: `GET /wallet/grin/height`, answering `{ height }`. */
-export const GRIN_HEIGHT_PATH = /\/wallet\/grin\/height$/;
+/**
+ * The wallet's own tip requests: `GET /wallet/heights` answers `{ grin }` beside the
+ * other chains (the wallet's refresh since 0.3.5); `GET /wallet/grin/height` answers `{ height }`.
+ */
+export const GRIN_HEIGHT_PATH = /\/wallet\/(?:grin\/height|heights)$/;
 
 /**
  * The Grin chain tip as the wallets' own balance refreshes report it. The
@@ -585,7 +588,8 @@ export class ChainTip {
     void response
       .json()
       .then((body: unknown) => {
-        const height = (body as { height?: unknown } | null)?.height;
+        const answer = body as { height?: unknown; grin?: unknown } | null;
+        const height = answer?.height ?? answer?.grin;
         if (typeof height === 'number' && Number.isSafeInteger(height) && height > 0) this.observe(height);
       })
       .catch(() => undefined);
